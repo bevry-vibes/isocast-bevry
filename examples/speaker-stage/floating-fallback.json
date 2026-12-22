@@ -3,7 +3,7 @@
     {
       "key": "stage.face.reading.found",
       "scene": "floating",
-      "hide": ["speaker-circle"],
+      "overlay": true,
       "show": ["avatar-fallback"]
     }
   ]

@@ -128,6 +128,66 @@ def translate(
     return translated, {"seconds": round(elapsed, 2), "model": model_name}
 
 
+def translate_foundation(
+    segments: list[dict[str, Any]],
+    *,
+    source_language: str,
+    target_language: str,
+    work: Path,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if (source_language, target_language) != ("en", "id"):
+        raise SystemExit("Apple Foundation translation prototype supports en -> id only")
+    script = Path(__file__).resolve().parents[2] / "apple" / "foundation_translate_json.swift"
+    if not script.exists():
+        raise SystemExit(f"Foundation translation script not found: {script}")
+    work.mkdir(parents=True, exist_ok=True)
+    source_path = work / "foundation-source.json"
+    output_path = work / "foundation-output.json"
+    source_path.write_text(json.dumps({"segments": segments}, ensure_ascii=False), encoding="utf-8")
+    started = time.perf_counter()
+    result = subprocess.run(
+        ["swift", str(script), str(source_path), str(output_path)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise SystemExit(
+            "Apple Foundation translation failed (requires macOS 26+ with Apple Intelligence): "
+            + (result.stderr.strip() or result.stdout.strip())
+        )
+    elapsed = time.perf_counter() - started
+    document = json.loads(output_path.read_text(encoding="utf-8"))
+    return list(document.get("segments", [])), {
+        "seconds": round(elapsed, 2),
+        "model": "Apple Foundation Models (on-device)",
+        "backend": "foundation",
+    }
+
+
+def translate_segments(
+    segments: list[dict[str, Any]],
+    *,
+    source_language: str,
+    target_language: str,
+    backend: str,
+    work: Path,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if source_language == target_language:
+        return segments, {"seconds": 0.0, "model": None}
+    if backend == "foundation":
+        return translate_foundation(
+            segments,
+            source_language=source_language,
+            target_language=target_language,
+            work=work,
+        )
+    return translate(
+        segments,
+        source_language=source_language,
+        target_language=target_language,
+    )
+
+
 def command_captions(args: argparse.Namespace) -> int:
     source = Path(args.input).expanduser().resolve()
     work = Path(args.work).expanduser().resolve()
@@ -150,10 +210,12 @@ def command_captions(args: argparse.Namespace) -> int:
         model=model,
         language=args.source_lang,
     )
-    segments, mt = translate(
+    segments, mt = translate_segments(
         segments,
         source_language=args.source_lang,
         target_language=args.target_lang,
+        backend=args.translator,
+        work=work,
     )
     document = {
         "source": str(source),
@@ -179,6 +241,35 @@ def command_captions(args: argparse.Namespace) -> int:
             print(f"[{segment['start']:>6.2f} - {segment['end']:>6.2f}] {segment['text']}")
             if "translation" in segment:
                 print(f"  id: {segment['translation']}")
+    return 0
+
+
+def command_translate(args: argparse.Namespace) -> int:
+    source = Path(args.captions).expanduser().resolve()
+    work = Path(args.work).expanduser().resolve()
+    document = json.loads(source.read_text(encoding="utf-8"))
+    source_language = args.source_lang or str(document.get("source_language", "en"))
+    target_language = args.target_lang or str(document.get("target_language", "id"))
+    segments, mt = translate_segments(
+        list(document.get("segments", [])),
+        source_language=source_language,
+        target_language=target_language,
+        backend=args.backend,
+        work=work,
+    )
+    document["segments"] = segments
+    document["source_language"] = source_language
+    document["target_language"] = target_language
+    document["translation"] = mt
+    output = Path(args.out).expanduser() if args.out else source
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({
+        "out": str(output),
+        "segments": len(segments),
+        "translation_seconds": mt.get("seconds"),
+        "model": mt.get("model"),
+    }, ensure_ascii=False), flush=True)
     return 0
 
 
@@ -208,17 +299,17 @@ def command_play(args: argparse.Namespace) -> int:
         remaining = started + start - time.perf_counter()
         if remaining > 0:
             time.sleep(remaining)
-        isocast_data_set(isocast, "caption.en", str(segment.get("text", "")))
+        isocast_data_set(isocast, args.en_key, str(segment.get("text", "")))
         translation = segment.get("translation")
         if translation:
-            isocast_data_set(isocast, "caption.id", str(translation))
+            isocast_data_set(isocast, args.id_key, str(translation))
         print(f"[{time.perf_counter() - started:>6.2f}] {segment.get('text', '')}", flush=True)
         hold = started + end - time.perf_counter()
         if hold > 0:
             time.sleep(hold)
     if args.clear:
-        isocast_data_set(isocast, "caption.en", "")
-        isocast_data_set(isocast, "caption.id", "")
+        isocast_data_set(isocast, args.en_key, "")
+        isocast_data_set(isocast, args.id_key, "")
     return 0
 
 
@@ -245,17 +336,24 @@ def command_fallback(args: argparse.Namespace) -> int:
                     continue
                 states[key] = found
                 changed = True
-                visible = {
-                    "hide": rule.get("show", []) if found else rule.get("hide", []),
-                    "show": rule.get("hide", []) if found else rule.get("show", []),
-                }
                 live = subprocess.run([isocast, "get", "--json"], text=True, capture_output=True, check=True)
                 revision = json.loads(live.stdout)["revision"]
-                items = [
-                    {"id": item, "visible": False} for item in visible["hide"]
-                ] + [
-                    {"id": item, "visible": True} for item in visible["show"]
-                ]
+                if rule.get("overlay"):
+                    # Keep the tracked source visible and show or hide only
+                    # the covering avatar, so face detection can recover.
+                    items = [
+                        {"id": item, "visible": not found} for item in rule.get("show", [])
+                    ]
+                else:
+                    visible = {
+                        "hide": rule.get("show", []) if found else rule.get("hide", []),
+                        "show": rule.get("hide", []) if found else rule.get("show", []),
+                    }
+                    items = [
+                        {"id": item, "visible": False} for item in visible["hide"]
+                    ] + [
+                        {"id": item, "visible": True} for item in visible["show"]
+                    ]
                 patch = {"scenes": [{"id": rule["scene"], "items": items}]}
                 applied = subprocess.run(
                     [isocast, "apply", "--live", "--revision", str(revision), "--patch", json.dumps(patch)],
@@ -352,8 +450,11 @@ class StageController:
         fallback = rule.get("fallback_toggle")
         enabled = True if not gate else bool(self.state.get(gate, False))
         fallback_enabled = True if not fallback else bool(self.state.get(fallback, True))
+        # Keep the source visible whenever its gate is on, even while a face
+        # is missing. The avatar sits above it and covers the circle; the
+        # source keeps drawing so face detection can recover without a stall.
         items = [
-            {"id": rule["source_item"], "visible": bool(enabled and found)},
+            {"id": rule["source_item"], "visible": bool(enabled)},
         ]
         if rule.get("avatar_item"):
             items.append({
@@ -562,12 +663,23 @@ def build_parser() -> argparse.ArgumentParser:
     captions.add_argument("--whisper-cli", default="")
     captions.add_argument("--source-lang", default="en")
     captions.add_argument("--target-lang", default="id")
+    captions.add_argument("--translator", choices=("opus", "foundation"), default="opus", help="Translation backend. foundation uses on-device Apple Foundation Models.")
     captions.add_argument("--print", action="store_true", help="Print the caption lines.")
     captions.set_defaults(func=command_captions)
+    translate_cmd = sub.add_parser("translate", help="Translate an existing captions JSON file.")
+    translate_cmd.add_argument("captions", help="Captions JSON file.")
+    translate_cmd.add_argument("--out", default="", help="Output JSON path. Defaults to updating the input.")
+    translate_cmd.add_argument("--work", default="", help="Work folder for backend scratch files.")
+    translate_cmd.add_argument("--backend", choices=("opus", "foundation"), default="opus")
+    translate_cmd.add_argument("--source-lang", default="")
+    translate_cmd.add_argument("--target-lang", default="")
+    translate_cmd.set_defaults(func=command_translate)
     play = sub.add_parser("play", help="Drive Isocast caption data keys from a captions JSON file.")
     play.add_argument("captions")
     play.add_argument("--isocast", default="", help="Path to the isocast CLI.")
     play.add_argument("--offset", type=float, default=0.0, help="Seconds to wait before playback.")
+    play.add_argument("--en-key", default="caption.en", help="Data key for original-language captions.")
+    play.add_argument("--id-key", default="caption.id", help="Data key for translated captions.")
     play.add_argument("--clear", action="store_true", help="Clear caption keys after the last segment.")
     play.set_defaults(func=command_play)
     fallback = sub.add_parser("fallback", help="Toggle avatar fallback scene items from face data keys.")
