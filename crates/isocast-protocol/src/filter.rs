@@ -826,9 +826,10 @@ pub struct MatteFilter {
     /// low-confidence background halo; 0.5 keeps the raw soft mask.
     #[serde(default = "matte_threshold")]
     pub threshold: f32,
-    /// Segmentation backend: `pphumanseg` (default, open-weight) or
-    /// `vision` (optional macOS Apple Vision worker, falling back to
-    /// PPHumanSeg when unavailable).
+    /// Segmentation backend: `pphumanseg` (default), `modnet` (higher
+    /// quality open-weight portrait matting, 512 × 512), or `vision`
+    /// (optional macOS Apple Vision worker, falling back to PPHumanSeg
+    /// when unavailable).
     #[serde(default)]
     pub backend: MatteBackend,
 }
@@ -840,6 +841,9 @@ pub enum MatteBackend {
     #[default]
     #[serde(rename = "pphumanseg")]
     PpHumanSeg,
+    /// MODNet photographic portrait matting via tract (512 × 512, Apache-2.0).
+    #[serde(rename = "modnet")]
+    ModNet,
     /// Apple Vision person segmentation through a persistent local Swift worker.
     #[serde(rename = "vision")]
     Vision,

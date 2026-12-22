@@ -1186,7 +1186,7 @@ A native human matte backed by the bundled PP-HumanSeg model (default) or an opt
 
 | Field | Type | Description |
 |---|---|---|
-| `backend` | string | `"pphumanseg"` (default, bundled open-weight model) or `"vision"` (optional Apple Vision worker on macOS; falls back to PP-HumanSeg if the helper cannot start). |
+| `backend` | string | `"pphumanseg"` (default, bundled open-weight model), `"modnet"` (MODNet portrait matting, Apache-2.0, 512×288 input), or `"vision"` (optional Apple Vision worker on macOS; falls back to PP-HumanSeg if the helper cannot start). |
 | `feather` | number | Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5. Default `0.06`. |
 | `fps` | integer | Detections per second, 1 to 30. Default `8`. |
 | `temporal` | number | Weight of each new mask in the temporal blend, 0.05 to 1.0. Default `0.5`. |
@@ -1194,7 +1194,7 @@ A native human matte backed by the bundled PP-HumanSeg model (default) or an opt
 
 ## FaceCropFilter
 
-A native face-following crop driven by the bundled YuNet detector. The filter detects faces in a small capture at a reduced rate, eases a normalized crop rectangle toward the primary face, and returns to the full frame after the face is lost for the hold time. It publishes `stage.face.<source>.found`, `.score`, `.x`, `.y`, `.w`, and `.h` data keys.
+A native face-following crop driven by the bundled YuNet detector. The filter detects faces in a small capture at a reduced rate, eases a normalized crop rectangle toward the primary face, and returns to the full frame after the face is lost for the hold time. The crop rectangle always has the source aspect ratio: it only cuts away pixels and zooms, never stretches or bends the person. It publishes `stage.face.<source>.found`, `.score`, `.x`, `.y`, `.w`, and `.h` data keys.
 
 | Field | Type | Description |
 |---|---|---|

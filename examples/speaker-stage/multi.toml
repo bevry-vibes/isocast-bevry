@@ -14,7 +14,7 @@ loop = true
 restart_on_activate = false
 filters = [
   { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "circle", kind = "shape_mask", shape = "ellipse", width = 1.0, height = 1.0 },
+  { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
 ]
 
 [[sources]]
@@ -25,7 +25,7 @@ loop = true
 restart_on_activate = false
 filters = [
   { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "circle", kind = "shape_mask", shape = "ellipse", width = 1.0, height = 1.0 },
+  { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
 ]
 
 [[sources]]
@@ -60,7 +60,7 @@ id = "avatar"
 kind = "image"
 path = "../../samples/avatar.jpeg"
 filters = [
-  { id = "avatar-circle", kind = "shape_mask", shape = "ellipse", width = 1.0, height = 1.0 },
+  { id = "avatar-circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
 ]
 
 [[sources]]
@@ -83,11 +83,11 @@ name = "Multi Speaker Floating Stage"
 items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
   { id = "ring-a", source = "ring-a", rect = { x = 180, y = 40, width = 600, height = 600 } },
-  { id = "speaker-circle-a", source = "speaker-a", rect = { x = 260, y = 120, width = 440, height = 440 }, fit = "stretch" },
-  { id = "avatar-fallback-a", source = "avatar", visible = false, rect = { x = 260, y = 120, width = 440, height = 440 } },
+  { id = "speaker-circle-a", source = "speaker-a", rect = { x = 260, y = 120, width = 440, height = 440 }, fit = "cover" },
+  { id = "avatar-fallback-a", source = "avatar", visible = false, rect = { x = 260, y = 120, width = 440, height = 440 }, fit = "cover" },
   { id = "ring-b", source = "ring-b", rect = { x = 1140, y = 40, width = 600, height = 600 } },
-  { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "stretch" },
-  { id = "avatar-fallback-b", source = "avatar", visible = false, rect = { x = 1220, y = 120, width = 440, height = 440 } },
+  { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
+  { id = "avatar-fallback-b", source = "avatar", visible = false, rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
   { id = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
   { id = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
   { id = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },

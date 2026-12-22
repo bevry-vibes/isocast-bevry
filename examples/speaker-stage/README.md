@@ -2,10 +2,10 @@
 
 This setup uses the files in `samples/` with the native Bevry fork filters:
 
-- `face_crop`: YuNet face detection, eased square crop, and face data keys `stage.face.<source>.*`.
-- `shape_mask`: a full-frame ellipse on the face source. The square scene item stretches the 16:9 texture back to square, so this renders as a circle that matches the spectrum ring.
+- `face_crop`: YuNet face detection, eased crop that always preserves the source aspect ratio, and face data keys `stage.face.<source>.*`. It only cuts pixels away and zooms; it never stretches, bends, or squishes the person.
+- `shape_mask`: a full-frame pixel-space circle on the face source, displayed in a square scene item with `fit = "cover"`. Cover scaling is uniform: it crops the sides and maps the circle to a perfect circle that matches the spectrum ring without distorting the face.
 - `spectrum`: mixer FFT bars around the face or avatar.
-- `matte`: PP-HumanSeg background removal with a probability `threshold` (sample setups use 0.60 to suppress low-confidence halo), used only by full-frame video scenes, not by the floating face circle. For the optional macOS Apple Vision worker, add `backend = "vision"` to the matte filter; it falls back to PP-HumanSeg if the helper cannot start.
+- `matte`: background removal with a probability `threshold`, used only by full-frame video scenes, not by the floating face circle. The sample setups use MODNet (`backend = "modnet"`, Apache-2.0, 224×128 letterboxed 16:9 capture) at 30 fps with temporal 1.0, feather 0.06, and threshold 0.50; it keeps only the person and limbs cleanly. The engine starts `sidecar/apple/modnet_onnx_service.py` through `uv` with ONNX Runtime and falls back to tract if unavailable. PP-HumanSeg remains the filter default; `backend = "vision"` selects the optional Apple Vision worker.
 - `speaker`, `reading`, `avatar`: the stock sample scenes, switchable in Isocast.
 
 Apply it to an isolated engine on this machine:
@@ -41,7 +41,7 @@ uv run isocast-sidecar play ../samples/expected/genesis-captions.json --isocast 
 
 ## Floating face circle and live toggles
 
-`floating.toml` makes a single-speaker floating circle from the Genesis reading sample. The circle is only a face crop and circular mask over the original video background: it does not remove the background and does not add a halo. A separate `full-reading` source has `matte` followed by `face_crop` and is used only by the `full` scene, the full-frame video option. With `background_removal` and `face_crop` both on, the full scene combines human-only background removal with the face crop/zoom; turning `face_crop` off shows the full frame with background removal only, and turning `background_removal` off keeps the zoom over the original background. A 700 px 64-bar spectrum ring surrounds the 520 px circle. Bilingual captions, a muted Indonesian dub source, and the centered avatar fallback complete the scene.
+`floating.toml` makes a single-speaker floating circle from the Genesis reading sample. The circle is only a face crop and circular mask over the original video background: it does not remove the background and does not add a halo. The `floating` and `multi` scenes never stretch a person: face crops keep the source aspect ratio and circles use uniform cover scaling. A separate `full-reading` source has `matte` followed by `face_crop` and is used only by the `full` scene, the full-frame video option. With `background_removal` and `face_crop` both on, the full scene combines human-only background removal with the face crop/zoom; turning `face_crop` off shows the full frame with background removal only, and turning `background_removal` off keeps the zoom over the original background. A 700 px 64-bar spectrum ring surrounds the 520 px circle. Bilingual captions, a muted Indonesian dub source, and the centered avatar fallback complete the scene.
 
 Expected frames:
 
@@ -49,6 +49,10 @@ Expected frames:
 - `samples/expected/floating-avatar.jpg`: avatar fallback when no face is held; it covers the circle and keeps the spectrum ring.
 - `samples/expected/floating-full-matte.jpg`: `full` scene with background removal combined with face crop/zoom.
 - `samples/expected/floating-full-matte-wide.jpg`: `full` scene with face crop toggled off, showing background removal only.
+- `samples/expected/floating-full-matte-vision.jpg`: the older optional Vision backend on the same full scene for comparison; it still keeps more background near the hair.
+- `samples/expected/apple-vision-matte-bench.json`: Vision vs PP-HumanSeg helper and release cost notes.
+
+Release measurement for the default MODNet full scene on 2026-12-23: 9.0 s recording produced 270 frames per file (reading ISO, background ISO, program), 0 dropped frames, and 0 audio dropouts. The engine daemon used 12–24% of one core and about 213–215 MB RSS; the MODNet helper used 171–196% CPU (multi-threaded ONNX Runtime) and about 115–117 MB RSS. Keep this cost in mind when the full-video matte toggle is on.
 
 Start the live toggle panel after applying `floating.toml`:
 

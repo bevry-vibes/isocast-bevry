@@ -54,6 +54,10 @@ Measured on the M1 Mac mini on 2026-12-23:
 
 Quality comparison: both masks still keep a halo of poster/wall near the hair; Vision preserves somewhat more curl/detail and background edges (it also keeps the picture-frame outline), while PP-HumanSeg is smoother and uses less memory with no extra process. PP-HumanSeg stays the default open-weight backend. The frame `samples/expected/floating-full-matte-vision.jpg` and metrics `samples/expected/apple-vision-matte-bench.json` record this run.
 
+## MODNet ONNX Runtime helper
+
+`modnet_onnx_service.py` is the fast worker for `matte.backend = "modnet"`. The engine letterboxes the source without distortion into a 224×128 frame (16:9 content is 224×126 centered at y=1). The worker reads those BGRA frames on stdin, runs ONNX Runtime with 4 intra-op threads, resamples MODNet's 224×126 content alpha to 192×192, and writes raw alpha on stdout. It starts through `uv run --quiet --no-project --with onnxruntime --with numpy python`; if `uv` cannot start it, the engine falls back to tract. Measured on the M1: cold helper start plus first mask 257 ms in the debug test, warm masks 22 ms. In the release full-scene run at matte fps 30, the helper used 171–196% CPU and 115–117 MB RSS while the daemon used 12–24% CPU and 213–215 MB RSS, with 270 frames per file and 0 drops. The final sample frames are `floating-full-matte.jpg` (matte + face crop zoom) and `floating-full-matte-wide.jpg` (matte only); both preserve the person's aspect ratio.
+
 ## Optional Siri voices for live dubbing
 
 `--dub-engine siri` selects the optional Siri voice path. `siri_tts_service.swift` runs through the system Swift interpreter and renders requests with `AVSpeechSynthesizer` to CAF, which the sidecar converts to 48 kHz WAV and patches into the live `dub` source. Voice aliases are resolved with `bevry-vibes/say-voice` (`say-voice --dry-run --json --voice QUERY`); a full `com.apple.siri.natural.*` identifier is also accepted. This follows say-voice's approach because `/usr/bin/say` and independently compiled binaries cannot select Siri natural voices.

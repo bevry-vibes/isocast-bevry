@@ -14,7 +14,7 @@ loop = true
 restart_on_activate = false
 filters = [
   { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "circle", kind = "shape_mask", shape = "ellipse", width = 1.0, height = 1.0 },
+  { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
 ]
 
 [[sources]]
@@ -25,7 +25,7 @@ loop = true
 restart_on_activate = false
 audio = { muted = true }
 filters = [
-  { id = "matte", kind = "matte", fps = 8, temporal = 0.5, feather = 0.08, threshold = 0.60 },
+  { id = "matte", kind = "matte", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.50, backend = "modnet" },
   { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
 ]
 
@@ -51,7 +51,7 @@ id = "avatar"
 kind = "image"
 path = "../../samples/avatar.jpeg"
 filters = [
-  { id = "avatar-circle", kind = "shape_mask", shape = "ellipse", width = 1.0, height = 1.0 },
+  { id = "avatar-circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
 ]
 
 [[sources]]
@@ -67,8 +67,8 @@ name = "Floating Face Circle"
 items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
   { id = "ring-bubble", source = "ring-bubble", rect = { x = 1210, y = 380, width = 700, height = 700 } },
-  { id = "speaker-circle", source = "reading", rect = { x = 1300, y = 470, width = 520, height = 520 }, fit = "stretch" },
-  { id = "avatar-fallback", source = "avatar", visible = false, rect = { x = 1300, y = 470, width = 520, height = 520 } },
+  { id = "speaker-circle", source = "reading", rect = { x = 1300, y = 470, width = 520, height = 520 }, fit = "cover" },
+  { id = "avatar-fallback", source = "avatar", visible = false, rect = { x = 1300, y = 470, width = 520, height = 520 }, fit = "cover" },
   { id = "caption-en", rect = { x = 80, y = 820, width = 1100, height = 64 }, content = { kind = "text", data = "caption.en", size = 32 }, style = { background = "#000000b0", radius = 10 } },
   { id = "caption-id", rect = { x = 80, y = 896, width = 1100, height = 64 }, content = { kind = "text", data = "caption.id", size = 32 }, style = { background = "#000000b0", radius = 10 } },
 ]

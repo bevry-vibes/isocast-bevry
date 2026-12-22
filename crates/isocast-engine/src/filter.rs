@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use isocast_protocol::{
-    ColorCorrection, CropPad, Filter, FilterKind, KeyAdjust, MaskMode, MaskRef, MatteBackend,
+    ColorCorrection, Crop, CropPad, Filter, FilterKind, KeyAdjust, MaskMode, MaskRef, MatteBackend,
     Scaling, Scene, Scroll,
 };
 use wgpu::util::DeviceExt;
@@ -26,7 +26,7 @@ use crate::mask::{self, Clock};
 use crate::matte::{MASK_SIZE, MatteTracker};
 use crate::picture::{self, Picture};
 use crate::record::expand_home;
-use crate::render::{KERNELS, Layer, Renderer, scale_method};
+use crate::render::{KERNELS, Layer, Rect, Renderer, scale_method};
 use crate::scene::canvas_texture;
 use crate::shader::{CompiledShaderPipeline, ShaderCache, ShaderGlobals, ShaderKind};
 use crate::spectrum::SpectrumStore;
@@ -1155,6 +1155,7 @@ impl Filters {
                 frame,
                 INPUT_WIDTH as u32,
                 INPUT_HEIGHT as u32,
+                false,
             ));
         }
     }
@@ -1309,6 +1310,7 @@ impl Filters {
                 frame,
                 width as u32,
                 height as u32,
+                entry.tracker.letterboxed(),
             ));
         }
     }
@@ -2436,25 +2438,26 @@ fn hue_rotation(degrees: f32) -> [[f32; 4]; 3] {
 
 /// Draw `frame` into a small BGRA texture, copy it to a mappable buffer,
 /// and start an asynchronous map. The caller polls later.
-/// A square, aspect-correct crop in normalized source coordinates around
-/// `bbox`, or the centered full-height square when no face is held.
-fn face_crop_target(bbox: Option<FaceBox>, face_fraction: f32, size: (u32, u32)) -> [f32; 4] {
-    let (width, height) = (size.0.max(1) as f32, size.1.max(1) as f32);
-    let (cx, cy, side_pixels) = match bbox {
-        Some(bbox) => {
-            let (cx, cy) = bbox.center();
-            let face_pixels = (bbox.width * width).max(bbox.height * height);
-            let fraction = face_fraction.clamp(0.1, 0.9);
-            (cx, cy, (face_pixels / fraction).max(1.0))
-        }
-        None => (0.5, 0.5, width.min(height)),
+/// An aspect-preserving zoom in normalized source coordinates around
+/// `bbox`: both normalized sides are equal, so the source-shaped output
+/// texture keeps the source aspect ratio. Without a face, the whole frame is used.
+fn face_crop_target(bbox: Option<FaceBox>, face_fraction: f32, _size: (u32, u32)) -> [f32; 4] {
+    let Some(bbox) = bbox else {
+        return [0.0, 0.0, 1.0, 1.0];
     };
-    let side_pixels = side_pixels.min(width.min(height));
-    let crop_width = (side_pixels / width).clamp(0.0, 1.0);
-    let crop_height = (side_pixels / height).clamp(0.0, 1.0);
-    let left = (cx - crop_width * 0.5).clamp(0.0, 1.0 - crop_width);
-    let top = (cy - crop_height * 0.5).clamp(0.0, 1.0 - crop_height);
-    [left, top, crop_width, crop_height]
+    let fraction = face_fraction.clamp(0.1, 0.9);
+    // Normalized height such that the face fills `fraction` of output height.
+    // The face width in height units keeps very wide detections inside too.
+    let (width, height) = _size;
+    let aspect = width.max(1) as f32 / height.max(1) as f32;
+    let width_in_height = bbox.width * aspect;
+    let zoom = (bbox.height / fraction)
+        .max(width_in_height)
+        .clamp(0.02, 1.0);
+    let (cx, cy) = bbox.center();
+    let left = (cx - zoom * 0.5).clamp(0.0, 1.0 - zoom);
+    let top = (cy - zoom * 0.5).clamp(0.0, 1.0 - zoom);
+    [left, top, zoom, zoom]
 }
 
 fn begin_vision_capture(
@@ -2463,6 +2466,7 @@ fn begin_vision_capture(
     frame: &GpuFrame,
     width: u32,
     height: u32,
+    letterbox: bool,
 ) -> PendingVision {
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("vision capture"),
@@ -2486,15 +2490,40 @@ fn begin_vision_capture(
         mapped_at_creation: false,
     });
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let layer = Layer::full(frame, width, height);
-    renderer.encode(
-        gpu,
-        &mut encoder,
-        &texture,
-        &[layer],
-        (width, height),
-        wgpu::Color::BLACK,
-    );
+    if letterbox {
+        let scale = (width as f32 / frame.width as f32).min(height as f32 / frame.height as f32);
+        let draw_width = frame.width as f32 * scale;
+        let draw_height = frame.height as f32 * scale;
+        let layer = Layer::rect(
+            frame,
+            Crop::default(),
+            Rect {
+                x: (width as f32 - draw_width) * 0.5,
+                y: (height as f32 - draw_height) * 0.5,
+                width: draw_width,
+                height: draw_height,
+            },
+            1.0,
+        );
+        renderer.encode(
+            gpu,
+            &mut encoder,
+            &texture,
+            &[layer],
+            (width, height),
+            wgpu::Color::BLACK,
+        );
+    } else {
+        let layer = Layer::full(frame, width, height);
+        renderer.encode(
+            gpu,
+            &mut encoder,
+            &texture,
+            &[layer],
+            (width, height),
+            wgpu::Color::BLACK,
+        );
+    }
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -2531,9 +2560,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn face_crop_stays_square_in_pixels_and_inside_the_frame() {
+    fn face_crop_preserves_the_source_aspect_and_stays_inside_the_frame() {
         let bbox = FaceBox {
-            x: 0.25,
+            x: 0.35,
             y: 0.25,
             width: 0.20,
             height: 0.40,
@@ -2541,7 +2570,11 @@ mod tests {
         let rect = face_crop_target(Some(bbox), 0.5, (1280, 720));
         let pixel_width = rect[2] * 1280.0;
         let pixel_height = rect[3] * 720.0;
-        assert!((pixel_width - pixel_height).abs() < 0.01, "{rect:?}");
+        assert!(
+            (pixel_width / pixel_height - 1280.0 / 720.0).abs() < 0.001,
+            "{rect:?}"
+        );
+        assert!((rect[2] - rect[3]).abs() < 1e-5, "{rect:?}");
         let (cx, cy) = bbox.center();
         assert!((rect[0] + rect[2] * 0.5 - cx).abs() < 1e-5, "{rect:?}");
         assert!((rect[1] + rect[3] * 0.5 - cy).abs() < 1e-5, "{rect:?}");
@@ -2559,8 +2592,7 @@ mod tests {
         assert!(edge[0] + edge[2] <= 1.000_01, "{edge:?}");
         assert!(edge[1] + edge[3] <= 1.000_01, "{edge:?}");
         let no_face = face_crop_target(None, 0.6, (1280, 720));
-        assert!((no_face[2] * 1280.0 - 720.0).abs() < 0.01, "{no_face:?}");
-        assert!((no_face[0] - 0.21875).abs() < 1e-5, "{no_face:?}");
+        assert_eq!(no_face, [0.0, 0.0, 1.0, 1.0]);
     }
 
     #[test]
