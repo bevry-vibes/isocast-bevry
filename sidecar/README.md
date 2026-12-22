@@ -39,7 +39,9 @@ The watcher reads `stage.face.<source>.found` and applies a live setup patch to 
 
 ## Dubbing
 
-`scripts/render_chatterbox.py` renders the Indonesian verse translations with the cached Apache-2.0 `grandhigh/Chatterbox-TTS-Indonesian` model. Use a Python environment that has `chatterbox-tts` 0.1.x and `safetensors`; this machine uses `<SCRATCH_VOLUME>/Cache/sumba-tts/chatterbox-venv/bin/python`. Output WAV files go under `<SCRATCH_VOLUME>/Projects/isocast/dub/`; the first verse clip is copied to `samples/expected/genesis-1-1-id.wav`.
+`scripts/render_chatterbox.py` renders the Indonesian verse translations with the cached Apache-2.0 `grandhigh/Chatterbox-TTS-Indonesian` model. Use a Python environment that has `chatterbox-tts` 0.1.x and `safetensors`; this machine uses `<SCRATCH_VOLUME>/Cache/sumba-tts/chatterbox-venv/bin/python`. Output WAV files go under `<SCRATCH_VOLUME>/Projects/isocast/dub/`; the first verse clip is copied to `samples/expected/genesis-1-1-id.wav` and the full assembled track to `samples/expected/genesis-id-dub.wav`.
+
+Measured on the M1 Mac mini on 2026-12-23 with CPU inference: model load 48.2 s; five verses rendered 4.08, 6.80, 4.28, 5.08, and 7.04 s of audio in 31.1, 43.7, 26.5, 29.4, and 41.1 s; full run 219.9 s for a 63.4 s 24 kHz mono track (`genesis-id-dub.wav`). This is too slow for live dubbing and is useful for offline or post-production dubbing only until benchmarked otherwise.
 
 ## Measured on the M1 Mac mini (2026-12-23)
 

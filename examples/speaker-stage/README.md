@@ -36,4 +36,6 @@ cd sidecar
 uv run isocast-sidecar play ../samples/expected/genesis-captions.json --isocast /Users/balupton/.cargo/target/debug/isocast
 ```
 
+`dub.toml` shows the dubbing track route. It plays the original reading audio in the program and sends the generated Indonesian `dub` audio source to the reading ISO file with `recording.iso.source_audio.reading = ["dub"]`. On 2026-12-23 the debug engine recorded 3 s (90 frames per file, 0 dropped frames): the manifest listed `READING-dub.mov` with `audio: ["dub"]` and the program file with `audio: ["program"]`.
+
 The sample setup is a test composition, not a performance recommendation. The debug engine is slower than a release build.

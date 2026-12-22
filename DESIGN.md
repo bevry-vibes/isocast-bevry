@@ -64,6 +64,18 @@ The fork therefore adds small engine modules, one feature per slice:
 3. **Matte filter.** Run an open-weight person segmentation model and composite soft alpha over Isocast backgrounds.
 4. **Captions and dubbing.** Add a read-only PCM audio tap, then run local ASR, MT, and TTS sidecars; write caption keys to the data store and a dubbed track to a new audio source.
 
+### 2.2 Implemented in the fork (2026-12-23)
+
+| Piece | State | Notes |
+| --- | --- | --- |
+| `spectrum` filter | Implemented | Mixer FFT analyzer with 64 log bands, GPU binding 7, WGSL radial bars, glow, palette, and opacity. No data-store band keys yet. |
+| `face_crop` filter | Implemented | YuNet (MIT) via tract, 8 fps default detection, latest-frame-wins worker, eased crop, hold time, and `stage.face.<source>.*` keys. Automatic fallback is handled by the sidecar watcher. |
+| `matte` filter | Implemented | PP-HumanSeg (Apache-2.0) via tract, 192×192 soft mask on GPU binding 9, temporal blend and feather. Hair edges show a halo; a stronger matte model is still a candidate. |
+| Captions and translation | Implemented in `sidecar/` | whisper.cpp `small.en-q5_1` + OPUS-MT `en->id`; writes caption data keys and measured 28.16 s for 73.5 s of audio on the M1. |
+| Avatar fallback | Implemented in `sidecar/` | Polls `stage.face.<source>.found` and toggles scene item visibility with a live setup patch. |
+| Dubbing | Prototype | Chatterbox-TTS-Indonesian (Apache-2.0) renders Indonesian verse audio on CPU; the generated clip is routed to a reading ISO file through `recording.iso.source_audio`. Full live streaming dubbing is unmeasured and slow on CPU. |
+| Audio tap and streaming ASR | Not built | The current caption pipeline reads recorded files; a native PCM tap is still needed for live microphone captions. |
+
 ## 3. Protocol and data decisions
 
 ### 3.1 Permissions

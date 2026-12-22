@@ -69,7 +69,9 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 - [ ] Define speaker tracks (camera, mic, face id, overlays).
 - [x] Add caption data keys and layout for English and Indonesian (`caption.en`, `caption.id`; example in `examples/speaker-stage/samples.toml`; bilingual frame `stage-live.jpg` verified).
 - [x] Build the local transcription/translation sidecar and test with `samples/genesis-reading.mp4` and `samples/genesis-1-1-to-5.txt`: Whisper `small.en-q5_1` via whisper.cpp + OPUS-MT `en->id` via transformers/torch in `sidecar/`; full 73.5 s run took 28.16 s (ASR 5.14 s, MT 8.04 s) and produced 13 segments in `samples/expected/genesis-captions.json`.
-- [ ] Add the audio tap and dubbing track source; test the open-weight TTS candidates.
+- [ ] Add a native audio tap and live streaming source.
+- [x] Test dubbing track routing with existing audio-only media source: `examples/speaker-stage/dub.toml` recorded 3 s (90 frames per file, 0 dropped frames); the reading ISO manifest listed `audio: ["dub"]` while the program file listed `audio: ["program"]`.
+- [x] Test an open-weight Indonesian TTS candidate: `grandhigh/Chatterbox-TTS-Indonesian` (Apache-2.0) on CPU rendered five verses (63.4 s total audio) in 219.9 s total (48.2 s model load); first clip and full track are in `samples/expected/`. Too slow for live dubbing.
 
 ## Execution log (as of 2026-12-23)
 
@@ -81,6 +83,8 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 - Native matte: `matte` filter with bundled Apache-2.0 PP-HumanSeg ONNX model through tract; live test on `speaker-sample-720p.m4v` over a blue background showed the person cut out; hair edges have a halo.
 - Caption sidecar: `sidecar/` uses whisper.cpp and OPUS-MT; full `genesis-reading-720p.m4v` run produced 13 segments in 28.16 s (ASR 5.14 s, MT 8.04 s), written to `samples/expected/genesis-captions.json`; `isocast-sidecar play` updated `caption.en` and `caption.id` through the CLI.
 - Large artifacts (models, audio extraction, recordings) live under `<SCRATCH_VOLUME>/Projects/isocast/`; the repository holds only small text/config/proxy fixtures.
+- Avatar fallback watcher verified with live setup patches: missing/false face keys hide the source and show `avatar-fallback`; true face keys restore the source.
+- Dubbing route verified with `recording.iso.source_audio.reading = ["dub"]`: ISO manifest carried `dub` and program carried `program`, both 90 frames in 3 s with 0 drops.
 
 ## Verification
 
