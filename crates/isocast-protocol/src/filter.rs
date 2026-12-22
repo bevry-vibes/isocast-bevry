@@ -819,9 +819,13 @@ pub struct MatteFilter {
     /// Weight of each new mask in the temporal blend, 0.05 to 1.0.
     #[serde(default = "matte_temporal")]
     pub temporal: f32,
-    /// Half-width of the alpha edge feather around 0.5, 0.0 to 0.5.
+    /// Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5.
     #[serde(default = "matte_feather")]
     pub feather: f32,
+    /// Person probability threshold, 0.1 to 0.9. Higher values reject
+    /// low-confidence background halo; 0.5 keeps the raw soft mask.
+    #[serde(default = "matte_threshold")]
+    pub threshold: f32,
 }
 
 fn matte_fps() -> u32 {
@@ -833,6 +837,9 @@ fn matte_temporal() -> f32 {
 fn matte_feather() -> f32 {
     0.06
 }
+fn matte_threshold() -> f32 {
+    0.5
+}
 
 impl Default for MatteFilter {
     fn default() -> Self {
@@ -840,6 +847,7 @@ impl Default for MatteFilter {
             fps: matte_fps(),
             temporal: matte_temporal(),
             feather: matte_feather(),
+            threshold: matte_threshold(),
         }
     }
 }
@@ -849,6 +857,7 @@ impl Check for MatteFilter {
         within(issues, path, "fps", self.fps as f32, 1.0, 30.0);
         within(issues, path, "temporal", self.temporal, 0.05, 1.0);
         within(issues, path, "feather", self.feather, 0.0, 0.5);
+        within(issues, path, "threshold", self.threshold, 0.1, 0.9);
     }
 }
 

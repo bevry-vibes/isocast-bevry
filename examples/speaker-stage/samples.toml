@@ -13,7 +13,7 @@ files = ["../../samples/speaker-sample-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "matte", kind = "matte", fps = 8, temporal = 0.5, feather = 0.08 },
+  { id = "matte", kind = "matte", fps = 8, temporal = 0.5, feather = 0.08, threshold = 0.60 },
   { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
 ]
 
@@ -24,7 +24,7 @@ files = ["../../samples/genesis-reading-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "matte", kind = "matte", fps = 8, temporal = 0.5, feather = 0.08 },
+  { id = "matte", kind = "matte", fps = 8, temporal = 0.5, feather = 0.08, threshold = 0.60 },
   { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
 ]
 

@@ -350,13 +350,15 @@ fn spectrum(in: Varyings) -> @location(0) vec4<f32> {
 
 // Keep the person and remove the background using the live mask in
 // binding 9. The input is premultiplied, so scaling both colour and alpha
-// keeps it premultiplied. v0.x: edge feather half-width.
+// keeps it premultiplied. v0.x: edge feather half-width; v0.y: probability
+// threshold.
 @fragment
 fn matte(in: Varyings) -> @location(0) vec4<f32> {
     let c = textureSampleLevel(input, smp, in.uv, 0.0);
     let raw = textureSampleLevel(matte_mask, smp, in.uv, 0.0).r;
-    let feather = max(params.v[0].x, 0.0);
-    let a = select(raw, smoothstep(0.5 - feather, 0.5 + feather, raw), feather > 0.0);
+    let feather = max(params.v[0].x, 0.0001);
+    let threshold = params.v[0].y;
+    let a = smoothstep(threshold - feather, threshold + feather, raw);
     return vec4<f32>(c.rgb * a, c.a * a);
 }
 
@@ -2021,6 +2023,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
         FilterKind::Matte(settings) => {
             let mut params = [[0.0; 4]; PARAMS];
             params[0][0] = settings.feather;
+            params[0][1] = settings.threshold;
             return Some(Pass {
                 entry: "matte",
                 params,
