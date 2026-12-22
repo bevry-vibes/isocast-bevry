@@ -1,0 +1,16 @@
+{
+  "rules": [
+    {
+      "key": "stage.face.speaker.found",
+      "scene": "speaker",
+      "hide": ["speaker"],
+      "show": ["avatar-fallback"]
+    },
+    {
+      "key": "stage.face.reading.found",
+      "scene": "reading",
+      "hide": ["reading"],
+      "show": ["avatar-fallback"]
+    }
+  ]
+}

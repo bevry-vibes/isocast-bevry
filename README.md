@@ -4,6 +4,14 @@
 
 **Bevry fork:** this fork adds the Isocast Speaker Stage effects for face auto-crop, human-only background removal, a circular audio spectrum, captions, and dubbing. Read [DESIGN.md](DESIGN.md) for the fork architecture and decisions. Inherited upstream Isocast code is licensed under MIT or Apache 2.0. New work in this fork is licensed under the Reciprocal Public License 1.5.
 
+**Fork additions so far:**
+
+- `face_crop` filter: bundled YuNet (MIT) face detection, eased GPU crop, hold time, and `stage.face.<source>.*` data keys.
+- `matte` filter: bundled PP-HumanSeg (Apache-2.0) human alpha matte with temporal blend and feather.
+- `spectrum` filter: 64-band mixer FFT radial audio visualizer.
+- `sidecar/`: local Whisper captions, OPUS-MT English-Indonesian translation, caption playback into Isocast data keys, avatar fallback watcher, and a Chatterbox-TTS-Indonesian dubbing script.
+- `samples/`: owner speaker, avatar, and Genesis reading fixtures with measured caption output. See [examples/speaker-stage](examples/speaker-stage/README.md) for a tested setup.
+
 Isocast is a screen recorder and streaming app for macOS on Apple silicon
 and for Linux (Ubuntu 24.04 and Debian 12), with an early preview for
 Windows. It works like OBS, with

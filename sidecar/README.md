@@ -29,6 +29,18 @@ uv run isocast-sidecar play samples/expected/genesis-captions.json --offset 0
 
 Pass `--isocast /Users/balupton/.cargo/target/debug/isocast` when testing a development engine. Playback starts at the captions file's first timestamp relative to the command start. Align it with the Isocast media scene switch for a live run.
 
+To show the avatar when a face is lost, start the fallback watcher with the sample rules:
+
+```sh
+uv run isocast-sidecar fallback ../examples/speaker-stage/fallback.json --isocast /Users/balupton/.cargo/target/debug/isocast
+```
+
+The watcher reads `stage.face.<source>.found` and applies a live setup patch to swap the source with its centered avatar item.
+
+## Dubbing
+
+`scripts/render_chatterbox.py` renders the Indonesian verse translations with the cached Apache-2.0 `grandhigh/Chatterbox-TTS-Indonesian` model. Use a Python environment that has `chatterbox-tts` 0.1.x and `safetensors`; this machine uses `<SCRATCH_VOLUME>/Cache/sumba-tts/chatterbox-venv/bin/python`. Output WAV files go under `<SCRATCH_VOLUME>/Projects/isocast/dub/`; the first verse clip is copied to `samples/expected/genesis-1-1-id.wav`.
+
 ## Measured on the M1 Mac mini (2026-12-23)
 
 The first full run on `samples/genesis-reading-720p.m4v` (73.5 s) produced 13 segments in 28.16 s total: 5.14 s for Whisper `small.en-q5_1` with Metal and 8.04 s for OPUS-MT `en->id` including model load. The transcript contains the spoken Genesis 1:1-5 text plus the intro and outro speech. This is an offline measurement, not a live streaming latency measurement.

@@ -219,6 +219,55 @@ def command_play(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_fallback(args: argparse.Namespace) -> int:
+    config = json.loads(Path(args.config).expanduser().read_text(encoding="utf-8"))
+    rules = config.get("rules", [])
+    if not rules:
+        raise SystemExit("fallback config has no rules")
+    isocast = args.isocast or os.environ.get("ISOCAST_BIN") or DEFAULT_ISOCAST
+    states: dict[str, bool | None] = {rule["key"]: None for rule in rules}
+    print(f"watching {len(rules)} face keys with {isocast}", flush=True)
+    try:
+        while True:
+            changed = False
+            for rule in rules:
+                key = rule["key"]
+                result = subprocess.run([isocast, "data", "get", key], text=True, capture_output=True)
+                if result.returncode != 0:
+                    print(f"data get {key} failed: {result.stderr.strip()}", flush=True)
+                    continue
+                output = result.stdout.strip()
+                found = output.endswith("= true")
+                if states[key] is found:
+                    continue
+                states[key] = found
+                changed = True
+                visible = {
+                    "hide": rule.get("show", []) if found else rule.get("hide", []),
+                    "show": rule.get("hide", []) if found else rule.get("show", []),
+                }
+                live = subprocess.run([isocast, "get", "--json"], text=True, capture_output=True, check=True)
+                revision = json.loads(live.stdout)["revision"]
+                items = [
+                    {"id": item, "visible": False} for item in visible["hide"]
+                ] + [
+                    {"id": item, "visible": True} for item in visible["show"]
+                ]
+                patch = {"scenes": [{"id": rule["scene"], "items": items}]}
+                applied = subprocess.run(
+                    [isocast, "apply", "--live", "--revision", str(revision), "--patch", json.dumps(patch)],
+                    text=True, capture_output=True,
+                )
+                if applied.returncode != 0:
+                    print(f"apply failed: {applied.stderr.strip() or applied.stdout.strip()}", flush=True)
+                else:
+                    print(f"{key}={'found' if found else 'lost'} -> {rule['scene']}", flush=True)
+            if not changed:
+                time.sleep(max(0.05, args.interval))
+    except KeyboardInterrupt:
+        return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="isocast-sidecar")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -238,6 +287,11 @@ def build_parser() -> argparse.ArgumentParser:
     play.add_argument("--offset", type=float, default=0.0, help="Seconds to wait before playback.")
     play.add_argument("--clear", action="store_true", help="Clear caption keys after the last segment.")
     play.set_defaults(func=command_play)
+    fallback = sub.add_parser("fallback", help="Toggle avatar fallback scene items from face data keys.")
+    fallback.add_argument("config", help="JSON rules with key, scene, hide, and show lists.")
+    fallback.add_argument("--isocast", default="", help="Path to the isocast CLI.")
+    fallback.add_argument("--interval", type=float, default=0.25)
+    fallback.set_defaults(func=command_fallback)
     return parser
 
 

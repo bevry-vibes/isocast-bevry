@@ -22,6 +22,13 @@ The first short recording can use:
 /Users/balupton/.cargo/target/debug/isocast start --seconds 5 --folder <SCRATCH_VOLUME>/Projects/isocast/recordings
 ```
 
+Run the avatar fallback watcher to hide a source and show its centered avatar when `stage.face.<source>.found` becomes false:
+
+```sh
+cd sidecar
+uv run isocast-sidecar fallback ../examples/speaker-stage/fallback.json --isocast /Users/balupton/.cargo/target/debug/isocast
+```
+
 Set captions with `isocast data set caption.en "..."` and `caption.id`, or run:
 
 ```sh
