@@ -33,4 +33,5 @@ this process is documented in the upstream repo's [local tweaks pattern](https:/
 - Never grant TCC permissions to a terminal or harness. The signed Isocast app and its Isocast Engine helper hold camera, microphone, screen recording, and system audio grants. Verify with `isocast permissions --json`.
 - The files in `samples/` are owner-provided test fixtures. The MP4 files use Git LFS. Do not edit the originals; copy them to a scratch path before transformations.
 - Measure on the target M1 Mac mini (16 GB) and mark every unmeasured performance claim. Do not invent benchmarks.
+- Keep generated model files, caches, recordings, and any artifact over 1 GB under `<SCRATCH_VOLUME>/Projects/isocast/`, not in the repository or home directories.
 - Use `cargo fmt --all --check`, targeted `cargo clippy`, and targeted `cargo test` before you commit.

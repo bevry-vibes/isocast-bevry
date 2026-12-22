@@ -45,6 +45,7 @@ DerivedData/
 # Python Caches
 __pycache__/
 *.pyc
+.venv/
 
 # Agent State
 .crush/

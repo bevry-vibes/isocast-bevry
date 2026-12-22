@@ -79,7 +79,8 @@ The fork therefore adds small engine modules, one feature per slice:
 - The sample files live in `samples/` with a manifest in `samples/README.md`.
 - Public forks cannot upload new Git LFS objects. The repository stores 720p H.264/AAC proxies under 100 MB each; the exact originals stay local in ignored `samples/originals/`. The avatar stays a normal Git file.
 - Copy the transcripts from `samples/genesis-1-1-to-5.txt`.
-- Do not edit originals or proxies. Keep generated media, model weights, and caches outside the repository.
+- Do not edit originals or proxies. Keep generated media, model weights, and caches outside the repository. Put anything over 1 GB under `<SCRATCH_VOLUME>/Projects/isocast/`.
+- The caption sidecar produced `samples/expected/genesis-captions.json`: 13 segments from Whisper `small.en-q5_1` plus OPUS-MT `en->id`; measured 28.16 s for 73.5 s of audio (ASR 5.14 s, MT 8.04 s) on the M1.
 
 ### 3.3 Licences
 

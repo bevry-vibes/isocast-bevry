@@ -1,0 +1,38 @@
+# Isocast sidecar
+
+Local open-weight captions, translation, and caption playback for the Isocast Speaker Stage. The sidecar does not send audio or text to a network service. It keeps model files and extracted audio outside the repository.
+
+## Requirements
+
+- `whisper-cli` from whisper.cpp (MIT) on `PATH`.
+- The Whisper model `ggml-small.en-q5_1.bin` from https://huggingface.co/ggerganov/whisper.cpp. This machine keeps it at `<SCRATCH_VOLUME>/Projects/isocast/models/whisper/ggml-small.en-q5_1.bin`.
+- `avconvert` and `afconvert` from macOS for video audio extraction.
+- Python 3.12 through `uv`. The local translation model is `Helsinki-NLP/opus-mt-en-id` or `Helsinki-NLP/opus-mt-id-en` (Apache-2.0, about 300 MB). Set `HF_HOME=<SCRATCH_VOLUME>/Projects/isocast/hf` to keep the Hugging Face cache on <SCRATCH_VOLUME>.
+
+## Commands
+
+```sh
+export HF_HOME=<SCRATCH_VOLUME>/Projects/isocast/hf
+uv run isocast-sidecar captions samples/genesis-reading-720p.m4v \
+  --work <SCRATCH_VOLUME>/Projects/isocast/genesis-run \
+  --out samples/expected/genesis-captions.json --target-lang id --print
+```
+
+The command extracts 16 kHz mono audio, transcribes it with Whisper, translates each segment with OPUS-MT, and writes a JSON document with `start`, `end`, `text`, and `translation` fields.
+
+To show the captions in Isocast, use a scene with text items bound to `caption.en` and `caption.id`, then run the playback against the engine socket:
+
+```sh
+export ISOCAST_SOCKET=/path/to/engine.sock
+uv run isocast-sidecar play samples/expected/genesis-captions.json --offset 0
+```
+
+Pass `--isocast /Users/balupton/.cargo/target/debug/isocast` when testing a development engine. Playback starts at the captions file's first timestamp relative to the command start. Align it with the Isocast media scene switch for a live run.
+
+## Measured on the M1 Mac mini (2026-12-23)
+
+The first full run on `samples/genesis-reading-720p.m4v` (73.5 s) produced 13 segments in 28.16 s total: 5.14 s for Whisper `small.en-q5_1` with Metal and 8.04 s for OPUS-MT `en->id` including model load. The transcript contains the spoken Genesis 1:1-5 text plus the intro and outro speech. This is an offline measurement, not a live streaming latency measurement.
+
+## Licence
+
+The sidecar source is part of this fork and uses RPL-1.5. Whisper and whisper.cpp are MIT. The OPUS-MT models are Apache-2.0.

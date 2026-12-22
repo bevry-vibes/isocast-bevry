@@ -1,0 +1,110 @@
+version = 1
+name = "Isocast Speaker Stage Samples"
+
+[canvas]
+width = 1920
+height = 1080
+fps = 30
+
+[[sources]]
+id = "speaker"
+kind = "media"
+files = ["../../samples/speaker-sample-720p.m4v"]
+loop = true
+restart_on_activate = false
+filters = [
+  { id = "matte", kind = "matte", fps = 8, temporal = 0.5, feather = 0.08 },
+  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+]
+
+[[sources]]
+id = "reading"
+kind = "media"
+files = ["../../samples/genesis-reading-720p.m4v"]
+loop = true
+restart_on_activate = false
+filters = [
+  { id = "matte", kind = "matte", fps = 8, temporal = 0.5, feather = 0.08 },
+  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+]
+
+[[sources]]
+id = "background"
+kind = "color"
+color = "#162033"
+width = 1920
+height = 1080
+
+[[sources]]
+id = "ring-stage"
+kind = "color"
+color = "#00000000"
+width = 1400
+height = 1400
+filters = [
+  { id = "spectrum", kind = "spectrum", audio_source = "speaker", bars = 64, inner_radius = 0.62, bar_length = 0.34, bar_width = 0.55, glow = 0.6, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.9 },
+]
+
+[[sources]]
+id = "ring-reading"
+kind = "color"
+color = "#00000000"
+width = 1400
+height = 1400
+filters = [
+  { id = "spectrum", kind = "spectrum", audio_source = "reading", bars = 64, inner_radius = 0.62, bar_length = 0.34, bar_width = 0.55, glow = 0.6, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.9 },
+]
+
+[[sources]]
+id = "ring-avatar"
+kind = "color"
+color = "#00000000"
+width = 800
+height = 800
+filters = [
+  { id = "spectrum", kind = "spectrum", audio_source = "reading", bars = 64, inner_radius = 0.5, bar_length = 0.44, bar_width = 0.55, glow = 0.7, color_low = "#6cc5ff", color_high = "#b388ff" },
+]
+
+[[sources]]
+id = "avatar"
+kind = "image"
+path = "../../samples/avatar.jpeg"
+
+[[scenes]]
+id = "speaker"
+name = "Speaker Stage"
+items = [
+  { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
+  { source = "ring-stage", rect = { x = 260, y = -160, width = 1400, height = 1400 } },
+  { source = "speaker", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
+  { id = "caption-en", rect = { x = 260, y = 900, width = 1400, height = 64 }, content = { kind = "text", data = "caption.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-id", rect = { x = 260, y = 974, width = 1400, height = 64 }, content = { kind = "text", data = "caption.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+]
+
+[[scenes]]
+id = "reading"
+name = "Reading"
+items = [
+  { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
+  { source = "ring-reading", rect = { x = 260, y = -160, width = 1400, height = 1400 } },
+  { source = "reading", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
+  { id = "caption-en", rect = { x = 260, y = 900, width = 1400, height = 64 }, content = { kind = "text", data = "caption.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-id", rect = { x = 260, y = 974, width = 1400, height = 64 }, content = { kind = "text", data = "caption.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+]
+
+[[scenes]]
+id = "avatar"
+name = "Avatar Ring"
+items = [
+  { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
+  { source = "ring-avatar", rect = { x = 560, y = 140, width = 800, height = 800 } },
+  { source = "avatar", rect = { x = 770, y = 350, width = 380, height = 380 } },
+]
+
+[recording]
+folder = "~/Movies/Isocast"
+
+[recording.program]
+filename = "{date} {time} speaker-stage"
+encoder = { codec = "h264", quality = 70 }
+audio = ["speaker", "reading"]
