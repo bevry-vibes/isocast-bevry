@@ -1182,13 +1182,15 @@ One of:
 
 ## MatteFilter
 
-A native human matte backed by the bundled PP-HumanSeg model. It replaces the source background with transparent alpha using a reduced-rate soft mask, optional temporal blending, and edge feathering. Put the matte before `face_crop` in the chain so the mask follows the crop.
+A native human matte backed by the bundled PP-HumanSeg model (default) or an optional macOS Apple Vision person-segmentation worker. It replaces the source background with transparent alpha using a reduced-rate soft mask, optional temporal blending, edge feathering, and a probability threshold. Put the matte before `face_crop` in the chain so the mask follows the crop.
 
 | Field | Type | Description |
 |---|---|---|
-| `feather` | number | Half-width of the alpha edge feather around 0.5, 0.0 to 0.5. Default `0.06`. |
+| `backend` | string | `"pphumanseg"` (default, bundled open-weight model) or `"vision"` (optional Apple Vision worker on macOS; falls back to PP-HumanSeg if the helper cannot start). |
+| `feather` | number | Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5. Default `0.06`. |
 | `fps` | integer | Detections per second, 1 to 30. Default `8`. |
 | `temporal` | number | Weight of each new mask in the temporal blend, 0.05 to 1.0. Default `0.5`. |
+| `threshold` | number | Person probability threshold, 0.1 to 0.9. Default `0.5`; sample setups use `0.60`. Higher values remove low-confidence halo but can cut highlights or hair if raised too far. |
 
 ## FaceCropFilter
 

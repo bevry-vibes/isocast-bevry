@@ -1,22 +1,32 @@
-//! Open-weight human matting for the native matte filter.
+//! Human matting for the native matte filter.
 //!
-//! PP-HumanSeg (Apache-2.0, OpenCV Zoo) runs through tract in a worker
-//! thread. The compositor sends small frames at a reduced rate and uploads
-//! the newest soft alpha mask to a GPU texture.
+//! The default backend is PP-HumanSeg (Apache-2.0, OpenCV Zoo) through
+//! tract. An optional macOS backend runs Apple Vision person segmentation
+//! in a persistent local Swift worker. The compositor sends small frames
+//! at a reduced rate and uploads the newest soft alpha mask to a GPU
+//! texture.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 
+use isocast_protocol::MatteBackend;
 use parking_lot::Mutex;
 use tract_onnx::prelude::*;
 
 const MODEL: &[u8] =
     include_bytes!("../models/pphumanseg/human_segmentation_pphumanseg_2023mar.onnx");
 
-/// Square side of the model input and output mask.
+/// Square side of the output mask texture.
 pub const MASK_SIZE: usize = 192;
+/// Vision worker input width in pixels (16:9, preserving face proportions).
+pub const VISION_WIDTH: usize = 320;
+/// Vision worker input height in pixels.
+pub const VISION_HEIGHT: usize = 180;
+const VISION_SCRIPT: &str = include_str!("../../../sidecar/apple/vision_matte_service.swift");
 
 /// Latest soft alpha mask from the worker.
 pub struct MatteMask {
@@ -24,14 +34,156 @@ pub struct MatteMask {
     pub generation: u64,
 }
 
-/// A worker that turns BGRA[192 × 192] frames into person alpha masks.
+enum Worker {
+    Tract(Box<dyn Runnable>),
+    Vision(VisionService),
+}
+
+impl Worker {
+    fn infer(&mut self, bgra: &[u8], capture: (usize, usize)) -> Option<Vec<f32>> {
+        match self {
+            Self::Tract(model) => infer(model.as_mut(), bgra),
+            Self::Vision(service) => {
+                debug_assert_eq!(capture, (VISION_WIDTH, VISION_HEIGHT));
+                service
+                    .infer(bgra)
+                    .map(|mask| mask.into_iter().map(|v| f32::from(v) / 255.0).collect())
+            }
+        }
+    }
+}
+
+struct VisionService {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    script: PathBuf,
+}
+
+impl VisionService {
+    fn spawn() -> std::io::Result<Self> {
+        let script = embedded_script()?;
+        Self::with_script(script)
+    }
+
+    fn with_script(script: PathBuf) -> std::io::Result<Self> {
+        let mut child = Command::new("swift")
+            .arg(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("Vision worker stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("Vision worker stdout"))?;
+        Ok(Self {
+            child,
+            stdin,
+            stdout,
+            script,
+        })
+    }
+
+    fn restart(&mut self) -> std::io::Result<()> {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        *self = Self::with_script(self.script.clone())?;
+        Ok(())
+    }
+
+    fn infer(&mut self, bgra: &[u8]) -> Option<Vec<u8>> {
+        let needed = VISION_WIDTH * VISION_HEIGHT * 4;
+        if bgra.len() < needed {
+            return None;
+        }
+        for attempt in 0..2 {
+            let result = (|| -> std::io::Result<Vec<u8>> {
+                self.stdin.write_all(&bgra[..needed])?;
+                self.stdin.flush()?;
+                let mut mask = vec![0u8; MASK_SIZE * MASK_SIZE];
+                self.stdout.read_exact(&mut mask)?;
+                Ok(mask)
+            })();
+            match result {
+                Ok(mask) => return Some(mask),
+                Err(err) if attempt == 0 => {
+                    isocast_diagnostics::diagnostic!(
+                        "warn";
+                        "isocastd: Vision matte worker failed ({err}); restarting"
+                    );
+                    if let Err(restart) = self.restart() {
+                        isocast_diagnostics::diagnostic!(
+                            "warn";
+                            "isocastd: could not restart Vision matte worker: {restart}"
+                        );
+                        return None;
+                    }
+                }
+                Err(err) => {
+                    isocast_diagnostics::diagnostic!(
+                        "warn";
+                        "isocastd: Vision matte worker failed again: {err}"
+                    );
+                    return None;
+                }
+            }
+        }
+        None
+    }
+}
+
+impl Drop for VisionService {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn embedded_script() -> std::io::Result<PathBuf> {
+    let hash = VISION_SCRIPT.bytes().fold(2166136261u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(16777619)
+    });
+    let path = std::env::temp_dir().join(format!("isocast-vision-matte-{hash:08x}.swift"));
+    let current = std::fs::read_to_string(&path).ok();
+    if current.as_deref() != Some(VISION_SCRIPT) {
+        std::fs::write(&path, VISION_SCRIPT)?;
+    }
+    Ok(path)
+}
+
+/// A worker that turns small BGRA frames into 192 × 192 person alpha masks.
 pub struct MatteTracker {
     jobs: Option<SyncSender<Vec<u8>>>,
     state: Arc<Mutex<MatteMask>>,
+    capture: (usize, usize),
 }
 
 impl MatteTracker {
-    pub fn spawn(temporal: f32) -> Self {
+    /// Start a worker. If the Vision backend is requested but its helper
+    /// cannot start, this falls back to PP-HumanSeg with its 192 × 192 input.
+    pub fn spawn(temporal: f32, backend: MatteBackend) -> Self {
+        let (mut vision, mut effective) = (None, backend);
+        if backend == MatteBackend::Vision {
+            match VisionService::spawn() {
+                Ok(service) => vision = Some(service),
+                Err(err) => {
+                    isocast_diagnostics::diagnostic!(
+                        "warn";
+                        "isocastd: Apple Vision matte helper unavailable ({err}); using PPHumanSeg"
+                    );
+                    effective = MatteBackend::PpHumanSeg;
+                }
+            }
+        }
+        let capture = match effective {
+            MatteBackend::Vision => (VISION_WIDTH, VISION_HEIGHT),
+            MatteBackend::PpHumanSeg => (MASK_SIZE, MASK_SIZE),
+        };
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
         let state = Arc::new(Mutex::new(MatteMask {
             alpha: vec![255; MASK_SIZE * MASK_SIZE],
@@ -41,16 +193,21 @@ impl MatteTracker {
         thread::Builder::new()
             .name("matte-tracker".into())
             .spawn(move || {
-                let mut model = load_model().ok();
+                let mut worker = match effective {
+                    MatteBackend::Vision => vision.map(Worker::Vision),
+                    MatteBackend::PpHumanSeg => load_model()
+                        .ok()
+                        .map(|model| Worker::Tract(Box::new(model))),
+                };
                 let mut previous: Option<Vec<f32>> = None;
                 while let Ok(mut bgra) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
                         bgra = newer;
                     }
-                    let Some(loaded) = model.as_mut() else {
+                    let Some(active) = worker.as_mut() else {
                         continue;
                     };
-                    let Some(probabilities) = infer(loaded, &bgra) else {
+                    let Some(probabilities) = active.infer(&bgra, capture) else {
                         continue;
                     };
                     let current: Vec<f32> = match previous.as_mut() {
@@ -78,7 +235,13 @@ impl MatteTracker {
         Self {
             jobs: Some(tx),
             state,
+            capture,
         }
+    }
+
+    /// Capture dimensions the compositor should render for this worker.
+    pub fn capture_size(&self) -> (usize, usize) {
+        self.capture
     }
 
     /// Copy the newest mask when its generation is newer than `seen`.
@@ -87,7 +250,7 @@ impl MatteTracker {
         (state.generation != seen).then(|| (state.alpha.clone(), state.generation))
     }
 
-    /// Send one 192 × 192 BGRA frame to the worker when it is idle.
+    /// Send one BGRA frame of the worker's capture size when it is idle.
     pub fn submit(&self, bgra: Vec<u8>) -> bool {
         self.jobs
             .as_ref()
@@ -104,7 +267,7 @@ fn load_model() -> TractResult<impl Runnable> {
         .into_runnable()
 }
 
-fn infer(model: &mut impl Runnable, bgra: &[u8]) -> Option<Vec<f32>> {
+fn infer(model: &mut (impl Runnable + ?Sized), bgra: &[u8]) -> Option<Vec<f32>> {
     if bgra.len() < MASK_SIZE * MASK_SIZE * 4 {
         return None;
     }
@@ -136,25 +299,30 @@ fn infer(model: &mut impl Runnable, bgra: &[u8]) -> Option<Vec<f32>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn avatar_matte_keeps_the_person_and_drops_the_corner() {
+    fn avatar_bgra(width: usize, height: usize) -> Vec<u8> {
         let image = image::load_from_memory(include_bytes!("../../../samples/avatar.jpeg"))
             .expect("avatar JPEG")
             .to_rgba8();
-        let (width, height) = image.dimensions();
-        let mut bgra = vec![0u8; MASK_SIZE * MASK_SIZE * 4];
-        for y in 0..MASK_SIZE {
-            for x in 0..MASK_SIZE {
-                let sx = x * width as usize / MASK_SIZE;
-                let sy = y * height as usize / MASK_SIZE;
+        let (source_width, source_height) = image.dimensions();
+        let mut bgra = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let sx = x * source_width as usize / width;
+                let sy = y * source_height as usize / height;
                 let pixel = image.get_pixel(sx as u32, sy as u32);
-                let at = (y * MASK_SIZE + x) * 4;
+                let at = (y * width + x) * 4;
                 bgra[at] = pixel[2];
                 bgra[at + 1] = pixel[1];
                 bgra[at + 2] = pixel[0];
                 bgra[at + 3] = pixel[3];
             }
         }
+        bgra
+    }
+
+    #[test]
+    fn avatar_matte_keeps_the_person_and_drops_the_corner() {
+        let bgra = avatar_bgra(MASK_SIZE, MASK_SIZE);
         let mut model = load_model().expect("PPHumanSeg loads in tract");
         let alpha = infer(&mut model, &bgra).expect("mask");
         let center = alpha[(MASK_SIZE / 2) * MASK_SIZE + MASK_SIZE / 2];
@@ -162,5 +330,19 @@ mod tests {
         println!("center {center} corner {corner}");
         assert!(center > 0.8, "center alpha {center}");
         assert!(corner < 0.2, "corner alpha {corner}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn vision_service_segments_the_avatar() {
+        let mut service = VisionService::spawn().expect("Vision helper starts");
+        let bgra = avatar_bgra(VISION_WIDTH, VISION_HEIGHT);
+        let mask = service.infer(&bgra).expect("Vision mask");
+        let center = mask[(MASK_SIZE / 2) * MASK_SIZE + MASK_SIZE / 2];
+        let corner = mask[0];
+        println!("vision center {center} corner {corner}");
+        assert!(center > 200, "center alpha {center}");
+        assert!(corner < 52, "corner alpha {corner}");
     }
 }

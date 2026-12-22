@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use isocast_protocol::{
-    ColorCorrection, CropPad, Filter, FilterKind, KeyAdjust, MaskMode, MaskRef, Scaling, Scene,
-    Scroll,
+    ColorCorrection, CropPad, Filter, FilterKind, KeyAdjust, MaskMode, MaskRef, MatteBackend,
+    Scaling, Scene, Scroll,
 };
 use wgpu::util::DeviceExt;
 
@@ -521,6 +521,7 @@ struct MatteEntry {
     tracker: MatteTracker,
     fps: u32,
     temporal: f32,
+    backend: MatteBackend,
     pending: Option<PendingVision>,
     last_capture: Option<Instant>,
     mask: Option<wgpu::Texture>,
@@ -1166,33 +1167,40 @@ impl Filters {
         frame: &GpuFrame,
         filters: &[Filter],
     ) {
-        let mut active: Vec<(usize, u32, f32)> = Vec::new();
+        let mut active: Vec<(usize, u32, f32, MatteBackend)> = Vec::new();
         for (index, filter) in filters
             .iter()
             .enumerate()
             .filter(|(_, filter)| filter.enabled)
         {
             if let FilterKind::Matte(settings) = &filter.kind {
-                active.push((index, settings.fps.max(1), settings.temporal));
+                active.push((
+                    index,
+                    settings.fps.max(1),
+                    settings.temporal,
+                    settings.backend,
+                ));
             }
         }
         self.matte.retain(|(source, index), entry| {
             source.as_str() != id
-                || active.iter().any(|(i, fps, temporal)| {
+                || active.iter().any(|(i, fps, temporal, backend)| {
                     i == index
                         && entry.fps == *fps
                         && (entry.temporal - *temporal).abs() < f32::EPSILON
+                        && entry.backend == *backend
                 })
         });
         if active.is_empty() {
             return;
         }
-        for (index, fps, temporal) in active {
+        for (index, fps, temporal, backend) in active {
             let key = (id.to_string(), index);
             self.matte.entry(key).or_insert_with(|| MatteEntry {
-                tracker: MatteTracker::spawn(temporal),
+                tracker: MatteTracker::spawn(temporal, backend),
                 fps,
                 temporal,
+                backend,
                 pending: None,
                 last_capture: None,
                 mask: None,
@@ -1294,12 +1302,13 @@ impl Filters {
                 continue;
             }
             entry.last_capture = Some(now);
+            let (width, height) = entry.tracker.capture_size();
             entry.pending = Some(begin_vision_capture(
                 gpu,
                 renderer,
                 frame,
-                MASK_SIZE as u32,
-                MASK_SIZE as u32,
+                width as u32,
+                height as u32,
             ));
         }
     }

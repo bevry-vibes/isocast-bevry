@@ -826,6 +826,23 @@ pub struct MatteFilter {
     /// low-confidence background halo; 0.5 keeps the raw soft mask.
     #[serde(default = "matte_threshold")]
     pub threshold: f32,
+    /// Segmentation backend: `pphumanseg` (default, open-weight) or
+    /// `vision` (optional macOS Apple Vision worker, falling back to
+    /// PPHumanSeg when unavailable).
+    #[serde(default)]
+    pub backend: MatteBackend,
+}
+
+/// Person segmentation backend for the native `matte` filter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum MatteBackend {
+    /// PP-HumanSeg via tract, bundled and cross-platform.
+    #[default]
+    #[serde(rename = "pphumanseg")]
+    PpHumanSeg,
+    /// Apple Vision person segmentation through a persistent local Swift worker.
+    #[serde(rename = "vision")]
+    Vision,
 }
 
 fn matte_fps() -> u32 {
@@ -848,6 +865,7 @@ impl Default for MatteFilter {
             temporal: matte_temporal(),
             feather: matte_feather(),
             threshold: matte_threshold(),
+            backend: MatteBackend::default(),
         }
     }
 }

@@ -7,7 +7,7 @@
 **Fork additions so far:**
 
 - `face_crop` filter: bundled YuNet (MIT) face detection, eased GPU crop, hold time, and `stage.face.<source>.*` data keys.
-- `matte` filter: bundled PP-HumanSeg (Apache-2.0) human alpha matte with temporal blend and feather.
+- `matte` filter: bundled PP-HumanSeg (Apache-2.0) human alpha matte with temporal blend, feather, and threshold, plus an optional `backend = "vision"` Apple Vision macOS worker (falls back to PP-HumanSeg).
 - `spectrum` filter: 64-band mixer FFT radial audio visualizer.
 - `sidecar/`: local Whisper captions, OPUS-MT English-Indonesian translation, caption playback into Isocast data keys, avatar fallback watcher, and a Chatterbox-TTS-Indonesian dubbing script.
 - `samples/`: owner speaker, avatar, and Genesis reading fixtures with measured caption output. See [examples/speaker-stage](examples/speaker-stage/README.md) for a tested setup.
