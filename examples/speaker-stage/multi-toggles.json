@@ -145,6 +145,24 @@
                 "enabled": true
               }
             ]
+          },
+          {
+            "id": "full-a",
+            "filters": [
+              {
+                "id": "face",
+                "enabled": true
+              }
+            ]
+          },
+          {
+            "id": "full-b",
+            "filters": [
+              {
+                "id": "face",
+                "enabled": true
+              }
+            ]
           }
         ]
       },
@@ -161,6 +179,24 @@
           },
           {
             "id": "speaker-b",
+            "filters": [
+              {
+                "id": "face",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "id": "full-a",
+            "filters": [
+              {
+                "id": "face",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "id": "full-b",
             "filters": [
               {
                 "id": "face",
@@ -189,6 +225,19 @@
                 "visible": true
               }
             ]
+          },
+          {
+            "id": "multi-full",
+            "items": [
+              {
+                "id": "caption-a-en",
+                "visible": true
+              },
+              {
+                "id": "caption-b-en",
+                "visible": true
+              }
+            ]
           }
         ]
       },
@@ -196,6 +245,19 @@
         "scenes": [
           {
             "id": "multi",
+            "items": [
+              {
+                "id": "caption-a-en",
+                "visible": false
+              },
+              {
+                "id": "caption-b-en",
+                "visible": false
+              }
+            ]
+          },
+          {
+            "id": "multi-full",
             "items": [
               {
                 "id": "caption-a-en",
@@ -228,6 +290,19 @@
                 "visible": true
               }
             ]
+          },
+          {
+            "id": "multi-full",
+            "items": [
+              {
+                "id": "caption-a-id",
+                "visible": true
+              },
+              {
+                "id": "caption-b-id",
+                "visible": true
+              }
+            ]
           }
         ]
       },
@@ -243,6 +318,68 @@
               {
                 "id": "caption-b-id",
                 "visible": false
+              }
+            ]
+          },
+          {
+            "id": "multi-full",
+            "items": [
+              {
+                "id": "caption-a-id",
+                "visible": false
+              },
+              {
+                "id": "caption-b-id",
+                "visible": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "background_removal",
+      "label": "Background removal (multi-full scene only)",
+      "default": true,
+      "on": {
+        "sources": [
+          {
+            "id": "full-a",
+            "filters": [
+              {
+                "id": "matte",
+                "enabled": true
+              }
+            ]
+          },
+          {
+            "id": "full-b",
+            "filters": [
+              {
+                "id": "matte",
+                "enabled": true
+              }
+            ]
+          }
+        ]
+      },
+      "off": {
+        "sources": [
+          {
+            "id": "full-a",
+            "filters": [
+              {
+                "id": "matte",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "id": "full-b",
+            "filters": [
+              {
+                "id": "matte",
+                "enabled": false
               }
             ]
           }
@@ -321,7 +458,8 @@
       "label": "Speaker A",
       "sources": [
         "speaker-a",
-        "ring-a"
+        "ring-a",
+        "full-a"
       ]
     },
     {
@@ -329,7 +467,8 @@
       "label": "Speaker B",
       "sources": [
         "speaker-b",
-        "ring-b"
+        "ring-b",
+        "full-b"
       ]
     }
   ]

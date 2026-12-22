@@ -31,6 +31,32 @@ filters = [
 ]
 
 [[sources]]
+id = "full-a"
+kind = "media"
+files = ["../../samples/speaker-sample-720p.m4v"]
+loop = true
+restart_on_activate = false
+audio = { muted = true }
+filters = [
+  { id = "matte", kind = "matte", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.50, backend = "modnet" },
+  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
+]
+
+[[sources]]
+id = "full-b"
+kind = "media"
+files = ["../../samples/genesis-reading-720p.m4v"]
+loop = true
+restart_on_activate = false
+audio = { muted = true }
+filters = [
+  { id = "matte", kind = "matte", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.50, backend = "modnet" },
+  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
+]
+
+[[sources]]
 id = "background"
 kind = "color"
 color = "#162033"
@@ -92,6 +118,19 @@ items = [
   { id = "ring-b", source = "ring-b", rect = { x = 1140, y = 40, width = 600, height = 600 } },
   { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
   { id = "avatar-fallback-b", source = "avatar", visible = false, rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
+  { id = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-b-id", rect = { x = 1020, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+]
+
+[[scenes]]
+id = "multi-full"
+name = "Multi Speaker Full Background Removed"
+items = [
+  { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
+  { id = "full-video-a", source = "full-a", rect = { x = 60, y = 120, width = 880, height = 495 }, fit = "cover" },
+  { id = "full-video-b", source = "full-b", rect = { x = 980, y = 120, width = 880, height = 495 }, fit = "cover" },
   { id = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
   { id = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
   { id = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
