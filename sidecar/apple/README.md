@@ -41,9 +41,30 @@ Compared with OPUS-MT, Foundation gave cleaner verse translations in this run: f
 
 Measured on the M1 Mac mini on 2026-12-23 with the debug engine and `--audio-target reading`: `[live] ready whisper=1478ms translator=3707ms` (translator time includes one warm-up translation). Live Foundation translation took 874 ms, 668 ms, and 782 ms on three utterances, producing "Baiklah, dan ini saya bergerak sambil membaca.", "Bab pertama Kejadian.", and "Sebagai pengujian fungsi audio.". This is slower than warm OPUS-MT (0.1–0.5 s) but cleaner, and much faster than waking a new Swift process per utterance. A final release-engine run reported `ready whisper=1245ms translator=3107ms` and translated two utterances in 726 ms and 750 ms.
 
+## Live Vision matte backend
+
+`vision_matte_service.swift` is now the persistent helper behind `matte.backend = "vision"` (see `docs/setup-reference.md`). The engine embeds the Swift source, writes it to the temp folder, spawns `swift` once per matte tracker, and exchanges fixed-size frames over stdin/stdout: 320×180 BGRA in, 192×192 8-bit alpha out. The request runs inside the worker; latest frame wins and the existing temporal blend still applies. If the helper cannot start, the engine logs a warning and falls back to PP-HumanSeg at 192×192.
+
+Measured on the M1 Mac mini on 2026-12-23:
+
+- Swift helper cold first frame: 1610 ms (includes Swift interpreter startup and Vision model load); warm frame: 59 ms. Avatar mask unit test: center 255, corner 0.
+- Mask correlation with the earlier full-resolution accurate Vision mask on the same frame: 0.998.
+- Release 9 s recording of the floating setup in the `full` scene with matte + face_crop: 270 frames per file for `READING-track.mov`, `BACKGROUND-track.mov`, and the program, 0 dropped frames, 0 audio dropouts. Daemon used 47–51% of one core and 197–199 MB RSS; the Swift helper used 18% of one core and 277 MB RSS.
+- The same 9 s release run with PP-HumanSeg used 45–51% of one core and 214–216 MB RSS, 270 frames per file, 0 drops.
+
+Quality comparison: both masks still keep a halo of poster/wall near the hair; Vision preserves somewhat more curl/detail and background edges (it also keeps the picture-frame outline), while PP-HumanSeg is smoother and uses less memory with no extra process. PP-HumanSeg stays the default open-weight backend. The frame `samples/expected/floating-full-matte-vision.jpg` and metrics `samples/expected/apple-vision-matte-bench.json` record this run.
+
+## Optional Siri voices for live dubbing
+
+`--dub-engine siri` selects the optional Siri voice path. `siri_tts_service.swift` runs through the system Swift interpreter and renders requests with `AVSpeechSynthesizer` to CAF, which the sidecar converts to 48 kHz WAV and patches into the live `dub` source. Voice aliases are resolved with `bevry-vibes/say-voice` (`say-voice --dry-run --json --voice QUERY`); a full `com.apple.siri.natural.*` identifier is also accepted. This follows say-voice's approach because `/usr/bin/say` and independently compiled binaries cannot select Siri natural voices.
+
+On this M1 on 2026-12-23, `say-voice --list` showed installed English Siri voices (Catherine, Riya, Akash and others) and `say-voice --list --locale id` was empty; no Indonesian Siri voice is installed. Therefore the default Indonesian live voice remains `say -v Damayanti`. The Siri path was verified end-to-end with English `catherine` in a test run (target language English): first clip 5.0 s including Swift startup and model load, second clip 1.6 s, and both 48 kHz WAVs were patched into the running `dub` source. After installing an Indonesian Siri voice in System Settings > Accessibility > Spoken Content > System Voice > Manage Voices, pass its alias with `--dub-engine siri --dub-voice "indonesia 1"` (or its identifier).
+
+Note: upstream say-voice currently plays its rendered file through `afplay` and does not write an output file; this helper adapts its `AVSpeechSynthesizer.write` technique for file output. Both projects are RPL-1.5.
+
 ## Limits
 
-- The Vision helper is not wired into the live compositor yet. A native integration needs a persistent helper, coordinated frame submission, and a fallback when Apple frameworks are unavailable.
+- Vision matte remains comparable in quality to PP-HumanSeg on this fixture; neither removes the poster/wall halo completely. Vision costs an extra helper process (~277 MB RSS and ~18% of a core at 8 fps).
 - The Foundation prompt asks for literal translation. It is not a substitute for a reviewed Bible translation or a safety/quality audit.
 - Cold-start latency for both frameworks is much higher than warm per-frame or per-segment latency.
 - Apple frameworks follow Apple's terms and are not open-weight. Do not make them the default for this fork.

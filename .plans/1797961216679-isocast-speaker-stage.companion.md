@@ -487,3 +487,59 @@ Added `examples/speaker-stage/multi.toml` and `multi-toggles.json`:
 - Release floating and multi toggle panels were exercised live, including per-speaker face loss, avatar swap, and recovery.
 
 Still not built: native live PCM audio tap, streaming captions, live dubbing, active-speaker routing/diarization, and optional Vision segmentation wired into the engine.
+
+---
+
+# response: Live audio pipeline updates and limitations
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29f838962001JVtNK4W8YayrG6", "time": "2026-12-22T20:48:47.470Z" }
+```
+
+Implemented and pushed the next live-stage slice to `main` at `5651417` (private).
+
+### Now working
+
+- **Native live PCM tap:** `isocast listen [program|source]` streams raw 48 kHz stereo f32le PCM through the new `audio_stream` daemon method. Source taps attach before the program mix, so dubbing output does not feed back into captions.
+- **Live captions and translation:** `isocast-sidecar stage ... --live` runs RMS VAD on the PCM tap, a warm `whisper-server`, and a warm OPUS-MT translator. Live run: ASR 0.5–0.8 s and MT 0.1–0.5 s per utterance, with captions appearing about 1.2–1.8 s after speech ends. Non-speech markers such as `[BLANK_AUDIO]` are filtered out.
+- **Live dubbing with both routing modes:**
+  - `dubbing=on`: macOS `say -v Damayanti` generates 48 kHz WAV clips (0.9–1.8 s each) and patches the `dub` source live.
+  - `dub_replaces_original=on`: original audio is muted and replaced. Recorded program audio matched generated Indonesian clips at 0.92–1.00 correlation while original English correlation stayed low.
+  - Additional-track mode: recorded program audio contained both original English (0.70 correlation) and Indonesian clips (0.92–0.98).
+  - Captions continue from the pre-mix source tap while the original is muted.
+- **Multi-speaker live:** `multi-toggles.json` has `live` entries for speaker A/B. `stage --live` shares one Whisper server and translator across per-speaker taps, caption keys, and `dub-a`/`dub-b`. Both tracks produced captions, clips, and live source patches in testing.
+- **Full-video matte + face crop:** `floating.toml` now has `matte` followed by `face_crop` on the full-video scene; `face_crop` and `background_removal` toggles combine and turn off independently. Floating circles remain matte-free.
+- **Matte refinement:** added `matte.threshold` (default 0.5; samples 0.60). It reduces low-confidence halo; 0.68 removed more halo but punched holes in highlights, so 0.60 is used.
+- **Apple Foundation refinement:** `foundation_translate_service.swift` keeps one warm session for `--live-translator foundation`. Release warm-up: 3.1 s including a test translation; live utterances translated in 726–750 ms with cleaner phrasing than OPUS-MT.
+- **Apple `say`** now serves as the low-latency live dubbing voice; Chatterbox remains the offline pre-render path.
+
+### Verification
+
+- Protocol tests: **168 passed**
+- Engine tests passed: shader validation, matte, face crop, vision, spectrum
+- `cargo fmt --all --check` passed
+- Targeted clippy (`engine`, `protocol`, `client`) passed with `-D warnings`
+- Final release toggle matrix passed for all floating toggles: `floating_face`, `avatar_fallback`, `face_crop` (both sources), `background_removal` (full scene only), both subtitle toggles, `dubbing`, and `dub_replaces_original`
+- Measured release multi run: 12 s, 360 frames per file, 0 dropped frames, 0 audio dropouts, 39–43% of one core, 208–218 MB RSS
+
+Evidence is in `samples/expected/live-pipeline.md`, `samples/expected/README.md`, and `sidecar/README.md`.
+
+### Remaining limitations
+
+- Matte still leaves a visible hair/shoulder halo; threshold tuning does not fully remove it.
+- Live dubbing is usable but arrives about 2.5–3.5 s after an utterance and the `say` voice is synthetic.
+- Active-speaker auto-routing/diarization on a shared microphone is not built; multi-speaker live uses configured per-source tracks.
+- Apple Vision person segmentation remains a measured prototype, not wired into the live matte filter.
+- Long-duration (10–15 minute) release resource measurements are still unmeasured.
+
+---
+
+# prompt: Apple live dubbing voice options
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29f871e99001RCwGtKBmIc3cG4", "time": "2026-12-22T20:53:50.452Z" }
+```
+
+> Apple say now serves as the low-latency live dubbing voice; Chatterbox remains the offline pre-render path.
+
+you can also consider bevry-vibes/say-voice for siri voices

@@ -8,6 +8,7 @@ Local open-weight captions, translation, and caption playback for the Isocast Sp
 - The Whisper model `ggml-small.en-q5_1.bin` from https://huggingface.co/ggerganov/whisper.cpp. This machine keeps it at `<SCRATCH_VOLUME>/Projects/isocast/models/whisper/ggml-small.en-q5_1.bin`.
 - `avconvert` and `afconvert` from macOS for video audio extraction and 48 kHz to 16 kHz utterance conversion.
 - For live dubbing, macOS `say` with the Indonesian voice `Damayanti` (`id_ID`).
+- Optional: `bevry-vibes/say-voice` and an installed Siri voice for `--dub-engine siri`. This machine has English Siri voices only; no Indonesian Siri voice is installed, so the default remains `say` Damayanti.
 - Python 3.12 through `uv`. The local translation model is `Helsinki-NLP/opus-mt-en-id` or `Helsinki-NLP/opus-mt-id-en` (Apache-2.0, about 300 MB). Set `HF_HOME=<SCRATCH_VOLUME>/Projects/isocast/hf` to keep the Hugging Face cache on <SCRATCH_VOLUME>.
 
 ## Commands
@@ -89,7 +90,7 @@ Cautions and alternatives from these tests:
 
 ## Dubbing
 
-The live path uses macOS `say -v Damayanti` for low-latency Indonesian clips. `genesis-id-dub.wav` and `genesis-1-1-id.wav` are the 24 kHz Chatterbox outputs; `genesis-id-dub-48k.wav` and `genesis-1-1-id-48k.wav` are 48 kHz playback copies used by `floating.toml` and `multi.toml`. The full 24 kHz track has about 27 s of leading silence before the first spoken verse, so a short clip should use a generated per-utterance WAV or the first-verse copy.
+The default live path uses macOS `say -v Damayanti` for low-latency Indonesian clips. `--dub-engine siri --dub-voice <alias-or-com.apple.siri.natural.*>` instead runs `apple/siri_tts_service.swift` through the Swift interpreter and resolves aliases with `bevry-vibes/say-voice`. That path was verified with the installed English voice `catherine` (first clip 5.0 s including startup, second 1.6 s; both WAVs patched live); no Indonesian Siri voice is installed on this machine, so Damayanti remains the Indonesian default. `genesis-id-dub.wav` and `genesis-1-1-id.wav` are the 24 kHz Chatterbox outputs; `genesis-id-dub-48k.wav` and `genesis-1-1-id-48k.wav` are 48 kHz playback copies used by `floating.toml` and `multi.toml`. The full 24 kHz track has about 27 s of leading silence before the first spoken verse, so a short clip should use a generated per-utterance WAV or the first-verse copy.
 
 `scripts/render_chatterbox.py` renders the Indonesian verse translations with the cached Apache-2.0 `grandhigh/Chatterbox-TTS-Indonesian` model. Use a Python environment that has `chatterbox-tts` 0.1.x and `safetensors`; this machine uses `<SCRATCH_VOLUME>/Cache/sumba-tts/chatterbox-venv/bin/python`. Output WAV files go under `<SCRATCH_VOLUME>/Projects/isocast/dub/`; the first verse clip is copied to `samples/expected/genesis-1-1-id.wav` and the full assembled track to `samples/expected/genesis-id-dub.wav`.
 

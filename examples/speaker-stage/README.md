@@ -5,7 +5,7 @@ This setup uses the files in `samples/` with the native Bevry fork filters:
 - `face_crop`: YuNet face detection, eased square crop, and face data keys `stage.face.<source>.*`.
 - `shape_mask`: a full-frame ellipse on the face source. The square scene item stretches the 16:9 texture back to square, so this renders as a circle that matches the spectrum ring.
 - `spectrum`: mixer FFT bars around the face or avatar.
-- `matte`: PP-HumanSeg background removal with a probability `threshold` (sample setups use 0.60 to suppress low-confidence halo), used only by full-frame video scenes, not by the floating face circle.
+- `matte`: PP-HumanSeg background removal with a probability `threshold` (sample setups use 0.60 to suppress low-confidence halo), used only by full-frame video scenes, not by the floating face circle. For the optional macOS Apple Vision worker, add `backend = "vision"` to the matte filter; it falls back to PP-HumanSeg if the helper cannot start.
 - `speaker`, `reading`, `avatar`: the stock sample scenes, switchable in Isocast.
 
 Apply it to an isolated engine on this machine:

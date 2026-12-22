@@ -712,6 +712,103 @@ class LiveAudioTap:
             self.thread.join(timeout=4)
 
 
+def resolve_siri_voice(query: str) -> str:
+    """Resolve a Siri voice alias (via bevry-vibes/say-voice) to its identifier."""
+    if query.startswith("com.apple."):
+        return query
+    binary = shutil.which("say-voice")
+    if not binary and Path("/usr/local/bin/say-voice").exists():
+        binary = "/usr/local/bin/say-voice"
+    if not binary:
+        raise RuntimeError(
+            "say-voice is needed to resolve Siri voice aliases; pass a full com.apple.siri.natural.* identifier or install say-voice"
+        )
+    result = subprocess.run(
+        [binary, "--dry-run", "--json", "--voice", query],
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr.strip() or result.stdout.strip() or "voice lookup failed")
+        raise RuntimeError(
+            f"no Siri voice matches {query!r}: {detail}. Install voices in System Settings > Accessibility > Spoken Content > System Voice > Manage Voices."
+        )
+    document = json.loads(result.stdout)
+    identifier = document.get("voice", {}).get("identifier")
+    if not identifier:
+        raise RuntimeError(f"say-voice returned no identifier for {query!r}")
+    return str(identifier)
+
+
+class SiriLiveRenderer:
+    """Render Indonesian or other text with an installed Siri voice via a warm Swift helper."""
+
+    def __init__(self, work: Path, voice: str) -> None:
+        self.voice = resolve_siri_voice(voice)
+        self.script = Path(__file__).resolve().parents[2] / "apple" / "siri_tts_service.swift"
+        if not self.script.exists():
+            raise RuntimeError(f"Siri TTS helper not found: {self.script}")
+        work.mkdir(parents=True, exist_ok=True)
+        self.log = open(work / "siri-tts.log", "wb")
+        self.process = subprocess.Popen(
+            ["swift", str(self.script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.log,
+            text=True,
+            bufsize=1,
+        )
+
+    def render(self, text: str, output_wav: Path) -> float:
+        if self.process is None or self.process.stdin is None or self.process.stdout is None:
+            raise RuntimeError("Siri renderer is closed")
+        caf = output_wav.with_suffix(".caf")
+        self.process.stdin.write(
+            json.dumps(
+                {"text": text, "voice": self.voice, "rate": 0.5, "output": str(caf)},
+                ensure_ascii=False,
+            ) + "\n"
+        )
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError("Siri renderer stopped")
+        document = json.loads(line)
+        if "error" in document:
+            raise RuntimeError(str(document["error"]))
+        try:
+            subprocess.run(
+                ["afconvert", "-f", "WAVE", "-d", "LEI16@48000", str(caf), str(output_wav)],
+                check=True,
+                capture_output=True,
+                timeout=15,
+            )
+        finally:
+            caf.unlink(missing_ok=True)
+        return float(document.get("ms", 0.0))
+
+    def close(self) -> None:
+        if self.process is not None:
+            try:
+                if self.process.stdin is not None:
+                    self.process.stdin.close()
+            except Exception:
+                pass
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+            self.process = None
+        if self.log is not None:
+            self.log.close()
+            self.log = None
+
+
 class LiveCaptioner:
     """Turn the live program mix into captions, translations, and live dub clips."""
 
@@ -731,6 +828,7 @@ class LiveCaptioner:
         id_key: str = "caption.id",
         dub_source: str = "dub",
         tts_voice: str = "Damayanti",
+        dub_engine: str = "say",
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
         vad_max_speech: float = 6.0,
@@ -748,6 +846,8 @@ class LiveCaptioner:
         self.id_key = id_key
         self.dub_source = dub_source
         self.tts_voice = tts_voice
+        self.dub_engine = dub_engine
+        self.siri: SiriLiveRenderer | None = None
         self.stopping = threading.Event()
         self.utterances: queue.Queue[tuple[Path, float]] = queue.Queue(maxsize=12)
         self.audio = LiveAudioTap(
@@ -822,28 +922,33 @@ class LiveCaptioner:
             path = self.dub_dir / f"dub-{self.dub_counter:05d}.wav"
             started = time.perf_counter()
             try:
-                result = subprocess.run(
-                    [
-                        "say",
-                        "-v", self.tts_voice,
-                        "--file-format=WAVE",
-                        "--data-format=LEI16@48000",
-                        "-o", str(path),
-                        text,
-                    ],
-                    text=True,
-                    capture_output=True,
-                    timeout=30,
-                )
-                if result.returncode != 0:
-                    raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "say failed")
+                if self.dub_engine == "siri":
+                    if self.siri is None:
+                        self.siri = SiriLiveRenderer(self.work, self.tts_voice)
+                    self.siri.render(text, path)
+                else:
+                    result = subprocess.run(
+                        [
+                            "say",
+                            "-v", self.tts_voice,
+                            "--file-format=WAVE",
+                            "--data-format=LEI16@48000",
+                            "-o", str(path),
+                            text,
+                        ],
+                        text=True,
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    if result.returncode != 0:
+                        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "say failed")
                 elapsed = (time.perf_counter() - started) * 1000.0
                 with self.controller.lock:
                     if not self.controller.state.get("dubbing", False):
                         print(f"[dub] skipped patch for {path.name}: dubbing toggled off", flush=True)
                         return
                     self.controller.apply_patch({"sources": [{"id": self.dub_source, "files": [str(path)]}]})
-                print(f"[dub] {path.name} say={elapsed:.0f}ms text={text}", flush=True)
+                print(f"[dub] {path.name} engine={self.dub_engine} voice={self.tts_voice} time={elapsed:.0f}ms text={text}", flush=True)
             except Exception as error:
                 print(f"[dub] failed: {error}", flush=True)
 
@@ -927,6 +1032,9 @@ class LiveCaptioner:
         if self.foundation is not None:
             self.foundation.close()
             self.foundation = None
+        if self.siri is not None:
+            self.siri.close()
+            self.siri = None
         if self.thread is not None:
             self.thread.join(timeout=5)
 
@@ -946,6 +1054,7 @@ class LiveMultiCaptioner:
         source_language: str = "en",
         target_language: str = "id",
         translator_backend: str = "opus",
+        dub_engine: str = "say",
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
         vad_max_speech: float = 6.0,
@@ -958,11 +1067,13 @@ class LiveMultiCaptioner:
         self.source_language = source_language
         self.target_language = target_language
         self.translator_backend = translator_backend
+        self.dub_engine = dub_engine
         self.stopping = threading.Event()
         self.ready = threading.Event()
         self.server: WhisperServer | None = None
         self.translator: OpusTranslator | None = None
         self.foundation: FoundationLiveTranslator | None = None
+        self.siri_by_voice: dict[str, SiriLiveRenderer] = {}
         self.thread: threading.Thread | None = None
         self.tts_lock = threading.Lock()
         self.dub_counter = 0
@@ -1045,21 +1156,30 @@ class LiveMultiCaptioner:
             path = dub_dir / f"{safe}-{self.dub_counter:05d}.wav"
             started = time.perf_counter()
             try:
-                result = subprocess.run(
-                    [
-                        "say",
-                        "-v", speaker["dub_voice"],
-                        "--file-format=WAVE",
-                        "--data-format=LEI16@48000",
-                        "-o", str(path),
-                        text,
-                    ],
-                    text=True,
-                    capture_output=True,
-                    timeout=30,
-                )
-                if result.returncode != 0:
-                    raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "say failed")
+                engine = str(speaker.get("dub_engine", self.dub_engine))
+                voice = speaker["dub_voice"]
+                if engine == "siri":
+                    renderer = self.siri_by_voice.get(voice)
+                    if renderer is None:
+                        renderer = SiriLiveRenderer(self.work, voice)
+                        self.siri_by_voice[voice] = renderer
+                    renderer.render(text, path)
+                else:
+                    result = subprocess.run(
+                        [
+                            "say",
+                            "-v", voice,
+                            "--file-format=WAVE",
+                            "--data-format=LEI16@48000",
+                            "-o", str(path),
+                            text,
+                        ],
+                        text=True,
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    if result.returncode != 0:
+                        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "say failed")
                 elapsed = (time.perf_counter() - started) * 1000.0
                 with self.controller.lock:
                     if not self.controller.state.get("dubbing", False):
@@ -1068,7 +1188,7 @@ class LiveMultiCaptioner:
                     self.controller.apply_patch(
                         {"sources": [{"id": speaker["dub_source"], "files": [str(path)]}]}
                     )
-                print(f"[dub:{speaker['name']}] {path.name} say={elapsed:.0f}ms text={text}", flush=True)
+                print(f"[dub:{speaker['name']}] {path.name} engine={engine} voice={voice} time={elapsed:.0f}ms text={text}", flush=True)
             except Exception as error:
                 print(f"[dub:{speaker['name']}] failed: {error}", flush=True)
 
@@ -1161,6 +1281,9 @@ class LiveMultiCaptioner:
         if self.foundation is not None:
             self.foundation.close()
             self.foundation = None
+        for renderer in self.siri_by_voice.values():
+            renderer.close()
+        self.siri_by_voice.clear()
         if self.thread is not None:
             self.thread.join(timeout=5)
 
@@ -1451,6 +1574,7 @@ def command_stage(args: argparse.Namespace) -> int:
             "source_language": args.source_lang,
             "target_language": args.target_lang,
             "translator_backend": args.live_translator,
+            "dub_engine": args.dub_engine,
             "vad_threshold": args.vad_threshold,
             "vad_silence": args.vad_silence,
             "vad_max_speech": args.vad_max_speech,
@@ -1542,7 +1666,8 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--en-key", default="caption.en")
     stage.add_argument("--id-key", default="caption.id")
     stage.add_argument("--dub-source", default="dub", help="Live setup source whose files are replaced with each new dub clip.")
-    stage.add_argument("--dub-voice", default="Damayanti", help="macOS say voice for live dubbing.")
+    stage.add_argument("--dub-voice", default="Damayanti", help="Voice for live dubbing: a macOS say voice (default Damayanti) or a Siri voice alias/identifier with --dub-engine siri.")
+    stage.add_argument("--dub-engine", choices=("say", "siri"), default="say", help="Live dubbing voice engine: say (fast, default) or siri (AVSpeechSynthesizer via say-voice resolution and the Swift interpreter).")
     stage.add_argument("--vad-threshold", type=float, default=0.02)
     stage.add_argument("--vad-silence", type=float, default=0.45)
     stage.add_argument("--vad-max-speech", type=float, default=6.0)
