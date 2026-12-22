@@ -184,6 +184,12 @@ pub enum Method {
     /// program asks for. macOS only so far (IOSurfaces handed over Mach).
     /// Keeps the engine running, and starts it if needed.
     SharedFrames(SharedFramesParams),
+    /// Turn this connection into a live PCM stream of the program mix for
+    /// local captioning, translation, and dubbing. Returns [`AudioStream`]
+    /// first; after that line the connection carries binary [`pcm`] records
+    /// of interleaved 48 kHz stereo f32 samples until either side closes it.
+    /// Keeps the engine running, and starts it if needed.
+    AudioStream(AudioStreamParams),
     /// Keep the live engine running (`true`) or let it stop once nothing
     /// needs it (`false`). It runs the live setup's sources, program and
     /// mix all the time, as OBS does, so recording and streaming start at
@@ -2586,6 +2592,114 @@ pub struct SharedFrameStream {
     pub slots: u32,
     /// The host clock now, in nanoseconds: the clock frame times are on.
     pub host_time: u64,
+}
+
+/// Parameters of `audio_stream`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AudioStreamParams {
+    /// `program` (the default) for the live program mix, or an audio source id
+    /// to tap that source before the mix (for example the original speaker
+    /// microphone, so dubbing audio never feeds back into captions).
+    #[serde(default = "program_target")]
+    pub target: String,
+}
+
+/// The answer to `audio_stream`, before its binary PCM chunks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioStream {
+    pub target: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// The chunk payload encoding: `f32le`, interleaved.
+    pub format: String,
+    /// The host clock now, in nanoseconds: the clock chunk `pts_ns` values use.
+    pub host_time: u64,
+}
+
+/// A live program audio tap for local caption, translation, and dubbing sidecars.
+///
+/// After the JSON reply, each chunk is a 12-byte header (big-endian `pts_ns` as
+/// `u64`, then `frames` as `u32` per channel) followed by `frames * channels`
+/// little-endian `f32` samples, interleaved. The channel count and sample rate
+/// come from the reply.
+pub mod pcm {
+    use std::io::{self, Read};
+
+    /// Header size in bytes.
+    pub const HEADER: usize = 12;
+    /// Largest chunk accepted, in frames per channel (about 21.8 s at 48 kHz).
+    const MAX_FRAMES: u32 = 1 << 20;
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Chunk {
+        pub pts_ns: u64,
+        pub frames: u32,
+        pub samples: Vec<f32>,
+    }
+
+    /// Encode one chunk of interleaved samples for `channels`.
+    pub fn encode(pts_ns: u64, frames: u32, samples: &[f32]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(HEADER + samples.len() * 4);
+        bytes.extend_from_slice(&pts_ns.to_be_bytes());
+        bytes.extend_from_slice(&frames.to_be_bytes());
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// Read the next chunk, or `None` at the end of the stream.
+    pub fn read(reader: &mut impl Read, channels: u16) -> io::Result<Option<Chunk>> {
+        let mut header = [0u8; HEADER];
+        match reader.read_exact(&mut header[..8]) {
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            result => result?,
+        }
+        reader.read_exact(&mut header[8..])?;
+        let pts_ns = u64::from_be_bytes(header[..8].try_into().unwrap());
+        let frames = u32::from_be_bytes(header[8..].try_into().unwrap());
+        if frames > MAX_FRAMES || channels == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a PCM chunk of {frames} frames and {channels} channels"),
+            ));
+        }
+        let count = frames as usize * usize::from(channels);
+        let mut payload = vec![0u8; count * 4];
+        reader.read_exact(&mut payload)?;
+        let samples = payload
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect();
+        Ok(Some(Chunk {
+            pts_ns,
+            frames,
+            samples,
+        }))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn chunks_read_back_as_written() {
+            let samples = [0.25f32, -0.5, 0.75, -1.0];
+            let mut bytes = encode(123_456_789, 2, &samples);
+            bytes.extend(encode(999, 0, &[]));
+            let mut reader = &bytes[..];
+            let first = read(&mut reader, 2).unwrap().unwrap();
+            assert_eq!((first.pts_ns, first.frames), (123_456_789, 2));
+            assert_eq!(first.samples, samples);
+            let second = read(&mut reader, 2).unwrap().unwrap();
+            assert_eq!((second.pts_ns, second.frames), (999, 0));
+            assert!(second.samples.is_empty());
+            assert_eq!(read(&mut reader, 2).unwrap(), None);
+        }
+    }
 }
 
 /// The lines a `shared_frames` connection carries after its reply, and

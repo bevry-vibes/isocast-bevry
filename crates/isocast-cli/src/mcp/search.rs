@@ -11,7 +11,13 @@ const SCHEMAS_PREFIX: &str = "#/components/schemas/";
 
 /// Methods that convert the JSON-RPC socket into a raw stream and cannot be
 /// called directly through `call` or `isocast.<method>` in `run`.
-pub const STREAMING_METHODS: &[&str] = &["watch", "frames", "shared_frames", "whep_offer"];
+pub const STREAMING_METHODS: &[&str] = &[
+    "watch",
+    "frames",
+    "shared_frames",
+    "audio_stream",
+    "whep_offer",
+];
 
 /// Glue stopwords ignored when other content terms are present in the query.
 const STOPWORDS: &[&str] = &[

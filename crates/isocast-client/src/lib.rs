@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use isocast_protocol::api::{
-    Event, FrameStream, FramesParams, Live, Method, Notification, Request, Response, RpcError,
-    WatchParams, lock_path, socket_path,
+    AudioStream, AudioStreamParams, Event, FrameStream, FramesParams, Live, Method, Notification,
+    Request, Response, RpcError, WatchParams, lock_path, socket_path,
 };
 use isocast_protocol::hello::{BuildIdentity, Hello};
 use serde::Serialize;
@@ -1080,6 +1080,18 @@ impl Client {
     /// [`isocast_protocol::api::frames`]). Closing it stops watching.
     pub fn frames(mut self, params: FramesParams) -> Result<(FrameStream, BufReader<UnixStream>)> {
         let reply: FrameStream = self.call(Method::Frames(params))?;
+        Ok((reply, self.reader))
+    }
+
+    /// Listen to the live program mix as raw 48 kHz stereo f32 chunks
+    /// (`audio_stream`): returns the reply and the connection, positioned at
+    /// the first binary chunk (see [`isocast_protocol::api::pcm`]). Closing it
+    /// stops listening.
+    pub fn audio_stream(
+        mut self,
+        params: AudioStreamParams,
+    ) -> Result<(AudioStream, BufReader<UnixStream>)> {
+        let reply: AudioStream = self.call(Method::AudioStream(params))?;
         Ok((reply, self.reader))
     }
 

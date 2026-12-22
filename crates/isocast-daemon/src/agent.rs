@@ -3877,6 +3877,9 @@ audio = ["beep"]
         fn opus(&self) -> Result<isocast_engine::record::OpusFeed, String> {
             unreachable!()
         }
+        fn pcm(&self, _target: &str) -> Result<isocast_engine::record::PcmFeed, String> {
+            unreachable!()
+        }
         fn shared_frames(
             &self,
             _target: &str,

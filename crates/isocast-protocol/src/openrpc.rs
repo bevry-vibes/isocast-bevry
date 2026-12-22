@@ -385,6 +385,7 @@ pub fn result(method: &str, g: &mut SchemaGenerator) -> Option<(String, Schema)>
         "frame" => of::<api::Frame>(g),
         "frames" => of::<api::FrameStream>(g),
         "shared_frames" => of::<api::SharedFrameStream>(g),
+        "audio_stream" => of::<api::AudioStream>(g),
         "engine" => of::<Option<api::EngineInfo>>(g),
         "import_obs" => of::<obs::Imported>(g),
         "init_setup" => of::<init::Initialized>(g),

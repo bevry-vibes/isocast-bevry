@@ -2267,6 +2267,89 @@ impl<P: Platform> Engine<P> {
         super::opus_stream::watch(&self.inner.opus_stream, self.program_tap_source())
     }
 
+    /// A read-only live monitor of the program mix as raw 48 kHz stereo f32 chunks.
+    pub fn pcm(&self) -> Result<super::PcmFeed> {
+        super::pcm_stream::watch(self.program_tap_source())
+    }
+
+    /// A read-only live monitor of one source's audio as 48 kHz stereo f32
+    /// chunks. This taps the source before the program mix, so it never
+    /// hears a dubbed replacement or another speaker.
+    pub fn pcm_source(&self, id: &str) -> Result<super::PcmFeed> {
+        let inner = &self.inner;
+        let (routes, channels, from) = {
+            let state = inner.state.read();
+            let audio = state
+                .sources
+                .get(id)
+                .and_then(|source| source.audio.as_ref())
+                .with_context(|| format!("audio source {id} is not running"))?;
+            (audio.routes.clone(), audio.channels, inner.platform.now())
+        };
+        let (tx, packets) = super::tap::channel(96, Arc::new(AtomicU64::new(0)));
+        let missed = Arc::new(AtomicU64::new(0));
+        let key = routes.add_counted(
+            super::tap::Output::Live(tx),
+            0,
+            from,
+            None,
+            Some(missed),
+            false,
+        );
+        let (chunk_tx, chunks) = mpsc::sync_channel::<super::PcmChunk>(64);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
+        let thread_routes = routes.clone();
+        let thread_inner = inner.clone();
+        let thread = thread::Builder::new()
+            .name(format!("source-pcm:{id}"))
+            .spawn(move || {
+                loop {
+                    if thread_stop.load(Ordering::SeqCst)
+                        || thread_inner.stopping.load(Ordering::SeqCst)
+                    {
+                        break;
+                    }
+                    match packets.recv_timeout(Duration::from_millis(100)) {
+                        Ok(Packet::Audio { samples, pts, .. }) => {
+                            let stereo: Vec<f32> = match channels {
+                                1 => samples.iter().flat_map(|&s| [s, s]).collect(),
+                                2 => samples.to_vec(),
+                                count => {
+                                    let count = count.max(1) as usize;
+                                    let mut out = Vec::with_capacity(samples.len() / count * 2);
+                                    for frame in samples.chunks_exact(count) {
+                                        let left = frame[0];
+                                        let right = frame[count - 1];
+                                        out.extend_from_slice(&[left, right]);
+                                    }
+                                    out
+                                }
+                            };
+                            if chunk_tx
+                                .send(super::PcmChunk {
+                                    pts,
+                                    samples: stereo,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                thread_routes.remove(key);
+            })
+            .ok();
+        Ok(super::PcmFeed {
+            chunks,
+            stop,
+            thread,
+        })
+    }
+
     pub(crate) fn program_tap_source(&self) -> ProgramTapSource<P> {
         ProgramTapSource(self.inner.clone(), CanvasId::Main)
     }

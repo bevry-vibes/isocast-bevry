@@ -29,21 +29,21 @@ use isocast_engine::critical::{Critical, Transaction};
 use isocast_engine::data::DataStore;
 use isocast_engine::record::{
     DEFAULT_SLOTS, Engine as LiveEngineOf, EngineEvent, FrameFeed, JpegFrame, OnEngineEvent,
-    RecordOptions, SessionControl, SharedEvent, SharedFeed, SplitTake, expand_home,
+    PcmFeed, RecordOptions, SessionControl, SharedEvent, SharedFeed, SplitTake, expand_home,
     interrupted_note, interrupted_sessions,
 };
 use isocast_engine::stream::{KEY_ENV, LEGACY_KEY_SERVICE, OnChange, Stream};
 use isocast_engine::{Platform, ScreenTarget};
 use isocast_protocol::api::InitParams;
 use isocast_protocol::api::{
-    Applied, ApplyParams, CapacityEstimate, CapacityParams, EngineInfo, EngineState, Event,
-    EventKind, EventKinds, Frame, FrameParams, FrameRate, FrameStream, FramesParams, GetParams,
-    H264Profile, ImportObsParams, Live, LiveStatus, Marked, Method, Notification, Overload,
-    OverloadedFile, Plan, Refreshed, Report, Request, Resolved, Response, RpcError,
-    ScreenPickParams, ScreenPicked, SharedFrameStream, SharedFramesParams, Snapshot,
-    SnapshotParams, StartParams, Started, Status, StopAccepted, StreamKey, StreamKeyParams,
-    StreamKeyTarget, Switched, TakeCause, TuneParams, Tuning, WatchParams, lock_path, shared,
-    socket_path,
+    Applied, ApplyParams, AudioStream, AudioStreamParams, CapacityEstimate, CapacityParams,
+    EngineInfo, EngineState, Event, EventKind, EventKinds, Frame, FrameParams, FrameRate,
+    FrameStream, FramesParams, GetParams, H264Profile, ImportObsParams, Live, LiveStatus, Marked,
+    Method, Notification, Overload, OverloadedFile, Plan, Refreshed, Report, Request, Resolved,
+    Response, RpcError, ScreenPickParams, ScreenPicked, SharedFrameStream, SharedFramesParams,
+    Snapshot, SnapshotParams, StartParams, Started, Status, StopAccepted, StreamKey,
+    StreamKeyParams, StreamKeyTarget, Switched, TakeCause, TuneParams, Tuning, WatchParams,
+    lock_path, pcm, shared, socket_path,
 };
 use isocast_protocol::caller::Caller;
 use isocast_protocol::change::{Change, diff, merge_patch, missing_removals};
@@ -673,6 +673,17 @@ fn handle(
             },
             Ok(Request {
                 id,
+                method: Method::AudioStream(params),
+                ..
+            }) => match daemon.audio_stream(&params) {
+                Ok((reply, feed)) => {
+                    audit.value(serde_json::to_value(&reply).unwrap_or_default());
+                    return stream_audio(writer, daemon, id, reply, feed);
+                }
+                Err(error) => Response::err(Some(id), error),
+            },
+            Ok(Request {
+                id,
                 method: Method::SharedFrames(params),
                 ..
             }) => match daemon.shared_frames(&params) {
@@ -718,6 +729,45 @@ fn handle(
         writer.write_all(&bytes)?;
         writer.write_all(b"\n")?;
     }
+}
+
+/// Send `reply`, then live PCM chunks until the client hangs up or the
+/// monitor ends. Each chunk is a 12-byte header plus little-endian f32
+/// interleaved samples (see [`isocast_protocol::api::pcm`]).
+fn stream_audio(
+    mut writer: UnixStream,
+    daemon: &Daemon,
+    id: u64,
+    reply: AudioStream,
+    feed: PcmFeed,
+) -> std::io::Result<()> {
+    writeln!(
+        writer,
+        "{}",
+        serde_json::to_string(&Response::ok(id, to_json(reply).unwrap_or_default()))?
+    )?;
+    let channels = 2u16;
+    writer.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut kept = std::time::Instant::now();
+    let result = loop {
+        match feed.chunks.recv_timeout(Duration::from_millis(250)) {
+            Ok(chunk) => {
+                let frames = (chunk.samples.len() / usize::from(channels)) as u32;
+                let bytes = pcm::encode(chunk.pts.as_nanos().max(0) as u64, frames, &chunk.samples);
+                if let Err(err) = writer.write_all(&bytes) {
+                    break Err(err);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Ok(()),
+        }
+        if kept.elapsed() >= Duration::from_secs(1) {
+            kept = std::time::Instant::now();
+            daemon.state.lock().wanted_at = Some(kept);
+        }
+    };
+    let _ = writer.shutdown(std::net::Shutdown::Both);
+    result
 }
 
 /// Send `reply`, then the stream's records as they come, until the client
@@ -1483,6 +1533,8 @@ trait LiveEngine: Send + Sync {
         profile: H264Profile,
     ) -> Result<FrameFeed, String>;
     fn opus(&self) -> Result<isocast_engine::record::OpusFeed, String>;
+    /// The live program mix or one source's audio as raw 48 kHz stereo PCM chunks.
+    fn pcm(&self, target: &str) -> Result<PcmFeed, String>;
     /// `target`'s picture in surfaces shared with a client on this machine.
     fn shared_frames(
         &self,
@@ -1649,6 +1701,15 @@ impl<P: Platform<SharedSurface = Surface>> LiveEngine for LiveEngineOf<P> {
 
     fn opus(&self) -> Result<isocast_engine::record::OpusFeed, String> {
         LiveEngineOf::opus(self).map_err(|error| error.to_string())
+    }
+
+    fn pcm(&self, target: &str) -> Result<PcmFeed, String> {
+        if target == "program" {
+            LiveEngineOf::pcm(self)
+        } else {
+            LiveEngineOf::pcm_source(self, target)
+        }
+        .map_err(|error| error.to_string())
     }
 
     fn shared_frames(
@@ -2105,6 +2166,11 @@ impl Daemon {
             Method::SharedFrames(_) => Err(RpcError {
                 code: RpcError::INVALID_REQUEST,
                 message: "shared_frames must be the last request on its connection".into(),
+            }),
+            // Handled by the connection, which turns into a PCM stream.
+            Method::AudioStream(_) => Err(RpcError {
+                code: RpcError::INVALID_REQUEST,
+                message: "audio_stream must be the last request on its connection".into(),
             }),
             Method::Engine { running } => self.hold_engine(running).and_then(to_json),
             Method::Permissions => permissions().map_err(failed).and_then(to_json),
@@ -5025,6 +5091,45 @@ impl Daemon {
         Ok((reply, feed))
     }
 
+    /// Start streaming the live program audio mix as raw PCM.
+    fn audio_stream(
+        self: &Arc<Self>,
+        params: &AudioStreamParams,
+    ) -> Result<(AudioStream, PcmFeed), RpcError> {
+        self.state.lock().wanted_at = Some(std::time::Instant::now());
+        let engine = self.ensure_engine()?;
+        // A freshly started engine opens its sources just after the daemon
+        // answers. Wait briefly so a source tap can attach on the first try.
+        let mut feed = None;
+        let mut last_error = String::new();
+        for attempt in 0..100 {
+            match engine.pcm(&params.target) {
+                Ok(ready) => {
+                    feed = Some(ready);
+                    break;
+                }
+                Err(message) => {
+                    last_error = message;
+                    if attempt < 99 {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+        let feed = feed.ok_or_else(|| RpcError {
+            code: RpcError::FAILED,
+            message: last_error,
+        })?;
+        let reply = AudioStream {
+            target: params.target.clone(),
+            sample_rate: 48_000,
+            channels: 2,
+            format: "f32le".into(),
+            host_time: now().as_nanos().max(0) as u64,
+        };
+        Ok((reply, feed))
+    }
+
     /// Start showing `params.target` to a monitor in a client on this
     /// machine through shared surfaces: the reply, the viewer's feed, and
     /// where its rings are handed over.
@@ -7494,6 +7599,9 @@ mod tests {
             unreachable!()
         }
         fn opus(&self) -> Result<isocast_engine::record::OpusFeed, String> {
+            unreachable!()
+        }
+        fn pcm(&self, _target: &str) -> Result<PcmFeed, String> {
             unreachable!()
         }
         fn shared_frames(

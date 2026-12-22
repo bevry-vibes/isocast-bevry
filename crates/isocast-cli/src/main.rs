@@ -8,13 +8,13 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use isocast_client::DaemonError;
 use isocast_protocol::api::{
-    Applied, ApplyChecked, ApplyCheckedParams, ApplyParams, Capacity, CapacityEstimate,
-    CapacityParams, CheckStatus, DoctorParams, EngineInfo, EngineState, Event, EventKind, Frame,
-    FrameParams, FramesParams, ImportObsParams, Live, Marked, Method, Overview, Plan,
-    ProblemSeverity, Refreshed, Report, RpcError, Snapshot, SnapshotParams, SourceRun, StartParams,
-    Started, Status, StopAccepted, StreamDestinationParams, StreamDestinations, StreamKey,
-    StreamKeyParams, StreamKeyTarget, StreamStartParams, Streaming, Switched, TuneParams, Tuning,
-    WatchParams,
+    Applied, ApplyChecked, ApplyCheckedParams, ApplyParams, AudioStreamParams, Capacity,
+    CapacityEstimate, CapacityParams, CheckStatus, DoctorParams, EngineInfo, EngineState, Event,
+    EventKind, Frame, FrameParams, FramesParams, ImportObsParams, Live, Marked, Method, Overview,
+    Plan, ProblemSeverity, Refreshed, Report, RpcError, Snapshot, SnapshotParams, SourceRun,
+    StartParams, Started, Status, StopAccepted, StreamDestinationParams, StreamDestinations,
+    StreamKey, StreamKeyParams, StreamKeyTarget, StreamStartParams, Streaming, Switched,
+    TuneParams, Tuning, WatchParams, pcm,
 };
 use isocast_protocol::change::{Change, Difference, DifferenceOp};
 use isocast_protocol::devices::Devices;
@@ -859,6 +859,21 @@ enum Command {
         canvas: CanvasId,
         #[arg(long)]
         json: bool,
+    },
+    /// Stream the live program audio mix, or one source's audio before the
+    /// mix, as raw interleaved 48 kHz stereo f32 little-endian PCM (no WAV
+    /// header). Writes to stdout unless `--output` is given; progress goes
+    /// to stderr. Starts the engine if it isn't running.
+    Listen {
+        /// `program` (the default), or an audio source id.
+        #[arg(default_value = "program")]
+        target: String,
+        /// Write PCM here instead of stdout.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// Stop after this many seconds; 0 listens until stopped.
+        #[arg(long, default_value_t = 0.0)]
+        seconds: f64,
     },
     /// Keep the live engine running (`start`), or let it stop once nothing
     /// needs it (`stop`). It runs the live setup's sources, program and mix
@@ -2124,6 +2139,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }),
             (false, target) => frames(target, output, width, fps, profile, seconds, json),
         },
+        Command::Listen {
+            target,
+            output,
+            seconds,
+        } => listen(canvas_target(CanvasId::Main, target)?, output, seconds),
         Command::Engine { command, json } => engine(command, json),
         Command::Vcam { command } => virtual_camera::run(command),
         Command::Projector { command } => projector::run(command),
@@ -4548,6 +4568,55 @@ fn frame(
 /// Save `seconds` of `target`'s monitor stream as Annex B H.264, and say
 /// how it went: frames, keyframes, size, bitrate and how late frames
 /// arrived after their time.
+fn listen(target: String, output: Option<PathBuf>, seconds: f64) -> Result<ExitCode> {
+    use std::io::Write;
+    let params = AudioStreamParams {
+        target: target.clone(),
+    };
+    let (reply, mut reader) = Client::connect_or_launch()?.audio_stream(params)?;
+    let started = std::time::Instant::now();
+    let length = Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::ZERO);
+    if !length.is_zero() {
+        let connection = reader.get_ref().try_clone()?;
+        std::thread::spawn(move || {
+            std::thread::sleep(length);
+            let _ = connection.shutdown(std::net::Shutdown::Both);
+        });
+    }
+    let mut sink: Box<dyn Write> = match &output {
+        Some(path) => Box::new(std::io::BufWriter::new(
+            std::fs::File::create(path)
+                .with_context(|| format!("could not create {}", path.display()))?,
+        )),
+        None => Box::new(std::io::BufWriter::new(std::io::stdout().lock())),
+    };
+    let (mut chunks, mut frames, mut bytes) = (0u64, 0u64, 0u64);
+    loop {
+        let chunk = match pcm::read(&mut reader, reply.channels) {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(_) if !length.is_zero() && started.elapsed() >= length => break,
+            Err(err) => return Err(err).context("lost the audio stream"),
+        };
+        for sample in &chunk.samples {
+            sink.write_all(&sample.to_le_bytes())?;
+        }
+        chunks += 1;
+        frames += u64::from(chunk.frames);
+        bytes += (chunk.samples.len() * 4) as u64;
+    }
+    sink.flush()?;
+    let elapsed = started.elapsed().as_secs_f64().max(0.001);
+    eprintln!(
+        "Captured {frames} frames ({chunks} chunks, {:.1} MB) of {target} at {} Hz, {} channels, {:.2} s",
+        bytes as f64 / 1_000_000.0,
+        reply.sample_rate,
+        reply.channels,
+        elapsed
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn frames(
     target: String,
     output: Option<PathBuf>,

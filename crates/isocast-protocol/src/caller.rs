@@ -203,6 +203,7 @@ pub fn local_only_reason(method: &Method) -> Option<&'static str> {
         | Method::Snapshot(_)
         | Method::Frame(_)
         | Method::Frames(_)
+        | Method::AudioStream(_)
         | Method::Engine { .. }
         | Method::ImportObs(_)
         | Method::InitSetup(_)

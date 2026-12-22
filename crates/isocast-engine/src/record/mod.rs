@@ -38,6 +38,7 @@ mod mix;
 mod monitor;
 mod opus_stream;
 mod pause;
+mod pcm_stream;
 pub mod pressure;
 mod program;
 #[cfg(windows)]
@@ -58,6 +59,7 @@ pub use frame_stream::{FeedRate, FrameFeed};
 pub use iso_frames::ProgramScaler;
 pub(crate) use mix::StingerAudio;
 pub use opus_stream::{OpusFeed, OpusPacket};
+pub use pcm_stream::{PcmChunk, PcmFeed};
 pub use shared_frames::{DEFAULT_SLOTS, SharedControl, SharedEvent, SharedFeed};
 
 use crate::source::{AUDIO_CHUNK, FrameSlot};
