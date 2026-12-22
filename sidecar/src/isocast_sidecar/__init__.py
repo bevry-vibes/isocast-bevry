@@ -809,6 +809,143 @@ class SiriLiveRenderer:
             self.log = None
 
 
+def wav_duration(path: Path) -> float:
+    try:
+        with wave.open(str(path), "rb") as source:
+            rate = source.getframerate()
+            return source.getnframes() / rate if rate else 0.0
+    except Exception:
+        return 0.0
+
+
+ARBO_VOICE_ALIASES = {
+    "nina": "nina",
+    "nina-v3": "nina",
+    "female": "nina",
+    "damayanti": "nina",
+    "omar": "omar",
+    "omar-v3": "omar",
+    "male": "omar",
+}
+
+
+def default_dub_voice(engine: str, index: int = 0) -> str:
+    """Default voice per engine; ArboTTS alternates Nina/Omar for multi-speaker stages."""
+    if engine == "arbo":
+        return "nina" if index % 2 == 0 else "omar"
+    return "Damayanti"
+
+
+def resolve_arbo_voice(query: str) -> str:
+    voice = ARBO_VOICE_ALIASES.get(query.strip().lower())
+    if voice is None:
+        raise RuntimeError(f"unsupported ArboTTS voice {query!r}; choose nina or omar")
+    return voice
+
+
+def find_uv() -> str | None:
+    found = shutil.which("uv")
+    if found:
+        return found
+    for candidate in (
+        "/opt/homebrew/bin/uv",
+        "/usr/local/bin/uv",
+        str(Path.home() / ".local/bin/uv"),
+        str(Path.home() / ".cargo/bin/uv"),
+    ):
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+class ArboLiveRenderer:
+    """Render Indonesian text with open-weight ArboTTS (Nina/Omar v3) through a warm helper."""
+
+    def __init__(self, work: Path, voice: str) -> None:
+        self.voice = resolve_arbo_voice(voice)
+        self.script = Path(__file__).resolve().parents[2] / "tts" / "arbotts_tts_service.py"
+        if not self.script.exists():
+            raise RuntimeError(f"ArboTTS TTS helper not found: {self.script}")
+        uv = find_uv()
+        if not uv:
+            raise RuntimeError("uv is needed to run the ArboTTS helper")
+        work.mkdir(parents=True, exist_ok=True)
+        self.log = open(work / f"arbo-tts-{self.voice}.log", "wb")
+        self.process = subprocess.Popen(
+            [
+                uv,
+                "run",
+                "--quiet",
+                "--no-project",
+                "--with", "onnxruntime",
+                "--with", "scipy",
+                "--with", "phonemizer",
+                "--with", "espeakng-loader",
+                "python",
+                str(self.script),
+                "--voice", self.voice,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.log,
+            text=True,
+            bufsize=1,
+        )
+        ready = self.process.stdout.readline() if self.process.stdout else ""
+        if not ready:
+            tail = ""
+            try:
+                tail = (work / f"arbo-tts-{self.voice}.log").read_text(errors="replace")[-400:]
+            except Exception:
+                pass
+            self.close()
+            raise RuntimeError(f"ArboTTS helper did not start: {tail.strip()}")
+        try:
+            document = json.loads(ready)
+        except json.JSONDecodeError as error:
+            self.close()
+            raise RuntimeError(f"bad ArboTTS helper greeting: {ready!r}") from error
+        if "error" in document:
+            self.close()
+            raise RuntimeError(str(document["error"]))
+        self.load_ms = float(document.get("load_ms", 0.0))
+
+    def render(self, text: str, output_wav: Path) -> float:
+        if self.process is None or self.process.stdin is None or self.process.stdout is None:
+            raise RuntimeError("ArboTTS renderer is closed")
+        self.process.stdin.write(
+            json.dumps({"text": text, "output": str(output_wav)}, ensure_ascii=False) + "\n"
+        )
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError("ArboTTS helper stopped")
+        document = json.loads(line)
+        if not document.get("ok"):
+            raise RuntimeError(str(document.get("error", "ArboTTS synthesis failed")))
+        return float(document.get("ms", 0.0))
+
+    def close(self) -> None:
+        if self.process is not None:
+            try:
+                if self.process.stdin is not None:
+                    self.process.stdin.close()
+            except Exception:
+                pass
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+            self.process = None
+        if self.log is not None:
+            self.log.close()
+            self.log = None
+
+
 class LiveCaptioner:
     """Turn the live program mix into captions, translations, and live dub clips."""
 
@@ -827,8 +964,8 @@ class LiveCaptioner:
         en_key: str = "caption.en",
         id_key: str = "caption.id",
         dub_source: str = "dub",
-        tts_voice: str = "Damayanti",
-        dub_engine: str = "say",
+        tts_voice: str = "",
+        dub_engine: str = "arbo",
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
         vad_max_speech: float = 6.0,
@@ -845,9 +982,10 @@ class LiveCaptioner:
         self.en_key = en_key
         self.id_key = id_key
         self.dub_source = dub_source
-        self.tts_voice = tts_voice
         self.dub_engine = dub_engine
+        self.tts_voice = tts_voice or default_dub_voice(dub_engine)
         self.siri: SiriLiveRenderer | None = None
+        self.arbo: ArboLiveRenderer | None = None
         self.stopping = threading.Event()
         self.utterances: queue.Queue[tuple[Path, float]] = queue.Queue(maxsize=12)
         self.audio = LiveAudioTap(
@@ -863,6 +1001,9 @@ class LiveCaptioner:
         self.translator: OpusTranslator | None = None
         self.foundation: FoundationLiveTranslator | None = None
         self.thread: threading.Thread | None = None
+        self.dub_thread: threading.Thread | None = None
+        self.dub_queue: queue.Queue[str] = queue.Queue()
+        self.dub_next_at: dict[str, float] = {}
         self.dub_dir = work / "dub"
         self.dub_counter = 0
         self.tts_lock = threading.Lock()
@@ -888,6 +1029,19 @@ class LiveCaptioner:
         self.audio.start()
         self.thread = threading.Thread(target=self._run, name="live-captions", daemon=True)
         self.thread.start()
+        self.dub_thread = threading.Thread(target=self._dub_run, name="live-dub", daemon=True)
+        self.dub_thread.start()
+
+    def _dub_run(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                text = self.dub_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            try:
+                self._synthesize_dub(text)
+            except Exception as error:
+                print(f"[dub] failed: {error}", flush=True)
 
     def _translate(self, text: str) -> tuple[str, float]:
         if self.source_language == self.target_language:
@@ -922,7 +1076,11 @@ class LiveCaptioner:
             path = self.dub_dir / f"dub-{self.dub_counter:05d}.wav"
             started = time.perf_counter()
             try:
-                if self.dub_engine == "siri":
+                if self.dub_engine == "arbo":
+                    if self.arbo is None:
+                        self.arbo = ArboLiveRenderer(self.work, self.tts_voice)
+                    self.arbo.render(text, path)
+                elif self.dub_engine == "siri":
                     if self.siri is None:
                         self.siri = SiriLiveRenderer(self.work, self.tts_voice)
                     self.siri.render(text, path)
@@ -943,14 +1101,63 @@ class LiveCaptioner:
                     if result.returncode != 0:
                         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "say failed")
                 elapsed = (time.perf_counter() - started) * 1000.0
+                clip_seconds = wav_duration(path)
+                ready_at = self.dub_next_at.get(self.dub_source, 0.0)
+                waited = 0.0
+                while True:
+                    remaining = ready_at - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if self.stopping.is_set() or not self.controller.is_on("dubbing"):
+                        self.dub_next_at[self.dub_source] = 0.0
+                        print(f"[dub] skipped patch for {path.name}: dubbing toggled off", flush=True)
+                        return
+                    time.sleep(min(0.05, remaining))
+                    waited += min(0.05, remaining)
                 with self.controller.lock:
                     if not self.controller.state.get("dubbing", False):
                         print(f"[dub] skipped patch for {path.name}: dubbing toggled off", flush=True)
                         return
                     self.controller.apply_patch({"sources": [{"id": self.dub_source, "files": [str(path)]}]})
-                print(f"[dub] {path.name} engine={self.dub_engine} voice={self.tts_voice} time={elapsed:.0f}ms text={text}", flush=True)
+                    now = time.monotonic()
+                    self.dub_next_at[self.dub_source] = now + clip_seconds + 0.05
+                print(
+                    f"[dub] {path.name} engine={self.dub_engine} voice={self.tts_voice} "
+                    f"time={elapsed:.0f}ms wait={waited * 1000.0:.0f}ms clip={clip_seconds:.2f}s text={text}",
+                    flush=True,
+                )
             except Exception as error:
                 print(f"[dub] failed: {error}", flush=True)
+
+    def _warm_tts(self) -> None:
+        if self.dub_engine == "say":
+            return
+        warm = self.work / "dub" / "warmup.wav"
+        warm.parent.mkdir(parents=True, exist_ok=True)
+        with self.tts_lock:
+            try:
+                if self.dub_engine == "arbo":
+                    if self.arbo is None:
+                        self.arbo = ArboLiveRenderer(self.work, self.tts_voice)
+                    self.arbo.render("Halo.", warm)
+                    print(f"[dub] warm arbo voice={self.tts_voice} load={self.arbo.load_ms:.0f}ms", flush=True)
+                elif self.dub_engine == "siri":
+                    if self.siri is None:
+                        self.siri = SiriLiveRenderer(self.work, self.tts_voice)
+                    self.siri.render("Halo.", warm)
+                    print(f"[dub] warm siri voice={self.tts_voice}", flush=True)
+            except Exception as error:
+                print(f"[dub] warm {self.dub_engine} failed ({error}); falling back to say Damayanti", flush=True)
+                if self.arbo is not None:
+                    self.arbo.close()
+                    self.arbo = None
+                if self.siri is not None:
+                    self.siri.close()
+                    self.siri = None
+                self.dub_engine = "say"
+                self.tts_voice = "Damayanti"
+            finally:
+                warm.unlink(missing_ok=True)
 
     def _run(self) -> None:
         try:
@@ -972,7 +1179,8 @@ class LiveCaptioner:
                 self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
                 self.foundation.translate_text("Hello.")
                 mt_ms = (time.perf_counter() - mt_started) * 1000.0
-            print(f"[live] ready whisper={server_ms:.0f}ms translator={mt_ms:.0f}ms", flush=True)
+            self._warm_tts()
+            print(f"[live] ready whisper={server_ms:.0f}ms translator={mt_ms:.0f}ms dub={self.dub_engine}:{self.tts_voice}", flush=True)
             self.ready.set()
             if self.stopping.is_set():
                 self.server.close()
@@ -1013,12 +1221,7 @@ class LiveCaptioner:
                     print(f"[live] caption publish failed: {error}", flush=True)
                     continue
                 if self.controller.is_on("dubbing"):
-                    threading.Thread(
-                        target=self._synthesize_dub,
-                        args=(translation or text,),
-                        name="live-dub",
-                        daemon=True,
-                    ).start()
+                    self.dub_queue.put(translation or text)
             except Exception as error:
                 print(f"[live] segment failed: {error}", flush=True)
         self._clear_captions()
@@ -1026,6 +1229,10 @@ class LiveCaptioner:
     def stop(self) -> None:
         self.stopping.set()
         self.audio.stop()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+        if self.dub_thread is not None:
+            self.dub_thread.join(timeout=5)
         if self.server is not None:
             self.server.close()
             self.server = None
@@ -1035,8 +1242,9 @@ class LiveCaptioner:
         if self.siri is not None:
             self.siri.close()
             self.siri = None
-        if self.thread is not None:
-            self.thread.join(timeout=5)
+        if self.arbo is not None:
+            self.arbo.close()
+            self.arbo = None
 
 
 class LiveMultiCaptioner:
@@ -1054,7 +1262,7 @@ class LiveMultiCaptioner:
         source_language: str = "en",
         target_language: str = "id",
         translator_backend: str = "opus",
-        dub_engine: str = "say",
+        dub_engine: str = "arbo",
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
         vad_max_speech: float = 6.0,
@@ -1074,18 +1282,24 @@ class LiveMultiCaptioner:
         self.translator: OpusTranslator | None = None
         self.foundation: FoundationLiveTranslator | None = None
         self.siri_by_voice: dict[str, SiriLiveRenderer] = {}
+        self.arbo_by_voice: dict[str, ArboLiveRenderer] = {}
         self.thread: threading.Thread | None = None
+        self.dub_thread: threading.Thread | None = None
+        self.dub_queue: queue.Queue[tuple[dict[str, Any], str]] = queue.Queue()
+        self.dub_next_at: dict[str, float] = {}
         self.tts_lock = threading.Lock()
         self.dub_counter = 0
         self.speakers: list[dict[str, Any]] = []
         for index, spec in enumerate(speakers):
+            speaker_engine = str(spec.get("dub_engine", self.dub_engine))
             speaker: dict[str, Any] = {
                 "name": str(spec.get("name") or spec.get("audio_target") or f"speaker-{index + 1}"),
                 "audio_target": str(spec.get("audio_target", "program")),
                 "en_key": str(spec.get("en_key", "caption.en")),
                 "id_key": str(spec.get("id_key", "caption.id")),
                 "dub_source": str(spec.get("dub_source", "dub")),
-                "dub_voice": str(spec.get("dub_voice", "Damayanti")),
+                "dub_engine": speaker_engine,
+                "dub_voice": str(spec.get("dub_voice") or default_dub_voice(speaker_engine, index)),
                 "queue": queue.Queue(maxsize=12),
                 "shown": False,
                 "clear_at": None,
@@ -1121,6 +1335,19 @@ class LiveMultiCaptioner:
             speaker["tap"].start()
         self.thread = threading.Thread(target=self._run, name="live-captions", daemon=True)
         self.thread.start()
+        self.dub_thread = threading.Thread(target=self._dub_run, name="live-dub", daemon=True)
+        self.dub_thread.start()
+
+    def _dub_run(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                speaker, text = self.dub_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            try:
+                self._synthesize_dub(speaker, text)
+            except Exception as error:
+                print(f"[dub:{speaker['name']}] failed: {error}", flush=True)
 
     def _translate(self, text: str) -> str:
         if self.source_language == self.target_language:
@@ -1158,7 +1385,14 @@ class LiveMultiCaptioner:
             try:
                 engine = str(speaker.get("dub_engine", self.dub_engine))
                 voice = speaker["dub_voice"]
-                if engine == "siri":
+                if engine == "arbo":
+                    arbo = self.arbo_by_voice.get(voice)
+                    if arbo is None:
+                        arbo = ArboLiveRenderer(self.work, voice)
+                        self.arbo_by_voice[voice] = arbo
+                    arbo.render(text, path)
+                    voice = arbo.voice
+                elif engine == "siri":
                     renderer = self.siri_by_voice.get(voice)
                     if renderer is None:
                         renderer = SiriLiveRenderer(self.work, voice)
@@ -1181,16 +1415,69 @@ class LiveMultiCaptioner:
                     if result.returncode != 0:
                         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "say failed")
                 elapsed = (time.perf_counter() - started) * 1000.0
+                clip_seconds = wav_duration(path)
+                source_id = speaker["dub_source"]
+                ready_at = self.dub_next_at.get(source_id, 0.0)
+                waited = 0.0
+                while True:
+                    remaining = ready_at - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if self.stopping.is_set() or not self.controller.is_on("dubbing"):
+                        self.dub_next_at[source_id] = 0.0
+                        print(f"[dub:{speaker['name']}] skipped {path.name}: dubbing toggled off", flush=True)
+                        return
+                    time.sleep(min(0.05, remaining))
+                    waited += min(0.05, remaining)
                 with self.controller.lock:
                     if not self.controller.state.get("dubbing", False):
                         print(f"[dub:{speaker['name']}] skipped {path.name}: dubbing toggled off", flush=True)
                         return
                     self.controller.apply_patch(
-                        {"sources": [{"id": speaker["dub_source"], "files": [str(path)]}]}
+                        {"sources": [{"id": source_id, "files": [str(path)]}]}
                     )
-                print(f"[dub:{speaker['name']}] {path.name} engine={engine} voice={voice} time={elapsed:.0f}ms text={text}", flush=True)
+                    self.dub_next_at[source_id] = time.monotonic() + clip_seconds + 0.05
+                print(
+                    f"[dub:{speaker['name']}] {path.name} engine={engine} voice={voice} "
+                    f"time={elapsed:.0f}ms wait={waited * 1000.0:.0f}ms clip={clip_seconds:.2f}s text={text}",
+                    flush=True,
+                )
             except Exception as error:
                 print(f"[dub:{speaker['name']}] failed: {error}", flush=True)
+
+    def _warm_tts(self) -> None:
+        warm = self.work / "dub" / "warmup.wav"
+        warm.parent.mkdir(parents=True, exist_ok=True)
+        with self.tts_lock:
+            for speaker in self.speakers:
+                engine = speaker["dub_engine"]
+                voice = speaker["dub_voice"]
+                if engine not in ("arbo", "siri"):
+                    continue
+                try:
+                    if engine == "arbo":
+                        arbo = self.arbo_by_voice.get(voice)
+                        if arbo is None:
+                            arbo = ArboLiveRenderer(self.work, voice)
+                            self.arbo_by_voice[voice] = arbo
+                        arbo.render("Halo.", warm)
+                        print(f"[dub:{speaker['name']}] warm arbo voice={arbo.voice} load={arbo.load_ms:.0f}ms", flush=True)
+                    else:
+                        renderer = self.siri_by_voice.get(voice)
+                        if renderer is None:
+                            renderer = SiriLiveRenderer(self.work, voice)
+                            self.siri_by_voice[voice] = renderer
+                        renderer.render("Halo.", warm)
+                        print(f"[dub:{speaker['name']}] warm siri voice={voice}", flush=True)
+                except Exception as error:
+                    print(
+                        f"[dub:{speaker['name']}] warm {engine} failed ({error}); falling back to say Damayanti",
+                        flush=True,
+                    )
+                    speaker["dub_engine"] = "say"
+                    speaker["dub_voice"] = "Damayanti"
+                finally:
+                    warm.unlink(missing_ok=True)
 
     def _run(self) -> None:
         try:
@@ -1212,6 +1499,7 @@ class LiveMultiCaptioner:
                 self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
                 self.foundation.translate_text("Hello.")
                 mt_ms = (time.perf_counter() - mt_started) * 1000.0
+            self._warm_tts()
             print(f"[live] ready whisper={server_ms:.0f}ms translator={mt_ms:.0f}ms speakers={len(self.speakers)}", flush=True)
             self.ready.set()
             if self.stopping.is_set():
@@ -1258,12 +1546,7 @@ class LiveMultiCaptioner:
                         print(f"[live:{speaker['name']}] caption publish failed: {error}", flush=True)
                         continue
                     if self.controller.is_on("dubbing"):
-                        threading.Thread(
-                            target=self._synthesize_dub,
-                            args=(speaker, translation or text),
-                            name=f"live-dub-{speaker['name']}",
-                            daemon=True,
-                        ).start()
+                        self.dub_queue.put((speaker, translation or text))
                 except Exception as error:
                     print(f"[live:{speaker['name']}] segment failed: {error}", flush=True)
             if not worked:
@@ -1275,6 +1558,10 @@ class LiveMultiCaptioner:
         self.stopping.set()
         for speaker in self.speakers:
             speaker["tap"].stop()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+        if self.dub_thread is not None:
+            self.dub_thread.join(timeout=5)
         if self.server is not None:
             self.server.close()
             self.server = None
@@ -1284,8 +1571,9 @@ class LiveMultiCaptioner:
         for renderer in self.siri_by_voice.values():
             renderer.close()
         self.siri_by_voice.clear()
-        if self.thread is not None:
-            self.thread.join(timeout=5)
+        for arbo in self.arbo_by_voice.values():
+            arbo.close()
+        self.arbo_by_voice.clear()
 
 
 class StageController:
@@ -1666,8 +1954,8 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--en-key", default="caption.en")
     stage.add_argument("--id-key", default="caption.id")
     stage.add_argument("--dub-source", default="dub", help="Live setup source whose files are replaced with each new dub clip.")
-    stage.add_argument("--dub-voice", default="Damayanti", help="Voice for live dubbing: a macOS say voice (default Damayanti) or a Siri voice alias/identifier with --dub-engine siri.")
-    stage.add_argument("--dub-engine", choices=("say", "siri"), default="say", help="Live dubbing voice engine: say (fast, default) or siri (AVSpeechSynthesizer via say-voice resolution and the Swift interpreter).")
+    stage.add_argument("--dub-voice", default="", help="Voice for live dubbing. Defaults per engine: nina (arbo, open-weight; omar is the male voice), Damayanti (say/siri). Siri also accepts a say-voice alias/identifier.")
+    stage.add_argument("--dub-engine", choices=("arbo", "say", "siri"), default="arbo", help="Live dubbing voice engine: arbo (open-weight ArboTTS Nina/Omar ONNX via a warm helper, default), say (macOS say, e.g. Damayanti), or siri (AVSpeechSynthesizer via say-voice resolution).")
     stage.add_argument("--vad-threshold", type=float, default=0.02)
     stage.add_argument("--vad-silence", type=float, default=0.45)
     stage.add_argument("--vad-max-speech", type=float, default=6.0)

@@ -91,6 +91,6 @@ cd sidecar
 uv run isocast-sidecar stage ../examples/speaker-stage/multi-toggles.json --isocast /Users/balupton/.cargo/target/release/isocast --port 8788 --live --work <SCRATCH_VOLUME>/Projects/isocast/live-multi
 ```
 
-`floating.toml` also runs live captions, translation, and dubbing with `stage ... --live --audio-target reading`; see `sidecar/README.md` and `samples/expected/live-pipeline.md`.
+`floating.toml` also runs live captions, translation, and dubbing with `stage ... --live --audio-target reading`; live dubbing defaults to open-weight ArboTTS (`--dub-engine arbo`, `--dub-voice nina` female or `omar` male), and the multi live list uses `nina` for Speaker A and `omar` for Speaker B. macOS `say` (`--dub-engine say --dub-voice Damayanti`) and Siri (`--dub-engine siri`) remain optional. See `sidecar/README.md`, `sidecar/tts/README.md`, and `samples/expected/live-pipeline.md`.
 
 Expected frames are `samples/expected/multi.jpg` (both face circles) and `samples/expected/multi-avatar-b.jpg` (avatar fallback for speaker B while speaker A keeps the face circle). In a release run on the M1 Mac mini on 2026-12-23, every toggle changed the setup as expected; raising only speaker B's face threshold showed its avatar while speaker A kept its face circle, and resetting the threshold restored speaker B in 0.51 s. A clean 12 s release recording produced 360 frames and 0 dropped frames for each of the two ISO files and the program file, with 0 audio dropouts, about 39–43% of one CPU core, and about 208–218 MB resident memory (final release build).

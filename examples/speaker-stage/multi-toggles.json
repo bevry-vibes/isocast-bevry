@@ -298,14 +298,16 @@
       "audio_target": "speaker-a",
       "en_key": "caption.a.en",
       "id_key": "caption.a.id",
-      "dub_source": "dub-a"
+      "dub_source": "dub-a",
+      "dub_voice": "nina"
     },
     {
       "name": "Speaker B",
       "audio_target": "speaker-b",
       "en_key": "caption.b.en",
       "id_key": "caption.b.id",
-      "dub_source": "dub-b"
+      "dub_source": "dub-b",
+      "dub_voice": "omar"
     }
   ]
 }
