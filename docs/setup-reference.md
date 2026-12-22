@@ -857,6 +857,7 @@ Plus one of these, chosen by its tag:
 - `kind = "shape_mask"`: [ShapeMask](#shapemask)
 - `kind = "gradient_mask"`: [GradientMask](#gradientmask)
 - `kind = "source_mask"`: [SourceMask](#sourcemask)
+- `kind = "matte"`: [MatteFilter](#mattefilter)
 - `kind = "face_crop"`: [FaceCropFilter](#facecropfilter)
 - `kind = "spectrum"`: [SpectrumFilter](#spectrumfilter)
 - `kind = "shader"`: [ShaderFilter](#shaderfilter)
@@ -1178,6 +1179,16 @@ One of:
 - `"contain"`: As large as fits inside, keeping its shape; outside it nothing shows.
 - `"cover"`: Covers the picture, keeping its shape; its overflow is cut off.
 - `"none"`: Pixel for pixel, at its own size.
+
+## MatteFilter
+
+A native human matte backed by the bundled PP-HumanSeg model. It replaces the source background with transparent alpha using a reduced-rate soft mask, optional temporal blending, and edge feathering. Put the matte before `face_crop` in the chain so the mask follows the crop.
+
+| Field | Type | Description |
+|---|---|---|
+| `feather` | number | Half-width of the alpha edge feather around 0.5, 0.0 to 0.5. Default `0.06`. |
+| `fps` | integer | Detections per second, 1 to 30. Default `8`. |
+| `temporal` | number | Weight of each new mask in the temporal blend, 0.05 to 1.0. Default `0.5`. |
 
 ## FaceCropFilter
 

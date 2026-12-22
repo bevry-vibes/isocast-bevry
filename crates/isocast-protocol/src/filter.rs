@@ -810,6 +810,48 @@ impl Check for RenderDelay {
     }
 }
 
+/// A native human matte backed by PP-HumanSeg.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MatteFilter {
+    /// Detections per second, 1 to 30.
+    #[serde(default = "matte_fps")]
+    pub fps: u32,
+    /// Weight of each new mask in the temporal blend, 0.05 to 1.0.
+    #[serde(default = "matte_temporal")]
+    pub temporal: f32,
+    /// Half-width of the alpha edge feather around 0.5, 0.0 to 0.5.
+    #[serde(default = "matte_feather")]
+    pub feather: f32,
+}
+
+fn matte_fps() -> u32 {
+    8
+}
+fn matte_temporal() -> f32 {
+    0.5
+}
+fn matte_feather() -> f32 {
+    0.06
+}
+
+impl Default for MatteFilter {
+    fn default() -> Self {
+        Self {
+            fps: matte_fps(),
+            temporal: matte_temporal(),
+            feather: matte_feather(),
+        }
+    }
+}
+
+impl Check for MatteFilter {
+    fn check(&self, path: &str, issues: &mut Issues) {
+        within(issues, path, "fps", self.fps as f32, 1.0, 30.0);
+        within(issues, path, "temporal", self.temporal, 0.05, 1.0);
+        within(issues, path, "feather", self.feather, 0.0, 0.5);
+    }
+}
+
 /// A native face-following crop driven by the YuNet detector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FaceCropFilter {
@@ -1255,6 +1297,7 @@ filter_kinds! {
     "shape_mask" => ShapeMask(ShapeMask),
     "gradient_mask" => GradientMask(GradientMask),
     "source_mask" => SourceMask(SourceMask),
+    "matte" => Matte(MatteFilter),
     "face_crop" => FaceCrop(FaceCropFilter),
     "spectrum" => Spectrum(SpectrumFilter),
     "shader" => Shader(ShaderFilter),

@@ -25,6 +25,7 @@ pub mod hotkeys;
 pub mod layout;
 pub mod machine_profile;
 mod mask;
+pub mod matte;
 mod pacing;
 mod picture;
 pub mod project;

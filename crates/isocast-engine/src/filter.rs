@@ -23,6 +23,7 @@ use crate::Time;
 use crate::data::DataStore;
 use crate::gpu::{Gpu, GpuFrame, GpuPixels};
 use crate::mask::{self, Clock};
+use crate::matte::{MASK_SIZE, MatteTracker};
 use crate::picture::{self, Picture};
 use crate::record::expand_home;
 use crate::render::{KERNELS, Layer, Renderer, scale_method};
@@ -63,6 +64,8 @@ struct CropRect {
     rect: vec4<f32>,
 }
 @group(0) @binding(8) var<uniform> crop_rect: CropRect;
+// Live person alpha mask for the matte filter; red channel holds alpha.
+@group(0) @binding(9) var matte_mask: texture_2d<f32>;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -345,6 +348,18 @@ fn spectrum(in: Varyings) -> @location(0) vec4<f32> {
     return vec4<f32>(tint.rgb * alpha, alpha);
 }
 
+// Keep the person and remove the background using the live mask in
+// binding 9. The input is premultiplied, so scaling both colour and alpha
+// keeps it premultiplied. v0.x: edge feather half-width.
+@fragment
+fn matte(in: Varyings) -> @location(0) vec4<f32> {
+    let c = textureSampleLevel(input, smp, in.uv, 0.0);
+    let raw = textureSampleLevel(matte_mask, smp, in.uv, 0.0).r;
+    let feather = max(params.v[0].x, 0.0);
+    let a = select(raw, smoothstep(0.5 - feather, 0.5 + feather, raw), feather > 0.0);
+    return vec4<f32>(c.rgb * a, c.a * a);
+}
+
 // Sample the live crop rectangle stored in binding 8 and stretch it to
 // the full output rectangle.
 @fragment
@@ -375,6 +390,7 @@ const PASSES: &[&str] = &[
     "source_mask",
     "spectrum",
     "face_crop",
+    "matte",
 ];
 
 /// The filter passes for targets of one format, and each source's
@@ -425,6 +441,8 @@ pub struct Filters {
     data: Option<Arc<DataStore>>,
     /// Face trackers by source id and filter index.
     trackers: HashMap<(String, usize), TrackerEntry>,
+    /// Matte trackers and uploaded masks by source id and filter index.
+    matte: HashMap<(String, usize), MatteEntry>,
 }
 
 /// The picture a source mask reads: a source's, or a scene's canvas.
@@ -472,6 +490,7 @@ struct Bound {
     params: wgpu::Buffer,
     spectrum: wgpu::Buffer,
     crop: wgpu::Buffer,
+    matte: u64,
     group: wgpu::BindGroup,
 }
 
@@ -492,6 +511,19 @@ struct PendingVision {
     buffer: wgpu::Buffer,
     result: Receiver<Result<(), wgpu::BufferAsyncError>>,
     row_bytes: u32,
+    width: usize,
+    height: usize,
+}
+
+struct MatteEntry {
+    tracker: MatteTracker,
+    fps: u32,
+    temporal: f32,
+    pending: Option<PendingVision>,
+    last_capture: Option<Instant>,
+    mask: Option<wgpu::Texture>,
+    mask_generation: u64,
+    uploaded: u64,
 }
 
 /// The pictures a render delay holds back, oldest first, each with the
@@ -521,6 +553,8 @@ struct Pass {
     spectrum: Option<String>,
     /// Live normalized crop rectangle for `FilterKind::FaceCrop`.
     live_rect: [f32; 4],
+    /// Matte tracker key for `FilterKind::Matte`.
+    matte: Option<usize>,
 }
 
 struct ShaderPass {
@@ -706,6 +740,16 @@ impl Filters {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -796,6 +840,7 @@ impl Filters {
             spectrum_store: None,
             data: None,
             trackers: HashMap::new(),
+            matte: HashMap::new(),
         }
     }
 
@@ -1083,9 +1128,9 @@ impl Filters {
                         let slice = pending.buffer.slice(..);
                         if let Ok(mapped) = slice.get_mapped_range() {
                             let row = pending.row_bytes as usize;
-                            let width_bytes = INPUT_WIDTH * 4;
-                            let mut bgra = Vec::with_capacity(width_bytes * INPUT_HEIGHT);
-                            for y in 0..INPUT_HEIGHT {
+                            let width_bytes = pending.width * 4;
+                            let mut bgra = Vec::with_capacity(width_bytes * pending.height);
+                            for y in 0..pending.height {
                                 let start = y * row;
                                 bgra.extend_from_slice(&mapped[start..start + width_bytes]);
                             }
@@ -1109,66 +1154,159 @@ impl Filters {
                 continue;
             }
             entry.last_capture = Some(now);
-            let width = INPUT_WIDTH as u32;
-            let height = INPUT_HEIGHT as u32;
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("face capture"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: renderer.format(),
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let row_bytes = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("face capture readback"),
-                size: u64::from(row_bytes) * u64::from(height),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let layer = Layer::full(frame, width, height);
-            renderer.encode(
+            entry.pending = Some(begin_vision_capture(
                 gpu,
-                &mut encoder,
-                &texture,
-                &[layer],
-                (width, height),
-                wgpu::Color::BLACK,
-            );
-            encoder.copy_texture_to_buffer(
-                texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row_bytes),
-                        rows_per_image: Some(height),
-                    },
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
-            gpu.queue.submit([encoder.finish()]);
-            let slice = buffer.slice(..);
-            let (tx, result) = mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |mapped| {
-                let _ = tx.send(mapped);
+                renderer,
+                frame,
+                INPUT_WIDTH as u32,
+                INPUT_HEIGHT as u32,
+            ));
+        }
+    }
+
+    fn prepare_matte_trackers(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        id: &str,
+        frame: &GpuFrame,
+        filters: &[Filter],
+    ) {
+        let mut active: Vec<(usize, u32, f32)> = Vec::new();
+        for (index, filter) in filters
+            .iter()
+            .enumerate()
+            .filter(|(_, filter)| filter.enabled)
+        {
+            if let FilterKind::Matte(settings) = &filter.kind {
+                active.push((index, settings.fps.max(1), settings.temporal));
+            }
+        }
+        self.matte.retain(|(source, index), entry| {
+            source.as_str() != id
+                || active.iter().any(|(i, fps, temporal)| {
+                    i == index
+                        && entry.fps == *fps
+                        && (entry.temporal - *temporal).abs() < f32::EPSILON
+                })
+        });
+        if active.is_empty() {
+            return;
+        }
+        for (index, fps, temporal) in active {
+            let key = (id.to_string(), index);
+            self.matte.entry(key).or_insert_with(|| MatteEntry {
+                tracker: MatteTracker::spawn(temporal),
+                fps,
+                temporal,
+                pending: None,
+                last_capture: None,
+                mask: None,
+                mask_generation: 0,
+                uploaded: 0,
             });
-            entry.pending = Some(PendingVision {
-                buffer,
-                result,
-                row_bytes,
-            });
+        }
+        let any_pending = self
+            .matte
+            .iter()
+            .any(|((source, _), entry)| source.as_str() == id && entry.pending.is_some());
+        if any_pending {
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+        }
+        let now = Instant::now();
+        for ((source, _), entry) in self.matte.iter_mut() {
+            if source.as_str() != id {
+                continue;
+            }
+            if let Some(pending) = entry.pending.take() {
+                match pending.result.try_recv() {
+                    Ok(Ok(())) => {
+                        let slice = pending.buffer.slice(..);
+                        if let Ok(mapped) = slice.get_mapped_range() {
+                            let row = pending.row_bytes as usize;
+                            let width_bytes = pending.width * 4;
+                            let mut bgra = Vec::with_capacity(width_bytes * pending.height);
+                            for y in 0..pending.height {
+                                let start = y * row;
+                                bgra.extend_from_slice(&mapped[start..start + width_bytes]);
+                            }
+                            drop(mapped);
+                            let _ = entry.tracker.submit(bgra);
+                        }
+                        pending.buffer.unmap();
+                    }
+                    Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {}
+                    Err(mpsc::TryRecvError::Empty) => entry.pending = Some(pending),
+                }
+            }
+            if let Some((alpha, generation)) = entry.tracker.latest(entry.uploaded) {
+                let size = MASK_SIZE as u32;
+                if entry.mask.is_none() {
+                    entry.mask = Some(gpu.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("matte mask"),
+                        size: wgpu::Extent3d {
+                            width: size,
+                            height: size,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    }));
+                }
+                if let Some(texture) = &entry.mask {
+                    let mut pixels = vec![0u8; MASK_SIZE * MASK_SIZE * 4];
+                    for (index, value) in alpha.iter().enumerate() {
+                        let at = index * 4;
+                        pixels[at] = *value;
+                        pixels[at + 1] = *value;
+                        pixels[at + 2] = *value;
+                        pixels[at + 3] = 255;
+                    }
+                    gpu.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &pixels,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(size * 4),
+                            rows_per_image: Some(size),
+                        },
+                        wgpu::Extent3d {
+                            width: size,
+                            height: size,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                entry.mask_generation = generation;
+                entry.uploaded = generation;
+            }
+            if entry.pending.is_some() {
+                continue;
+            }
+            let interval = Duration::from_secs_f32(1.0 / entry.fps as f32);
+            if entry
+                .last_capture
+                .is_some_and(|last| now.duration_since(last) < interval)
+            {
+                continue;
+            }
+            entry.last_capture = Some(now);
+            entry.pending = Some(begin_vision_capture(
+                gpu,
+                renderer,
+                frame,
+                MASK_SIZE as u32,
+                MASK_SIZE as u32,
+            ));
         }
     }
 
@@ -1188,6 +1326,7 @@ impl Filters {
             return frame;
         }
         self.prepare_face_trackers(gpu, renderer, id, &frame, filters);
+        self.prepare_matte_trackers(gpu, renderer, id, &frame, filters);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let size = (frame.width, frame.height);
         let Some(texture) = self.encode_chain(
@@ -1276,6 +1415,7 @@ impl Filters {
                     }),
                     spectrum: None,
                     live_rect: [0.0, 0.0, 1.0, 1.0],
+                    matte: None,
                 });
                 continue;
             }
@@ -1284,6 +1424,9 @@ impl Filters {
             };
             if matches!(filter.kind, FilterKind::FaceCrop(_)) {
                 pass.live_rect = self.face_crop_rect(id, index);
+            }
+            if matches!(filter.kind, FilterKind::Matte(_)) {
+                pass.matte = Some(index);
             }
             if pass.delay.is_some() && self.delays.is_none() {
                 continue;
@@ -1552,6 +1695,11 @@ impl Filters {
             .iter()
             .flat_map(|v| v.to_ne_bytes())
             .collect();
+        let matte_generation = pass
+            .matte
+            .and_then(|index| self.matte.get(&(id.to_string(), index)))
+            .filter(|entry| entry.mask.is_some())
+            .map_or(0, |entry| entry.mask_generation);
         let chain = self.chains.get_mut(id).expect("made by apply");
         if chain.bound.len() <= index {
             chain.bound.resize_with(index + 1, || None);
@@ -1566,6 +1714,7 @@ impl Filters {
             && bound.file == pass.file
             && bound.mask == mask_generation
             && bound.base == pass.base
+            && bound.matte == matte_generation
         {
             gpu.queue.write_buffer(&bound.params, 0, &uniform);
             gpu.queue
@@ -1613,6 +1762,13 @@ impl Filters {
         let base = base.create_view(&Default::default());
         let image = image.create_view(&Default::default());
         let table = table.create_view(&Default::default());
+        let matte_texture = pass
+            .matte
+            .and_then(|index| self.matte.get(&(id.to_string(), index)))
+            .and_then(|entry| entry.mask.as_ref());
+        let matte_view = matte_texture
+            .unwrap_or(&self.blank_image)
+            .create_view(&Default::default());
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("filter"),
             layout: &self.layout,
@@ -1653,6 +1809,10 @@ impl Filters {
                     binding: 8,
                     resource: crop.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(&matte_view),
+                },
             ],
         });
         let chain = self.chains.get_mut(id).expect("made by apply");
@@ -1664,6 +1824,7 @@ impl Filters {
             params,
             spectrum,
             crop,
+            matte: matte_generation,
             group: group.clone(),
         });
         group
@@ -1706,7 +1867,8 @@ pub(crate) fn moving(filters: &[Filter]) -> bool {
                 | FilterKind::RenderDelay(_)
                 | FilterKind::Shader(_)
                 | FilterKind::Spectrum(_)
-                | FilterKind::FaceCrop(_) => true,
+                | FilterKind::FaceCrop(_)
+                | FilterKind::Matte(_) => true,
                 FilterKind::ShapeMask(mask) => !mask.animations.is_empty(),
                 FilterKind::GradientMask(mask) => !mask.animations.is_empty(),
                 FilterKind::SourceMask(mask) => !mask.animations.is_empty(),
@@ -1799,6 +1961,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                matte: None,
             });
         }
         FilterKind::ApplyLut(settings) => {
@@ -1815,6 +1978,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                matte: None,
             });
         }
         FilterKind::RenderDelay(settings) => {
@@ -1832,6 +1996,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                matte: None,
             });
         }
         FilterKind::CropPad(settings) => return Some(crop_pad(settings, size)),
@@ -1858,6 +2023,24 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                matte: None,
+            });
+        }
+        FilterKind::Matte(settings) => {
+            let mut params = [[0.0; 4]; PARAMS];
+            params[0][0] = settings.feather;
+            return Some(Pass {
+                entry: "matte",
+                params,
+                size,
+                file: None,
+                delay: None,
+                mask: None,
+                base: 0,
+                shader: None,
+                spectrum: None,
+                live_rect: [0.0, 0.0, 1.0, 1.0],
+                matte: None,
             });
         }
         FilterKind::FaceCrop(_) => {
@@ -1872,6 +2055,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                matte: None,
             });
         }
         FilterKind::Spectrum(settings) => {
@@ -1897,6 +2081,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: Some(settings.audio_source.clone()),
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                matte: None,
             });
         }
         FilterKind::Shader(_) => return None,
@@ -1912,6 +2097,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
         shader: None,
         spectrum: None,
         live_rect: [0.0, 0.0, 1.0, 1.0],
+        matte: None,
     })
 }
 
@@ -2101,6 +2287,7 @@ fn crop_pad(settings: &CropPad, (width, height): (u32, u32)) -> Pass {
         shader: None,
         spectrum: None,
         live_rect: [0.0, 0.0, 1.0, 1.0],
+        matte: None,
     }
 }
 
@@ -2139,6 +2326,7 @@ fn scaling(settings: &Scaling, (width, height): (u32, u32)) -> Option<Pass> {
         shader: None,
         spectrum: None,
         live_rect: [0.0, 0.0, 1.0, 1.0],
+        matte: None,
     })
 }
 
@@ -2173,6 +2361,7 @@ fn scroll(settings: &Scroll, (width, height): (u32, u32), seconds: f64) -> Pass 
         shader: None,
         spectrum: None,
         live_rect: [0.0, 0.0, 1.0, 1.0],
+        matte: None,
     }
 }
 
@@ -2239,6 +2428,77 @@ fn hue_rotation(degrees: f32) -> [[f32; 4]; 3] {
         [ahead, same, behind, 0.0],
         [behind, ahead, same, 0.0],
     ]
+}
+
+/// Draw `frame` into a small BGRA texture, copy it to a mappable buffer,
+/// and start an asynchronous map. The caller polls later.
+fn begin_vision_capture(
+    gpu: &Gpu,
+    renderer: &Renderer,
+    frame: &GpuFrame,
+    width: u32,
+    height: u32,
+) -> PendingVision {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("vision capture"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: renderer.format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let row_bytes = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("vision capture readback"),
+        size: u64::from(row_bytes) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let layer = Layer::full(frame, width, height);
+    renderer.encode(
+        gpu,
+        &mut encoder,
+        &texture,
+        &[layer],
+        (width, height),
+        wgpu::Color::BLACK,
+    );
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    let (tx, result) = mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |mapped| {
+        let _ = tx.send(mapped);
+    });
+    PendingVision {
+        buffer,
+        result,
+        row_bytes,
+        width: width as usize,
+        height: height as usize,
+    }
 }
 
 #[cfg(test)]
