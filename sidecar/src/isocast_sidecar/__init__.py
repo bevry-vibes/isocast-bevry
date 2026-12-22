@@ -130,6 +130,70 @@ class OpusTranslator:
         return self.tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
 
 
+class FoundationLiveTranslator:
+    """Keep one Apple Foundation Models session warm for live caption lines."""
+
+    def __init__(self, work: Path) -> None:
+        self.script = Path(__file__).resolve().parents[2] / "apple" / "foundation_translate_service.swift"
+        if not self.script.exists():
+            raise RuntimeError(f"Foundation translation service not found: {self.script}")
+        work.mkdir(parents=True, exist_ok=True)
+        self.log = open(work / "foundation-service.log", "wb")
+        self.process = subprocess.Popen(
+            ["swift", str(self.script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.log,
+            text=True,
+            bufsize=1,
+        )
+        ready = self.process.stdout.readline() if self.process.stdout else ""
+        if not ready:
+            self.close()
+            raise RuntimeError("Apple Foundation Models service did not start (requires macOS 26+ with Apple Intelligence)")
+        try:
+            document = json.loads(ready)
+        except json.JSONDecodeError as error:
+            self.close()
+            raise RuntimeError(f"bad Foundation service greeting: {ready!r}") from error
+        if "ready" not in document:
+            self.close()
+            raise RuntimeError(str(document.get("error", "Foundation service failed")))
+
+    def translate_text(self, text: str) -> str:
+        if self.process is None or self.process.stdin is None or self.process.stdout is None:
+            raise RuntimeError("Foundation translation service is closed")
+        self.process.stdin.write(json.dumps({"text": text}, ensure_ascii=False) + "\n")
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError("Foundation translation service stopped")
+        document = json.loads(line)
+        if "error" in document:
+            raise RuntimeError(str(document["error"]))
+        return str(document.get("translation", "")).strip()
+
+    def close(self) -> None:
+        if self.process is not None:
+            try:
+                if self.process.stdin is not None:
+                    self.process.stdin.close()
+            except Exception:
+                pass
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+            self.process = None
+        if self.log is not None:
+            self.log.close()
+            self.log = None
+
+
 def translate(
     segments: list[dict[str, Any]],
     *,
@@ -697,6 +761,7 @@ class LiveCaptioner:
         )
         self.server: WhisperServer | None = None
         self.translator: OpusTranslator | None = None
+        self.foundation: FoundationLiveTranslator | None = None
         self.thread: threading.Thread | None = None
         self.dub_dir = work / "dub"
         self.dub_counter = 0
@@ -729,13 +794,9 @@ class LiveCaptioner:
             return text, 0.0
         started = time.perf_counter()
         if self.translator_backend == "foundation":
-            segments, _ = translate_foundation(
-                [{"text": text}],
-                source_language=self.source_language,
-                target_language=self.target_language,
-                work=self.work / "foundation-live",
-            )
-            return str(segments[0].get("translation", "")) if segments else "", (time.perf_counter() - started) * 1000.0
+            if self.foundation is None:
+                self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
+            return self.foundation.translate_text(text), (time.perf_counter() - started) * 1000.0
         if self.translator is None:
             self.translator = OpusTranslator(self.source_language, self.target_language)
         return self.translator.translate_text(text), (time.perf_counter() - started) * 1000.0
@@ -801,6 +862,11 @@ class LiveCaptioner:
                 mt_started = time.perf_counter()
                 self.translator = OpusTranslator(self.source_language, self.target_language)
                 mt_ms = (time.perf_counter() - mt_started) * 1000.0
+            elif self.translator_backend == "foundation" and self.source_language != self.target_language:
+                mt_started = time.perf_counter()
+                self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
+                self.foundation.translate_text("Hello.")
+                mt_ms = (time.perf_counter() - mt_started) * 1000.0
             print(f"[live] ready whisper={server_ms:.0f}ms translator={mt_ms:.0f}ms", flush=True)
             self.ready.set()
             if self.stopping.is_set():
@@ -858,6 +924,9 @@ class LiveCaptioner:
         if self.server is not None:
             self.server.close()
             self.server = None
+        if self.foundation is not None:
+            self.foundation.close()
+            self.foundation = None
         if self.thread is not None:
             self.thread.join(timeout=5)
 
@@ -893,6 +962,7 @@ class LiveMultiCaptioner:
         self.ready = threading.Event()
         self.server: WhisperServer | None = None
         self.translator: OpusTranslator | None = None
+        self.foundation: FoundationLiveTranslator | None = None
         self.thread: threading.Thread | None = None
         self.tts_lock = threading.Lock()
         self.dub_counter = 0
@@ -945,13 +1015,9 @@ class LiveMultiCaptioner:
         if self.source_language == self.target_language:
             return text
         if self.translator_backend == "foundation":
-            segments, _ = translate_foundation(
-                [{"text": text}],
-                source_language=self.source_language,
-                target_language=self.target_language,
-                work=self.work / "foundation-live",
-            )
-            return str(segments[0].get("translation", "")) if segments else ""
+            if self.foundation is None:
+                self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
+            return self.foundation.translate_text(text)
         assert self.translator is not None
         return self.translator.translate_text(text)
 
@@ -1021,6 +1087,11 @@ class LiveMultiCaptioner:
                 mt_started = time.perf_counter()
                 self.translator = OpusTranslator(self.source_language, self.target_language)
                 mt_ms = (time.perf_counter() - mt_started) * 1000.0
+            elif self.translator_backend == "foundation" and self.source_language != self.target_language:
+                mt_started = time.perf_counter()
+                self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
+                self.foundation.translate_text("Hello.")
+                mt_ms = (time.perf_counter() - mt_started) * 1000.0
             print(f"[live] ready whisper={server_ms:.0f}ms translator={mt_ms:.0f}ms speakers={len(self.speakers)}", flush=True)
             self.ready.set()
             if self.stopping.is_set():
@@ -1087,6 +1158,9 @@ class LiveMultiCaptioner:
         if self.server is not None:
             self.server.close()
             self.server = None
+        if self.foundation is not None:
+            self.foundation.close()
+            self.foundation = None
         if self.thread is not None:
             self.thread.join(timeout=5)
 

@@ -77,10 +77,11 @@ uv run isocast-sidecar stage ../examples/speaker-stage/floating-toggles.json \
 
 Measured on the M1 Mac mini on 2026-12-23 with a debug engine and `--audio-target reading`: after the 5–7 s warm-up, live utterances took 0.5–0.8 s for ASR and 0.1–0.5 s for translation; with 0.45 s of VAD silence the captions appeared about 1.2–1.8 s after each utterance. macOS `say` took 0.9–1.8 s per clip. With `dubbing` and `dub_replaces_original` on, recorded program audio matched the generated Indonesian clips (normalized correlation 0.93–1.0 for four of five clips) while the original English dialogue was muted; with only `dubbing` on, the program audio contained both the original English (correlation 0.70 on an early window) and the Indonesian clips (0.92–0.98). Captions continued from the pre-mix source tap while the original was muted. See `samples/expected/live-pipeline.md` for the detailed evidence.
 
-Two cautions from these tests:
+Cautions and alternatives from these tests:
 
 - The 720p `samples/speaker-sample-720p.m4v` fixture has near-silent audio (RMS about 0.005), so the stock `multi.toml` speaker A produces no speech captions. Replacing speaker A's files with the reading sample in a test setup made both live tracks caption and dub correctly.
 - `recording.iso.source_audio` locks a source's files while a recording runs. Live dubbing patches the `dub` source's files, so the live sample setups do not map `dub` into an ISO audio track while recording; `dub.toml` remains the offline ISO routing example.
+- OPUS-MT is the default live translator and loads once (0.1–0.5 s per utterance after warm-up). `--live-translator foundation` keeps one Apple Foundation Models session warm through `foundation_translate_service.swift`: warm-up including one test translation was 3.7 s on the M1, and live utterances translated in 0.67–0.87 s with cleaner phrasing ("Bab pertama Kejadian.", "Sebagai pengujian fungsi audio."). It is optional, slower than warm OPUS-MT, and requires macOS 26+ with Apple Intelligence.
 
 ### Multi-speaker live tracks
 

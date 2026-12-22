@@ -35,6 +35,12 @@ Measured on the M1 Mac mini on 2026-12-23: 19.48 s for 13 segments through the s
 
 Compared with OPUS-MT, Foundation gave cleaner verse translations in this run: for example, OPUS-MT added commentary-like text about "menciptakan keduanya tanpa ada contoh yang mendahuluinya" for Genesis 1:1-2, while Foundation stayed with the spoken text. Foundation was slower (19.48 s vs 8.04 s for OPUS-MT on the same segments) and is not open-weight. Keep it as an optional translator for machines where Apple Intelligence is available.
 
+## Live Foundation translation service
+
+`foundation_translate_service.swift` keeps one `LanguageModelSession` alive and translates newline-delimited JSON requests from `LiveCaptioner` / `LiveMultiCaptioner` when `--live-translator foundation` is selected. It prints one `ready` line, then one response line per request with `translation` (or `error`).
+
+Measured on the M1 Mac mini on 2026-12-23 with the debug engine and `--audio-target reading`: `[live] ready whisper=1478ms translator=3707ms` (translator time includes one warm-up translation). Live Foundation translation took 874 ms, 668 ms, and 782 ms on three utterances, producing "Baiklah, dan ini saya bergerak sambil membaca.", "Bab pertama Kejadian.", and "Sebagai pengujian fungsi audio.". This is slower than warm OPUS-MT (0.1–0.5 s) but cleaner, and much faster than waking a new Swift process per utterance. A final release-engine run reported `ready whisper=1245ms translator=3107ms` and translated two utterances in 726 ms and 750 ms.
+
 ## Limits
 
 - The Vision helper is not wired into the live compositor yet. A native integration needs a persistent helper, coordinated frame submission, and a fallback when Apple frameworks are unavailable.

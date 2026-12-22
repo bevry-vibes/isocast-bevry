@@ -62,7 +62,7 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 - [x] Add a native matte filter with PP-HumanSeg (Apache-2.0, OpenCV Zoo, 5.9 MB ONNX) through tract in a latest-frame-wins worker (`matte.rs`, `matte` filter).
 - [x] Add GPU linear mask sampling, temporal blend, feather, and background replacement through scene layers.
 - [ ] Keep the raw camera ISO unfiltered by default (upstream already keeps ISO unfiltered unless `recording.iso.filtered`; verify in a combined test).
-- [ ] Test with `samples/speaker-sample-720p.m4v` and measure M1 cost. Initial live frame showed the person over a blue background; hair edges have a halo. Background removal now applies only to the `full` scene, not to floating circles. A 12 s release multi-speaker run without matte used 39–43% of one core and 208–218 MB RSS with 0 drops; isolated release matte cost is still unmeasured.
+- [ ] Test with `samples/speaker-sample-720p.m4v` and measure M1 cost. Initial live frame showed the person over a blue background; hair edges have a halo. Added a `matte.threshold` parameter (default 0.5; sample setups 0.60); 0.68 removed more halo but punched highlight holes, so 0.60 is the sample value. Background removal applies only to the `full` scene, not to floating circles, and combines with `face_crop`. A 12 s release multi-speaker run without matte used 39–43% of one core and 208–218 MB RSS with 0 drops; isolated release matte cost is still unmeasured.
 
 ### Phase 4 — Per-speaker stage and captions
 
@@ -87,6 +87,7 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 
 - [x] Evaluate Apple Vision face detection and person segmentation prototype (`sidecar/apple/vision_probe.swift`). Warm M1 timings on a 1280×720 frame: face 9.92 ms mean, accurate segmentation 72.27 ms mean; mask IoU vs PP-HumanSeg 0.965 at threshold 0.5.
 - [x] Evaluate on-device Apple Foundation Models translation (`sidecar/apple/foundation_translate_json.swift`), add sidecar `translate --backend foundation`, and record `samples/expected/genesis-foundation-captions.json`: 19.48 s for 13 segments vs 8.04 s for OPUS-MT, with cleaner verse translations.
+- [x] Refine live Foundation translation: `foundation_translate_service.swift` keeps one Foundation session warm. Debug run ready `translator=3707ms` (with warm-up), MT 668–874 ms/utterance; final release run ready `translator=3107ms`, MT 726–750 ms; outputs were cleaner than OPUS-MT ("Bab pertama Kejadian.").
 - [ ] Wire optional Apple Vision segmentation into the live matte filter via a persistent helper and compare release cost and edge quality against PP-HumanSeg.
 - [ ] Continue the refine-then-compare loop for other open-weight matte, face, ASR, MT, and TTS models; only the first Vision/Foundation comparison is recorded.
 
