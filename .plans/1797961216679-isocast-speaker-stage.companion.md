@@ -280,3 +280,23 @@ If you are blocked and need something only the user can provide, such as a decis
 ```
 
 permissions granted
+
+---
+
+# prompt: Removable volume permission grant
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29ef75575001D1wT9KkGwdE0PK", "time": "2026-12-22T18:15:46.019Z" }
+```
+
+removable volume permission grant now given
+
+---
+
+# prompt: Adjusting large file sizes on the project
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29efc9ccb001I0RL9xWpWQv0HA", "time": "2026-12-22T18:21:33.116Z" }
+```
+
+put anything large (more than a gb) on <SCRATCH_VOLUME>/Projects/* instead
