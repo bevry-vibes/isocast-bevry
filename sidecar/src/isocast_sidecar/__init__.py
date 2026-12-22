@@ -8,9 +8,12 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 DEFAULT_WHISPER_MODEL = (
     "<SCRATCH_VOLUME>/Projects/isocast/models/whisper/ggml-small.en-q5_1.bin"
@@ -268,6 +271,286 @@ def command_fallback(args: argparse.Namespace) -> int:
         return 0
 
 
+class StageController:
+    """Keep Isocast toggles, face fallback, and audio routing in sync."""
+
+    def __init__(self, config: dict[str, Any], isocast: str) -> None:
+        self.config = config
+        self.isocast = isocast
+        self.toggles = config.get("toggles", [])
+        self.by_id = {toggle["id"]: toggle for toggle in self.toggles}
+        self.state = {toggle["id"]: bool(toggle.get("default", True)) for toggle in self.toggles}
+        self.face_rules = config.get("face_rules", [])
+        self.audio_rules = config.get("audio_rules", [])
+        self.face_states: dict[str, bool] = {rule["key"]: False for rule in self.face_rules}
+        self.lock = threading.RLock()
+
+    def say(self, message: str) -> None:
+        print(message, flush=True)
+
+    def get_revision(self) -> int:
+        result = subprocess.run(
+            [self.isocast, "get", "--json"],
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "isocast get failed")
+        return int(json.loads(result.stdout)["revision"])
+
+    def apply_patch(self, patch: dict[str, Any]) -> None:
+        last = ""
+        for _ in range(3):
+            revision = self.get_revision()
+            result = subprocess.run(
+                [
+                    self.isocast,
+                    "apply",
+                    "--live",
+                    "--revision",
+                    str(revision),
+                    "--patch",
+                    json.dumps(patch),
+                ],
+                text=True,
+                capture_output=True,
+            )
+            if result.returncode == 0:
+                return
+            last = result.stderr.strip() or result.stdout.strip() or "isocast apply failed"
+            if "revision" not in last.lower():
+                break
+        raise RuntimeError(last)
+
+    def data_bool(self, key: str) -> bool:
+        result = subprocess.run(
+            [self.isocast, "data", "get", key],
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            return False
+        return result.stdout.strip().endswith("= true")
+
+    def apply_toggle_patch(self, toggle_id: str, on: bool) -> None:
+        toggle = self.by_id.get(toggle_id, {})
+        patch = toggle.get("on" if on else "off")
+        if patch:
+            self.apply_patch(patch)
+
+    def apply_audio_rules(self) -> None:
+        items = []
+        for rule in self.audio_rules:
+            deps = rule.get("muted_when", [])
+            muted = bool(deps) and all(self.state.get(dep, False) for dep in deps)
+            items.append({"id": rule["source"], "audio": {"muted": muted}})
+        if items:
+            self.apply_patch({"sources": items})
+
+    def apply_face_rule(self, rule: dict[str, Any], found: bool) -> None:
+        gate = rule.get("gate")
+        fallback = rule.get("fallback_toggle")
+        enabled = True if not gate else bool(self.state.get(gate, False))
+        fallback_enabled = True if not fallback else bool(self.state.get(fallback, True))
+        items = [
+            {"id": rule["source_item"], "visible": bool(enabled and found)},
+        ]
+        if rule.get("avatar_item"):
+            items.append({
+                "id": rule["avatar_item"],
+                "visible": bool(enabled and (not found) and fallback_enabled),
+            })
+        self.apply_patch({"scenes": [{"id": rule["scene"], "items": items}]})
+
+    def refresh_faces(self, apply: bool = True) -> bool:
+        changed = False
+        for rule in self.face_rules:
+            found = self.data_bool(rule["key"])
+            previous = self.face_states.get(rule["key"])
+            if previous is not found:
+                changed = True
+                self.face_states[rule["key"]] = found
+                if apply:
+                    self.apply_face_rule(rule, found)
+                    self.say(f"{rule['key']}={'found' if found else 'lost'}")
+        return changed
+
+    def initialize(self) -> None:
+        with self.lock:
+            for toggle in self.toggles:
+                self.apply_toggle_patch(toggle["id"], self.state[toggle["id"]])
+            self.apply_audio_rules()
+            self.refresh_faces(apply=True)
+
+    def set_toggle(self, toggle_id: str, on: bool) -> dict[str, Any]:
+        with self.lock:
+            if toggle_id not in self.state:
+                raise KeyError(toggle_id)
+            self.state[toggle_id] = bool(on)
+            self.apply_toggle_patch(toggle_id, bool(on))
+            self.apply_audio_rules()
+            for rule in self.face_rules:
+                if toggle_id in (rule.get("gate"), rule.get("fallback_toggle")):
+                    self.apply_face_rule(rule, bool(self.face_states.get(rule["key"], False)))
+            self.say(f"toggle {toggle_id}={'on' if on else 'off'}")
+            return self.snapshot()
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "toggles": [
+                {
+                    "id": toggle["id"],
+                    "label": toggle.get("label", toggle["id"]),
+                    "on": self.state[toggle["id"]],
+                }
+                for toggle in self.toggles
+            ],
+            "faces": [
+                {"key": rule["key"], "found": bool(self.face_states.get(rule["key"], False))}
+                for rule in self.face_rules
+            ],
+        }
+
+    def poll_faces(self) -> None:
+        while True:
+            try:
+                with self.lock:
+                    self.refresh_faces(apply=True)
+            except Exception as error:  # keep the panel available while the engine restarts
+                self.say(f"face poll: {error}")
+            time.sleep(0.25)
+
+
+STAGE_HTML = """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speaker Stage</title>
+<style>
+body { background: #121a2a; color: #eef3ff; font: 16px system-ui, sans-serif; margin: 0; padding: 32px; }
+main { max-width: 640px; margin: 0 auto; }
+h1 { font-size: 24px; margin: 0 0 8px; }
+p { color: #a9b7d0; margin: 0 0 24px; }
+label { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin: 8px 0; background: #1b2740; border-radius: 10px; cursor: pointer; }
+input[type=checkbox] { width: 20px; height: 20px; accent-color: #6cc5ff; }
+#status { min-height: 24px; color: #8fd3a8; }
+</style>
+<main>
+  <h1>Speaker Stage</h1>
+  <p>Live toggles for the Isocast Speaker Stage.</p>
+  <div id="status">Loading...</div>
+  <div id="toggles"></div>
+</main>
+<script>
+async function postToggle(id, on) {
+  const status = document.getElementById('status');
+  status.textContent = 'Applying...';
+  try {
+    const response = await fetch('/api/toggle?on=' + (on ? '1' : '0') + '&id=' + encodeURIComponent(id), { method: 'POST' });
+    if (!response.ok) throw new Error(await response.text());
+    status.textContent = 'Applied ' + id;
+    render(await response.json());
+  } catch (error) {
+    status.textContent = 'Error: ' + error.message;
+  }
+}
+function render(state) {
+  const root = document.getElementById('toggles');
+  root.textContent = '';
+  for (const toggle of state.toggles) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = toggle.on;
+    input.addEventListener('change', () => postToggle(toggle.id, input.checked));
+    const text = document.createElement('span');
+    text.textContent = toggle.label;
+    label.append(input, text);
+    root.append(label);
+  }
+  const faces = state.faces.map(face => face.key + ': ' + (face.found ? 'face found' : 'avatar fallback')).join(' | ');
+  if (faces) document.querySelector('p').textContent = faces;
+}
+async function refresh() {
+  try {
+    const response = await fetch('/api/state');
+    if (response.ok) render(await response.json());
+  } catch (error) {}
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</html>
+"""
+
+
+def make_stage_handler(controller: StageController):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def send_body(self, status: int, content_type: str, body: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def handle_toggle(self, query: dict[str, list[str]]) -> None:
+            try:
+                toggle_id = query["id"][0]
+                on = query.get("on", ["1"])[0].lower() not in ("0", "false", "off", "no")
+                with controller.lock:
+                    snapshot = controller.set_toggle(toggle_id, on)
+                body = json.dumps(snapshot).encode("utf-8")
+                self.send_body(200, "application/json", body)
+            except Exception as error:
+                self.send_body(400, "text/plain", str(error).encode("utf-8"))
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path == "/":
+                self.send_body(200, "text/html; charset=utf-8", STAGE_HTML.encode("utf-8"))
+            elif parsed.path == "/api/state":
+                with controller.lock:
+                    body = json.dumps(controller.snapshot()).encode("utf-8")
+                self.send_body(200, "application/json", body)
+            elif parsed.path == "/api/toggle":
+                self.handle_toggle(parse_qs(parsed.query))
+            else:
+                self.send_body(404, "text/plain", b"not found")
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path == "/api/toggle":
+                self.handle_toggle(parse_qs(parsed.query))
+            else:
+                self.send_body(404, "text/plain", b"not found")
+
+    return Handler
+
+
+def command_stage(args: argparse.Namespace) -> int:
+    config = json.loads(Path(args.config).expanduser().read_text(encoding="utf-8"))
+    isocast = args.isocast or os.environ.get("ISOCAST_BIN") or DEFAULT_ISOCAST
+    controller = StageController(config, isocast)
+    try:
+        controller.initialize()
+    except Exception as error:
+        print(f"initial sync warning: {error}", flush=True)
+    thread = threading.Thread(target=controller.poll_faces, daemon=True)
+    thread.start()
+    server = ThreadingHTTPServer((args.host, args.port), make_stage_handler(controller))
+    print(f"Speaker Stage toggles: http://{args.host}:{args.port}/", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="isocast-sidecar")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -292,6 +575,12 @@ def build_parser() -> argparse.ArgumentParser:
     fallback.add_argument("--isocast", default="", help="Path to the isocast CLI.")
     fallback.add_argument("--interval", type=float, default=0.25)
     fallback.set_defaults(func=command_fallback)
+    stage = sub.add_parser("stage", help="Serve live toggles for the Speaker Stage setup.")
+    stage.add_argument("config", help="JSON toggle and fallback configuration.")
+    stage.add_argument("--isocast", default="", help="Path to the isocast CLI.")
+    stage.add_argument("--host", default="127.0.0.1")
+    stage.add_argument("--port", type=int, default=8787)
+    stage.set_defaults(func=command_stage)
     return parser
 
 

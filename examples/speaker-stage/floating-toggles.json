@@ -1,0 +1,72 @@
+{
+  "face_rules": [
+    {
+      "key": "stage.face.reading.found",
+      "scene": "floating",
+      "source_item": "speaker-circle",
+      "avatar_item": "avatar-fallback",
+      "gate": "floating_face",
+      "fallback_toggle": "avatar_fallback"
+    }
+  ],
+  "audio_rules": [
+    {
+      "source": "reading",
+      "muted_when": ["dubbing", "dub_replaces_original"]
+    }
+  ],
+  "toggles": [
+    {
+      "id": "floating_face",
+      "label": "Floating face circle with audio spectrum",
+      "default": true,
+      "on": {"scenes": [{"id": "floating", "items": [{"id": "ring-bubble", "visible": true}]}]},
+      "off": {"scenes": [{"id": "floating", "items": [{"id": "ring-bubble", "visible": false}]}]}
+    },
+    {
+      "id": "avatar_fallback",
+      "label": "Avatar fallback when face is lost",
+      "default": true
+    },
+    {
+      "id": "face_crop",
+      "label": "Real-time face crop",
+      "default": true,
+      "on": {"sources": [{"id": "reading", "filters": [{"id": "face", "enabled": true}]}]},
+      "off": {"sources": [{"id": "reading", "filters": [{"id": "face", "enabled": false}]}]}
+    },
+    {
+      "id": "background_removal",
+      "label": "Real-time background removal",
+      "default": true,
+      "on": {"sources": [{"id": "reading", "filters": [{"id": "matte", "enabled": true}]}]},
+      "off": {"sources": [{"id": "reading", "filters": [{"id": "matte", "enabled": false}]}]}
+    },
+    {
+      "id": "original_subtitles",
+      "label": "Original language subtitles",
+      "default": true,
+      "on": {"scenes": [{"id": "floating", "items": [{"id": "caption-en", "visible": true}]}]},
+      "off": {"scenes": [{"id": "floating", "items": [{"id": "caption-en", "visible": false}]}]}
+    },
+    {
+      "id": "translated_subtitles",
+      "label": "Translated subtitles (Indonesian)",
+      "default": true,
+      "on": {"scenes": [{"id": "floating", "items": [{"id": "caption-id", "visible": true}]}]},
+      "off": {"scenes": [{"id": "floating", "items": [{"id": "caption-id", "visible": false}]}]}
+    },
+    {
+      "id": "dubbing",
+      "label": "Indonesian dubbing audio",
+      "default": false,
+      "on": {"sources": [{"id": "dub", "audio": {"muted": false}}]},
+      "off": {"sources": [{"id": "dub", "audio": {"muted": true}}]}
+    },
+    {
+      "id": "dub_replaces_original",
+      "label": "Dubbing replaces original dialogue",
+      "default": false
+    }
+  ]
+}

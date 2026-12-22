@@ -48,7 +48,7 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 - [x] Add a native radial spectrum WGSL filter or source that reads the band buffer (`FilterKind::Spectrum`, binding 7 in `filter.rs`).
 - [ ] Expose throttled band data to the data store for tests and agents.
 - [x] Test a circular spectrum around the avatar using `samples/genesis-reading-720p.m4v` and `samples/avatar.jpeg` (live frame showed 64 bars around the avatar).
-- [ ] Test a circular spectrum around the tracked face.
+- [x] Test a circular spectrum around the tracked face (`examples/speaker-stage/floating.toml`; 520 px circle with 700 px 64-bar radial ring).
 
 ### Phase 2 — Face tracking and auto-crop
 
@@ -81,6 +81,8 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 - Native spectrum: mixer FFT + `spectrum` filter; 64-bar ring around `samples/avatar.jpeg` over `samples/genesis-reading-720p.m4v`; captured live frame `frame-live2.jpg` proved bars are visible. Not yet measured for long-run load or other canvases.
 - Native face crop: `face_crop` filter with bundled MIT YuNet model through tract; live test on `speaker-sample-720p.m4v` reported face found (score 0.91, bbox) and centered face frames.
 - Native matte: `matte` filter with bundled Apache-2.0 PP-HumanSeg ONNX model through tract; live test on `speaker-sample-720p.m4v` over a blue background showed the person cut out; hair edges have a halo.
+- Floating face circle: `examples/speaker-stage/floating.toml` combines matte, face_crop, circle mask, spectrum ring, bilingual captions, avatar fallback, and dub audio; verified frames `samples/expected/floating-face.jpg` and `floating-avatar.jpg`.
+- Live toggles: `sidecar stage` serves `http://127.0.0.1:8787/` from `floating-toggles.json`. Verified toggles for floating_face, avatar_fallback, face_crop, background_removal, original_subtitles, translated_subtitles, dubbing, dub_replaces_original; face-loss threshold test swapped source for avatar and restored it.
 - Caption sidecar: `sidecar/` uses whisper.cpp and OPUS-MT; full `genesis-reading-720p.m4v` run produced 13 segments in 28.16 s (ASR 5.14 s, MT 8.04 s), written to `samples/expected/genesis-captions.json`; `isocast-sidecar play` updated `caption.en` and `caption.id` through the CLI.
 - Large artifacts (models, audio extraction, recordings) live under `<SCRATCH_VOLUME>/Projects/isocast/`; the repository holds only small text/config/proxy fixtures.
 - Avatar fallback watcher verified with live setup patches: missing/false face keys hide the source and show `avatar-fallback`; true face keys restore the source.

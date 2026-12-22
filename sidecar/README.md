@@ -29,7 +29,13 @@ uv run isocast-sidecar play samples/expected/genesis-captions.json --offset 0
 
 Pass `--isocast /Users/balupton/.cargo/target/debug/isocast` when testing a development engine. Playback starts at the captions file's first timestamp relative to the command start. Align it with the Isocast media scene switch for a live run.
 
-To show the avatar when a face is lost, start the fallback watcher with the sample rules:
+To run the floating Speaker Stage panel with all live toggles, use `stage`:
+
+```sh
+uv run isocast-sidecar stage ../examples/speaker-stage/floating-toggles.json --isocast /Users/balupton/.cargo/target/debug/isocast --port 8787
+```
+
+The panel is served at `http://127.0.0.1:8787/` and keeps face fallback, filter toggles, subtitle visibility, and dubbing routing in sync. To show the avatar when a face is lost without the panel, start the fallback watcher with the sample rules:
 
 ```sh
 uv run isocast-sidecar fallback ../examples/speaker-stage/fallback.json --isocast /Users/balupton/.cargo/target/debug/isocast

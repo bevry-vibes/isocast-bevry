@@ -1,0 +1,10 @@
+{
+  "rules": [
+    {
+      "key": "stage.face.reading.found",
+      "scene": "floating",
+      "hide": ["speaker-circle"],
+      "show": ["avatar-fallback"]
+    }
+  ]
+}

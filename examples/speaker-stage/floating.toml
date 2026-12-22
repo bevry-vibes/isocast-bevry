@@ -1,0 +1,78 @@
+version = 1
+name = "Isocast Speaker Stage Floating Face"
+
+[canvas]
+width = 1920
+height = 1080
+fps = 30
+
+[[sources]]
+id = "reading"
+kind = "media"
+files = ["../../samples/genesis-reading-720p.m4v"]
+loop = true
+restart_on_activate = false
+filters = [
+  { id = "matte", kind = "matte", fps = 8, temporal = 0.5, feather = 0.08 },
+  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
+]
+
+[[sources]]
+id = "background"
+kind = "color"
+color = "#162033"
+width = 1920
+height = 1080
+
+[[sources]]
+id = "ring-bubble"
+kind = "color"
+color = "#00000000"
+width = 700
+height = 700
+filters = [
+  { id = "spectrum", kind = "spectrum", audio_source = "reading", bars = 64, inner_radius = 0.74, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.95 },
+]
+
+[[sources]]
+id = "avatar"
+kind = "image"
+path = "../../samples/avatar.jpeg"
+filters = [
+  { id = "avatar-circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
+]
+
+[[sources]]
+id = "dub"
+kind = "media"
+files = ["../../samples/expected/genesis-id-dub.wav"]
+loop = true
+audio = { muted = true }
+
+[[scenes]]
+id = "floating"
+name = "Floating Face Circle"
+items = [
+  { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
+  { id = "ring-bubble", source = "ring-bubble", rect = { x = 1210, y = 410, width = 700, height = 700 } },
+  { id = "speaker-circle", source = "reading", rect = { x = 1300, y = 500, width = 520, height = 520 }, crop = { left = 280, right = 280 }, fit = "stretch" },
+  { id = "avatar-fallback", source = "avatar", visible = false, rect = { x = 1300, y = 500, width = 520, height = 520 } },
+  { id = "caption-en", rect = { x = 80, y = 820, width = 1100, height = 64 }, content = { kind = "text", data = "caption.en", size = 32 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-id", rect = { x = 80, y = 896, width = 1100, height = 64 }, content = { kind = "text", data = "caption.id", size = 32 }, style = { background = "#000000b0", radius = 10 } },
+]
+
+[recording]
+folder = "~/Movies/Isocast"
+
+[recording.program]
+filename = "{date} {time} floating"
+encoder = { codec = "h264", quality = 70 }
+audio = ["reading", "dub"]
+
+[recording.iso]
+enabled = true
+sources = ["reading", "background"]
+filename = "{SOURCE}-track"
+encoder = { codec = "h264", quality = 70 }
+source_audio = { reading = ["reading"], background = ["dub"] }

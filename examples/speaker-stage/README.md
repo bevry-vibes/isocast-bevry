@@ -38,4 +38,30 @@ uv run isocast-sidecar play ../samples/expected/genesis-captions.json --isocast 
 
 `dub.toml` shows the dubbing track route. It plays the original reading audio in the program and sends the generated Indonesian `dub` audio source to the reading ISO file with `recording.iso.source_audio.reading = ["dub"]`. On 2026-12-23 the debug engine recorded 3 s (90 frames per file, 0 dropped frames): the manifest listed `READING-dub.mov` with `audio: ["dub"]` and the program file with `audio: ["program"]`.
 
+## Floating face circle and live toggles
+
+`floating.toml` makes a single-speaker floating circle from the Genesis reading sample. It combines matte, face crop, circular mask, a spectrum ring, bilingual captions, a muted Indonesian dub source, and the avatar fallback item. The face circle is at `samples/expected/floating-face.jpg`; the lost-face avatar is at `samples/expected/floating-avatar.jpg`.
+
+Start the live toggle panel after applying `floating.toml`:
+
+```sh
+cd sidecar
+uv run isocast-sidecar stage ../examples/speaker-stage/floating-toggles.json --isocast /Users/balupton/.cargo/target/debug/isocast --port 8787
+```
+
+Open `http://127.0.0.1:8787/`. The panel controls these live toggles:
+
+| Toggle | Effect |
+| --- | --- |
+| `floating_face` | Show or hide the floating face circle and its spectrum ring. |
+| `avatar_fallback` | Let the centered circular avatar replace the circle when the face is lost. |
+| `face_crop` | Enable or disable the `face_crop` filter on the reading source. |
+| `background_removal` | Enable or disable the `matte` filter on the reading source. |
+| `original_subtitles` | Show or hide `caption-en`. |
+| `translated_subtitles` | Show or hide `caption-id`. |
+| `dubbing` | Unmute or mute the Indonesian dub audio source. |
+| `dub_replaces_original` | Mute the original reading dialogue while dubbing is on. |
+
+The API is local-only: `GET /api/state`, `POST /api/toggle?id=NAME&on=1|0`. The watcher polls `stage.face.reading.found` every 250 ms. On 2026-12-23 every toggle changed the setup as expected, and a threshold-based face-loss test changed `speaker-circle` from visible to hidden, showed `avatar-fallback`, and restored the face after the threshold reset.
+
 The sample setup is a test composition, not a performance recommendation. The debug engine is slower than a release build.

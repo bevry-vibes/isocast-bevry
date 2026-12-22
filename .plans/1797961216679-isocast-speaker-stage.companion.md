@@ -300,3 +300,113 @@ removable volume permission grant now given
 ```
 
 put anything large (more than a gb) on <SCRATCH_VOLUME>/Projects/* instead
+
+---
+
+# response: Isocast protocol and audio quality
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29f110ab1001r9afhB74zej7TB", "time": "2026-12-22T18:43:43.930Z" }
+```
+
+The Isocast fork is created, pushed, and working with the supplied samples.
+
+**Repository:** https://github.com/bevry-vibes/isocast-bevry (fork of `anomalyco/isocast` at `60d13ab`, version 0.0.12)
+**Local clone:** `/Users/balupton/Projects/vibes/isocast`
+**Latest commit:** `29f2f7a docs(samples): index expected caption and dubbing outputs`
+
+## Permissions
+
+- Installed the signed, notarized Isocast 0.0.12 app at `/Applications/Isocast.app`.
+- `isocast permissions --json` reports `screen_recording`, `camera`, `microphone`, and `system_audio` all `granted`.
+- Removable volume permission was also granted.
+- No TCC permission was granted to a terminal or harness.
+
+## Repository setup
+
+Added `AGENTS.md`, `DESIGN.md`, `automate.md`, `LICENSE.md` (RPL-1.5 for new fork work), `license-tweaks.md`, bevry/base config files, resolved research docs, and `.plans/1797961216679-isocast-speaker-stage.md` with its companion.
+
+Samples:
+- Committed 720p proxies: `samples/speaker-sample-720p.m4v`, `samples/genesis-reading-720p.m4v`.
+- Committed avatar and transcript: `samples/avatar.jpeg`, `samples/genesis-1-1-to-5.txt`.
+- Full-resolution originals are in ignored `samples/originals/`. GitHub rejected new Git LFS objects on the public fork and caps files at 100 MB, so the repo stores proxies and keeps exact originals locally.
+
+## Native Isocast features implemented
+
+| Feature | Files | Result |
+| --- | --- | --- |
+| Radial audio spectrum | `spectrum.rs`, `filter.rs`, protocol `SpectrumFilter` | Mixer computes 64 FFT bands; `spectrum` filter draws radial bars around the avatar or face. Verified visually around the avatar. |
+| Face auto-crop | `vision.rs`, `filter.rs`, `models/yunet/`, protocol `FaceCropFilter` | Bundled MIT YuNet detector runs through tract; eased GPU crop; publishes `stage.face.<source>.found/score/x/y/w/h`. Live test found the face at score 0.91 with 0 missed frames over 9 s. |
+| Human background matte | `matte.rs`, `filter.rs`, `models/pphumanseg/`, protocol `MatteFilter` | Bundled Apache-2.0 PP-HumanSeg model runs through tract; GPU mask upload with temporal blend and feather. Verified cutout over a blue background. Hair edges still show a halo. |
+| Bilingual captions and layout | `examples/speaker-stage/samples.toml` | Verified English and Indonesian captions with face crop, matte, and spectrum in one scene. |
+
+## Sidecar and later-phase tests
+
+`samples/expected/` contains measured outputs.
+
+- **Captions and translation:** Whisper `small.en-q5_1` via `whisper-cli`, then OPUS-MT `en->id` via transformers/torch. A full 73.5 s reading produced 13 segments in 28.16 s total: ASR 5.14 s, translation 8.04 s. Output: `samples/expected/genesis-captions.json`.
+- **Caption playback:** `isocast-sidecar play` updated `caption.en` and `caption.id` through the CLI.
+- **Avatar fallback:** `isocast-sidecar fallback` watches `stage.face.<source>.found` and toggles `avatar-fallback` visibility through live setup patches. Verified both lost and found states.
+- **Dubbing:** `grandhigh/Chatterbox-TTS-Indonesian` (Apache-2.0) on CPU rendered five verses, 63.4 s of audio, in 219.9 s total including 48.2 s model load. Output: `samples/expected/genesis-id-dub.wav`. This is too slow for live dubbing.
+- **Separate dub track:** `examples/speaker-stage/dub.toml` recorded 3 s with 90 frames per file and 0 dropped frames. The manifest listed `READING-dub.mov` with `audio: ["dub"]` and the program file with `audio: ["program"]`.
+
+## Verification
+
+- `cargo fmt --all --check`: passed.
+- `cargo test -p isocast-protocol --lib`: 167 passed.
+- Engine tests: spectrum 3 passed; YuNet detection passed; PPHumanSeg mask test passed; WGSL parse/validate test passed.
+- Sidecar compile check: passed.
+- Debug build usage is not a performance measurement. Release-build M1 benchmarks, live PCM audio tap, and multi-speaker diarization remain unmeasured or unbuilt.
+- Large generated files live under `<SCRATCH_VOLUME>/Projects/isocast/` as requested.
+
+---
+
+# prompt: Review process for private content
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29f1fa94b001GoT7n9iTTkJsUv", "time": "2026-12-22T18:59:42.413Z" }
+```
+
+make private until review
+
+---
+
+# response: Private visibility and fork status
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29f1fee08001mJiKSaMBXPAR9U", "time": "2026-12-22T18:59:59.634Z" }
+```
+
+`bevry-vibes/isocast-bevry` is now **private**.
+
+Verified with `gh repo view`:
+- `visibility`: `PRIVATE`
+- `isPrivate`: `true`
+- `isFork`: `true`
+- branch: `main`
+
+---
+
+# prompt: Iterative improvements for floating avatar functionality
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29f29b720001r3e0SVSchkE58m", "time": "2026-12-22T19:10:42.764Z" }
+```
+
+/goal continue iterating until all planned goal functionality is working perfectly
+
+support via toggle for
+• realtime floating face circle with audio spectrum on its perimeter
+• if face not available floating avatar image fallback with audio spectrum on its perimeter
+
+• support via toggle for real-time face cropping
+• support via toggle for realtime background removal, keeping only person and their limbs (can be combined with the face crop/zoom effect)
+• support via toggle for realtime original language subtitles
+• support via toggle for realtime translated subtitles in target language, in this case indonesian
+• support via toggle for realtime dubbing in target language (with option as additional audio track that replaces the original language dialogue)
+
+• stretch goal everything with support for multiple people, so multiple floating avatars, multiple subtitle and dub tracks 
+
+once implemented continue refining and refining
+
+once continual refining becomes less rewarding, then move on to different model implementations, including apple models/vision/foundation, and continual refine each until moving onto next
