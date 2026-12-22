@@ -45,6 +45,7 @@ mod time;
 pub mod trace;
 pub mod transition;
 pub mod tune;
+pub mod vision;
 pub mod wasm;
 mod ycbcr;
 

@@ -3692,6 +3692,7 @@ fn ensure_compositor<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
         }
     };
     compositor.set_spectrum(inner.spectrum.clone());
+    compositor.set_data(inner.control.data().clone());
     let stop = Arc::new(AtomicBool::new(false));
     let thread = thread::spawn({
         let inner = inner.clone();
@@ -3795,6 +3796,7 @@ fn ensure_extra_compositor<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State
         }
     };
     compositor.set_spectrum(inner.spectrum.clone());
+    compositor.set_data(inner.control.data().clone());
     // A new compositor feeds the program again (the canvas was turned off
     // and on, or resized, after a contained failure), so it no longer
     // reports the old one's failure (#96).

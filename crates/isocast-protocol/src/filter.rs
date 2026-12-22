@@ -810,6 +810,71 @@ impl Check for RenderDelay {
     }
 }
 
+/// A native face-following crop driven by the YuNet detector.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FaceCropFilter {
+    /// Fraction of the output height the detected face box should fill, 0.1 to 0.9.
+    #[serde(default = "face_fraction")]
+    pub face_fraction: f32,
+    /// Minimum YuNet confidence score, 0.1 to 0.95.
+    #[serde(default = "face_threshold")]
+    pub threshold: f32,
+    /// Detections per second, 1 to 30.
+    #[serde(default = "face_detect_fps")]
+    pub detect_fps: u32,
+    /// Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0.
+    #[serde(default = "face_smoothing")]
+    pub smoothing: f32,
+    /// Time to hold the last crop after the face disappears, in milliseconds, 0 to 5000.
+    #[serde(default = "face_hold_ms")]
+    pub hold_ms: u32,
+}
+
+fn face_fraction() -> f32 {
+    0.6
+}
+fn face_threshold() -> f32 {
+    0.6
+}
+fn face_detect_fps() -> u32 {
+    8
+}
+fn face_smoothing() -> f32 {
+    0.12
+}
+fn face_hold_ms() -> u32 {
+    500
+}
+
+impl Default for FaceCropFilter {
+    fn default() -> Self {
+        Self {
+            face_fraction: face_fraction(),
+            threshold: face_threshold(),
+            detect_fps: face_detect_fps(),
+            smoothing: face_smoothing(),
+            hold_ms: face_hold_ms(),
+        }
+    }
+}
+
+impl Check for FaceCropFilter {
+    fn check(&self, path: &str, issues: &mut Issues) {
+        within(issues, path, "face_fraction", self.face_fraction, 0.1, 0.9);
+        within(issues, path, "threshold", self.threshold, 0.1, 0.95);
+        within(
+            issues,
+            path,
+            "detect_fps",
+            self.detect_fps as f32,
+            1.0,
+            30.0,
+        );
+        within(issues, path, "smoothing", self.smoothing, 0.01, 1.0);
+        within(issues, path, "hold_ms", self.hold_ms as f32, 0.0, 5000.0);
+    }
+}
+
 /// A live circular audio spectrum drawn from the mixer's FFT bands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SpectrumFilter {
@@ -1190,6 +1255,7 @@ filter_kinds! {
     "shape_mask" => ShapeMask(ShapeMask),
     "gradient_mask" => GradientMask(GradientMask),
     "source_mask" => SourceMask(SourceMask),
+    "face_crop" => FaceCrop(FaceCropFilter),
     "spectrum" => Spectrum(SpectrumFilter),
     "shader" => Shader(ShaderFilter),
 }

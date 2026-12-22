@@ -9,7 +9,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::PI;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use isocast_protocol::{
@@ -19,6 +20,7 @@ use isocast_protocol::{
 use wgpu::util::DeviceExt;
 
 use crate::Time;
+use crate::data::DataStore;
 use crate::gpu::{Gpu, GpuFrame, GpuPixels};
 use crate::mask::{self, Clock};
 use crate::picture::{self, Picture};
@@ -27,6 +29,7 @@ use crate::render::{KERNELS, Layer, Renderer, scale_method};
 use crate::scene::canvas_texture;
 use crate::shader::{CompiledShaderPipeline, ShaderCache, ShaderGlobals, ShaderKind};
 use crate::spectrum::SpectrumStore;
+use crate::vision::{FaceTracker, INPUT_HEIGHT, INPUT_WIDTH};
 
 /// How many vec4 parameters a pass gets.
 const PARAMS: usize = 8;
@@ -54,6 +57,12 @@ struct SpectrumBands {
     meters: vec4<f32>,
 }
 @group(0) @binding(7) var<uniform> audio_spectrum: SpectrumBands;
+// Live normalized crop rectangle for the face_crop filter: left, top,
+// width, height.
+struct CropRect {
+    rect: vec4<f32>,
+}
+@group(0) @binding(8) var<uniform> crop_rect: CropRect;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -335,6 +344,18 @@ fn spectrum(in: Varyings) -> @location(0) vec4<f32> {
     let alpha = clamp(radial * angular + ring * p[1].y, 0.0, 1.0) * p[4].x;
     return vec4<f32>(tint.rgb * alpha, alpha);
 }
+
+// Sample the live crop rectangle stored in binding 8 and stretch it to
+// the full output rectangle.
+@fragment
+fn face_crop(in: Varyings) -> @location(0) vec4<f32> {
+    let rect = crop_rect.rect;
+    let uv = rect.xy + in.uv * rect.zw;
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    return textureSampleLevel(input, smp, uv, 0.0);
+}
 "#;
 
 /// The fragment shaders, by entry point.
@@ -353,6 +374,7 @@ const PASSES: &[&str] = &[
     "gradient_mask",
     "source_mask",
     "spectrum",
+    "face_crop",
 ];
 
 /// The filter passes for targets of one format, and each source's
@@ -399,6 +421,10 @@ pub struct Filters {
     shader_feedback: HashMap<(String, usize), wgpu::Texture>,
     /// Live mixer spectrum bands for the `spectrum` filter.
     spectrum_store: Option<Arc<SpectrumStore>>,
+    /// Optional data store for face tracker keys.
+    data: Option<Arc<DataStore>>,
+    /// Face trackers by source id and filter index.
+    trackers: HashMap<(String, usize), TrackerEntry>,
 }
 
 /// The picture a source mask reads: a source's, or a scene's canvas.
@@ -445,7 +471,27 @@ struct Bound {
     base: usize,
     params: wgpu::Buffer,
     spectrum: wgpu::Buffer,
+    crop: wgpu::Buffer,
     group: wgpu::BindGroup,
+}
+
+struct TrackerEntry {
+    tracker: FaceTracker,
+    threshold: f32,
+    detect_fps: u32,
+    smoothing: f32,
+    hold_ms: u32,
+    face_fraction: f32,
+    pending: Option<PendingVision>,
+    last_capture: Option<Instant>,
+    last_frame: Option<Instant>,
+    current: [f32; 4],
+}
+
+struct PendingVision {
+    buffer: wgpu::Buffer,
+    result: Receiver<Result<(), wgpu::BufferAsyncError>>,
+    row_bytes: u32,
 }
 
 /// The pictures a render delay holds back, oldest first, each with the
@@ -473,6 +519,8 @@ struct Pass {
     shader: Option<ShaderPass>,
     /// Audio source whose bands this pass reads, for `FilterKind::Spectrum`.
     spectrum: Option<String>,
+    /// Live normalized crop rectangle for `FilterKind::FaceCrop`.
+    live_rect: [f32; 4],
 }
 
 struct ShaderPass {
@@ -648,6 +696,16 @@ impl Filters {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -736,6 +794,8 @@ impl Filters {
             shader_frames: HashMap::new(),
             shader_feedback: HashMap::new(),
             spectrum_store: None,
+            data: None,
+            trackers: HashMap::new(),
         }
     }
 
@@ -919,6 +979,199 @@ impl Filters {
             .as_ref()
     }
 
+    /// Share the engine data store so face trackers can publish face keys.
+    pub fn set_data(&mut self, data: Arc<DataStore>) {
+        self.data = Some(data);
+    }
+
+    fn face_crop_rect(&mut self, id: &str, index: usize) -> [f32; 4] {
+        let Some(entry) = self.trackers.get_mut(&(id.to_string(), index)) else {
+            return [0.0, 0.0, 1.0, 1.0];
+        };
+        let state = entry.tracker.state();
+        let now = Instant::now();
+        let bbox = state.bbox.filter(|_| {
+            state.last_seen.is_some_and(|seen| {
+                now.duration_since(seen) <= Duration::from_millis(u64::from(entry.hold_ms))
+            })
+        });
+        let target = if let Some(bbox) = bbox {
+            let size = (bbox.width.max(bbox.height) / entry.face_fraction).clamp(0.1, 1.0);
+            let (cx, cy) = bbox.center();
+            let left = (cx - size * 0.5).clamp(0.0, 1.0 - size);
+            let top = (cy - size * 0.5).clamp(0.0, 1.0 - size);
+            [left, top, size, size]
+        } else {
+            [0.0, 0.0, 1.0, 1.0]
+        };
+        let dt = entry.last_frame.map_or(1.0 / 30.0, |last| {
+            now.duration_since(last).as_secs_f32().clamp(0.001, 0.25)
+        });
+        entry.last_frame = Some(now);
+        let alpha = 1.0 - (1.0 - entry.smoothing).clamp(0.0, 1.0).powf(dt * 30.0);
+        for (slot, goal) in entry.current.iter_mut().zip(target) {
+            *slot += (goal - *slot) * alpha;
+        }
+        entry.current
+    }
+
+    fn prepare_face_trackers(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        id: &str,
+        frame: &GpuFrame,
+        filters: &[Filter],
+    ) {
+        let mut active: Vec<(usize, f32, u32, f32, u32, f32)> = Vec::new();
+        for (index, filter) in filters
+            .iter()
+            .enumerate()
+            .filter(|(_, filter)| filter.enabled)
+        {
+            if let FilterKind::FaceCrop(settings) = &filter.kind {
+                active.push((
+                    index,
+                    settings.threshold,
+                    settings.detect_fps.max(1),
+                    settings.smoothing,
+                    settings.hold_ms,
+                    settings.face_fraction,
+                ));
+            }
+        }
+        self.trackers.retain(|(source, index), entry| {
+            source.as_str() != id
+                || active.iter().any(|(i, threshold, ..)| {
+                    i == index && (entry.threshold - *threshold).abs() < f32::EPSILON
+                })
+        });
+        if active.is_empty() {
+            return;
+        }
+        let data = self.data.clone();
+        for (index, threshold, detect_fps, smoothing, hold_ms, face_fraction) in active {
+            let key = (id.to_string(), index);
+            self.trackers.entry(key).or_insert_with(|| TrackerEntry {
+                tracker: FaceTracker::spawn(id.to_string(), data.clone(), threshold),
+                threshold,
+                detect_fps,
+                smoothing,
+                hold_ms,
+                face_fraction,
+                pending: None,
+                last_capture: None,
+                last_frame: None,
+                current: [0.0, 0.0, 1.0, 1.0],
+            });
+        }
+        let any_pending = self
+            .trackers
+            .iter()
+            .any(|((source, _), entry)| source.as_str() == id && entry.pending.is_some());
+        if any_pending {
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+        }
+        let now = Instant::now();
+        for ((source, _), entry) in self.trackers.iter_mut() {
+            if source.as_str() != id {
+                continue;
+            }
+            if let Some(pending) = entry.pending.take() {
+                match pending.result.try_recv() {
+                    Ok(Ok(())) => {
+                        let slice = pending.buffer.slice(..);
+                        if let Ok(mapped) = slice.get_mapped_range() {
+                            let row = pending.row_bytes as usize;
+                            let width_bytes = INPUT_WIDTH * 4;
+                            let mut bgra = Vec::with_capacity(width_bytes * INPUT_HEIGHT);
+                            for y in 0..INPUT_HEIGHT {
+                                let start = y * row;
+                                bgra.extend_from_slice(&mapped[start..start + width_bytes]);
+                            }
+                            drop(mapped);
+                            let _ = entry.tracker.submit(bgra);
+                        }
+                        pending.buffer.unmap();
+                    }
+                    Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {}
+                    Err(mpsc::TryRecvError::Empty) => entry.pending = Some(pending),
+                }
+            }
+            if entry.pending.is_some() {
+                continue;
+            }
+            let interval = Duration::from_secs_f32(1.0 / entry.detect_fps as f32);
+            if entry
+                .last_capture
+                .is_some_and(|last| now.duration_since(last) < interval)
+            {
+                continue;
+            }
+            entry.last_capture = Some(now);
+            let width = INPUT_WIDTH as u32;
+            let height = INPUT_HEIGHT as u32;
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("face capture"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: renderer.format(),
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let row_bytes = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("face capture readback"),
+                size: u64::from(row_bytes) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let layer = Layer::full(frame, width, height);
+            renderer.encode(
+                gpu,
+                &mut encoder,
+                &texture,
+                &[layer],
+                (width, height),
+                wgpu::Color::BLACK,
+            );
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row_bytes),
+                        rows_per_image: Some(height),
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            gpu.queue.submit([encoder.finish()]);
+            let slice = buffer.slice(..);
+            let (tx, result) = mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |mapped| {
+                let _ = tx.send(mapped);
+            });
+            entry.pending = Some(PendingVision {
+                buffer,
+                result,
+                row_bytes,
+            });
+        }
+    }
+
     /// `frame` of source `id`, shown at `at`, with its enabled `filters`
     /// applied in order; `frame` itself if none is on. `renderer` draws
     /// for targets of this format.
@@ -934,6 +1187,7 @@ impl Filters {
         if !filters.iter().any(|filter| filter.enabled) {
             return frame;
         }
+        self.prepare_face_trackers(gpu, renderer, id, &frame, filters);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let size = (frame.width, frame.height);
         let Some(texture) = self.encode_chain(
@@ -991,7 +1245,11 @@ impl Filters {
         let mut passes = Vec::new();
         // The canvas a run of masks started from (for `combine`).
         let mut run: Option<usize> = None;
-        for filter in filters.iter().filter(|filter| filter.enabled) {
+        for (index, filter) in filters
+            .iter()
+            .enumerate()
+            .filter(|(_, filter)| filter.enabled)
+        {
             let size = sizes[sizes.len() - 1];
             if let FilterKind::Shader(shader) = &filter.kind {
                 let sync = self.delays.is_none();
@@ -1017,12 +1275,16 @@ impl Filters {
                         feedback: shader.feedback,
                     }),
                     spectrum: None,
+                    live_rect: [0.0, 0.0, 1.0, 1.0],
                 });
                 continue;
             }
             let Some(mut pass) = pass(&filter.kind, size, &clock) else {
                 continue;
             };
+            if matches!(filter.kind, FilterKind::FaceCrop(_)) {
+                pass.live_rect = self.face_crop_rect(id, index);
+            }
             if pass.delay.is_some() && self.delays.is_none() {
                 continue;
             }
@@ -1285,6 +1547,11 @@ impl Filters {
             .iter()
             .flat_map(|v| v.to_ne_bytes())
             .collect();
+        let crop_uniform: Vec<u8> = pass
+            .live_rect
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
         let chain = self.chains.get_mut(id).expect("made by apply");
         if chain.bound.len() <= index {
             chain.bound.resize_with(index + 1, || None);
@@ -1303,6 +1570,7 @@ impl Filters {
             gpu.queue.write_buffer(&bound.params, 0, &uniform);
             gpu.queue
                 .write_buffer(&bound.spectrum, 0, &spectrum_uniform);
+            gpu.queue.write_buffer(&bound.crop, 0, &crop_uniform);
             return bound.group.clone();
         }
         let params = gpu
@@ -1317,6 +1585,13 @@ impl Filters {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("filter spectrum"),
                 contents: &spectrum_uniform,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+        let crop = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("filter crop"),
+                contents: &crop_uniform,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
         let input = from.create_view(&Default::default());
@@ -1374,6 +1649,10 @@ impl Filters {
                     binding: 7,
                     resource: spectrum.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: crop.as_entire_binding(),
+                },
             ],
         });
         let chain = self.chains.get_mut(id).expect("made by apply");
@@ -1384,6 +1663,7 @@ impl Filters {
             base: pass.base,
             params,
             spectrum,
+            crop,
             group: group.clone(),
         });
         group
@@ -1425,7 +1705,8 @@ pub(crate) fn moving(filters: &[Filter]) -> bool {
                 FilterKind::Scroll(_)
                 | FilterKind::RenderDelay(_)
                 | FilterKind::Shader(_)
-                | FilterKind::Spectrum(_) => true,
+                | FilterKind::Spectrum(_)
+                | FilterKind::FaceCrop(_) => true,
                 FilterKind::ShapeMask(mask) => !mask.animations.is_empty(),
                 FilterKind::GradientMask(mask) => !mask.animations.is_empty(),
                 FilterKind::SourceMask(mask) => !mask.animations.is_empty(),
@@ -1517,6 +1798,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 base: 0,
                 shader: None,
                 spectrum: None,
+                live_rect: [0.0, 0.0, 1.0, 1.0],
             });
         }
         FilterKind::ApplyLut(settings) => {
@@ -1532,6 +1814,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 base: 0,
                 shader: None,
                 spectrum: None,
+                live_rect: [0.0, 0.0, 1.0, 1.0],
             });
         }
         FilterKind::RenderDelay(settings) => {
@@ -1548,6 +1831,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 base: 0,
                 shader: None,
                 spectrum: None,
+                live_rect: [0.0, 0.0, 1.0, 1.0],
             });
         }
         FilterKind::CropPad(settings) => return Some(crop_pad(settings, size)),
@@ -1573,6 +1857,21 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 base: 0,
                 shader: None,
                 spectrum: None,
+                live_rect: [0.0, 0.0, 1.0, 1.0],
+            });
+        }
+        FilterKind::FaceCrop(_) => {
+            return Some(Pass {
+                entry: "face_crop",
+                params: [[0.0; 4]; PARAMS],
+                size,
+                file: None,
+                delay: None,
+                mask: None,
+                base: 0,
+                shader: None,
+                spectrum: None,
+                live_rect: [0.0, 0.0, 1.0, 1.0],
             });
         }
         FilterKind::Spectrum(settings) => {
@@ -1597,6 +1896,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 base: 0,
                 shader: None,
                 spectrum: Some(settings.audio_source.clone()),
+                live_rect: [0.0, 0.0, 1.0, 1.0],
             });
         }
         FilterKind::Shader(_) => return None,
@@ -1611,6 +1911,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
         base: 0,
         shader: None,
         spectrum: None,
+        live_rect: [0.0, 0.0, 1.0, 1.0],
     })
 }
 
@@ -1799,6 +2100,7 @@ fn crop_pad(settings: &CropPad, (width, height): (u32, u32)) -> Pass {
         base: 0,
         shader: None,
         spectrum: None,
+        live_rect: [0.0, 0.0, 1.0, 1.0],
     }
 }
 
@@ -1836,6 +2138,7 @@ fn scaling(settings: &Scaling, (width, height): (u32, u32)) -> Option<Pass> {
         base: 0,
         shader: None,
         spectrum: None,
+        live_rect: [0.0, 0.0, 1.0, 1.0],
     })
 }
 
@@ -1869,6 +2172,7 @@ fn scroll(settings: &Scroll, (width, height): (u32, u32), seconds: f64) -> Pass 
         base: 0,
         shader: None,
         spectrum: None,
+        live_rect: [0.0, 0.0, 1.0, 1.0],
     }
 }
 

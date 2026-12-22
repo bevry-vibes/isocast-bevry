@@ -857,6 +857,7 @@ Plus one of these, chosen by its tag:
 - `kind = "shape_mask"`: [ShapeMask](#shapemask)
 - `kind = "gradient_mask"`: [GradientMask](#gradientmask)
 - `kind = "source_mask"`: [SourceMask](#sourcemask)
+- `kind = "face_crop"`: [FaceCropFilter](#facecropfilter)
 - `kind = "spectrum"`: [SpectrumFilter](#spectrumfilter)
 - `kind = "shader"`: [ShaderFilter](#shaderfilter)
 
@@ -1177,6 +1178,18 @@ One of:
 - `"contain"`: As large as fits inside, keeping its shape; outside it nothing shows.
 - `"cover"`: Covers the picture, keeping its shape; its overflow is cut off.
 - `"none"`: Pixel for pixel, at its own size.
+
+## FaceCropFilter
+
+A native face-following crop driven by the bundled YuNet detector. The filter detects faces in a small capture at a reduced rate, eases a normalized crop rectangle toward the primary face, and returns to the full frame after the face is lost for the hold time. It publishes `stage.face.<source>.found`, `.score`, `.x`, `.y`, `.w`, and `.h` data keys.
+
+| Field | Type | Description |
+|---|---|---|
+| `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
+| `face_fraction` | number | Fraction of the output height the detected face box should fill, 0.1 to 0.9. Default `0.6`. |
+| `hold_ms` | integer | Time to hold the last crop after the face disappears, in milliseconds, 0 to 5000. Default `500`. |
+| `smoothing` | number | Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0. Default `0.12`. |
+| `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
 
 ## SpectrumFilter
 

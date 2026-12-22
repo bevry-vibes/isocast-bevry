@@ -281,6 +281,11 @@ impl<P: Platform> Compositor<P> {
         self.filters.set_spectrum(store);
     }
 
+    /// Share the engine data store so face trackers publish their keys.
+    pub(super) fn set_data(&mut self, data: Arc<crate::data::DataStore>) {
+        self.filters.set_data(data);
+    }
+
     pub(super) fn new(platform: &P, canvas: (u32, u32)) -> Result<Self> {
         #[cfg(windows)]
         let gpu = Gpu::for_compositor(platform)?;
