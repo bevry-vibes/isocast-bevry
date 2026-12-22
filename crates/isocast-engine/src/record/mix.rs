@@ -1038,7 +1038,9 @@ impl<F: Clone> Mixer<F> {
         }
         if let Some(store) = &store {
             let mono = mixed
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|frame| (frame[0] + frame[1]) * 0.5);
             self.program_analyzer.push(mono, store, "program");
         }

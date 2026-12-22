@@ -30,7 +30,7 @@ use crate::render::{KERNELS, Layer, Renderer, scale_method};
 use crate::scene::canvas_texture;
 use crate::shader::{CompiledShaderPipeline, ShaderCache, ShaderGlobals, ShaderKind};
 use crate::spectrum::SpectrumStore;
-use crate::vision::{FaceTracker, INPUT_HEIGHT, INPUT_WIDTH};
+use crate::vision::{FaceBox, FaceTracker, INPUT_HEIGHT, INPUT_WIDTH};
 
 /// How many vec4 parameters a pass gets.
 const PARAMS: usize = 8;
@@ -1029,7 +1029,7 @@ impl Filters {
         self.data = Some(data);
     }
 
-    fn face_crop_rect(&mut self, id: &str, index: usize) -> [f32; 4] {
+    fn face_crop_rect(&mut self, id: &str, index: usize, size: (u32, u32)) -> [f32; 4] {
         let Some(entry) = self.trackers.get_mut(&(id.to_string(), index)) else {
             return [0.0, 0.0, 1.0, 1.0];
         };
@@ -1040,15 +1040,7 @@ impl Filters {
                 now.duration_since(seen) <= Duration::from_millis(u64::from(entry.hold_ms))
             })
         });
-        let target = if let Some(bbox) = bbox {
-            let size = (bbox.width.max(bbox.height) / entry.face_fraction).clamp(0.1, 1.0);
-            let (cx, cy) = bbox.center();
-            let left = (cx - size * 0.5).clamp(0.0, 1.0 - size);
-            let top = (cy - size * 0.5).clamp(0.0, 1.0 - size);
-            [left, top, size, size]
-        } else {
-            [0.0, 0.0, 1.0, 1.0]
-        };
+        let target = face_crop_target(bbox, entry.face_fraction, size);
         let dt = entry.last_frame.map_or(1.0 / 30.0, |last| {
             now.duration_since(last).as_secs_f32().clamp(0.001, 0.25)
         });
@@ -1423,7 +1415,7 @@ impl Filters {
                 continue;
             };
             if matches!(filter.kind, FilterKind::FaceCrop(_)) {
-                pass.live_rect = self.face_crop_rect(id, index);
+                pass.live_rect = self.face_crop_rect(id, index, size);
             }
             if matches!(filter.kind, FilterKind::Matte(_)) {
                 pass.matte = Some(index);
@@ -2432,6 +2424,27 @@ fn hue_rotation(degrees: f32) -> [[f32; 4]; 3] {
 
 /// Draw `frame` into a small BGRA texture, copy it to a mappable buffer,
 /// and start an asynchronous map. The caller polls later.
+/// A square, aspect-correct crop in normalized source coordinates around
+/// `bbox`, or the centered full-height square when no face is held.
+fn face_crop_target(bbox: Option<FaceBox>, face_fraction: f32, size: (u32, u32)) -> [f32; 4] {
+    let (width, height) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    let (cx, cy, side_pixels) = match bbox {
+        Some(bbox) => {
+            let (cx, cy) = bbox.center();
+            let face_pixels = (bbox.width * width).max(bbox.height * height);
+            let fraction = face_fraction.clamp(0.1, 0.9);
+            (cx, cy, (face_pixels / fraction).max(1.0))
+        }
+        None => (0.5, 0.5, width.min(height)),
+    };
+    let side_pixels = side_pixels.min(width.min(height));
+    let crop_width = (side_pixels / width).clamp(0.0, 1.0);
+    let crop_height = (side_pixels / height).clamp(0.0, 1.0);
+    let left = (cx - crop_width * 0.5).clamp(0.0, 1.0 - crop_width);
+    let top = (cy - crop_height * 0.5).clamp(0.0, 1.0 - crop_height);
+    [left, top, crop_width, crop_height]
+}
+
 fn begin_vision_capture(
     gpu: &Gpu,
     renderer: &Renderer,
@@ -2504,6 +2517,39 @@ fn begin_vision_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn face_crop_stays_square_in_pixels_and_inside_the_frame() {
+        let bbox = FaceBox {
+            x: 0.25,
+            y: 0.25,
+            width: 0.20,
+            height: 0.40,
+        };
+        let rect = face_crop_target(Some(bbox), 0.5, (1280, 720));
+        let pixel_width = rect[2] * 1280.0;
+        let pixel_height = rect[3] * 720.0;
+        assert!((pixel_width - pixel_height).abs() < 0.01, "{rect:?}");
+        let (cx, cy) = bbox.center();
+        assert!((rect[0] + rect[2] * 0.5 - cx).abs() < 1e-5, "{rect:?}");
+        assert!((rect[1] + rect[3] * 0.5 - cy).abs() < 1e-5, "{rect:?}");
+        let edge = face_crop_target(
+            Some(FaceBox {
+                x: 0.0,
+                y: 0.0,
+                width: 0.20,
+                height: 0.40,
+            }),
+            0.9,
+            (1280, 720),
+        );
+        assert!(edge[0] >= 0.0 && edge[1] >= 0.0, "{edge:?}");
+        assert!(edge[0] + edge[2] <= 1.000_01, "{edge:?}");
+        assert!(edge[1] + edge[3] <= 1.000_01, "{edge:?}");
+        let no_face = face_crop_target(None, 0.6, (1280, 720));
+        assert!((no_face[2] * 1280.0 - 720.0).abs() < 0.01, "{no_face:?}");
+        assert!((no_face[0] - 0.21875).abs() < 1e-5, "{no_face:?}");
+    }
 
     #[test]
     fn extreme_crop_pad_scaling_and_scroll_stay_within_picture_limit() {

@@ -199,8 +199,8 @@ impl Analyzer {
         for (i, slot) in self.bands.iter().enumerate() {
             let mut peak = 0.0f32;
             let (low, high) = *slot;
-            for bin in low..high.min(self.output.len()) {
-                peak = peak.max(self.output[bin].norm());
+            for value in &self.output[low..high.min(self.output.len())] {
+                peak = peak.max(value.norm());
             }
             let mag = peak * scale;
             let db = 20.0 * (mag.max(1e-6)).log10();

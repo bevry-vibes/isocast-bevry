@@ -95,7 +95,7 @@ impl MatteTracker {
     }
 }
 
-fn load_model() -> TractResult<impl Runnable + Send + Sync> {
+fn load_model() -> TractResult<impl Runnable> {
     let mut reader = Cursor::new(MODEL);
     tract_onnx::onnx()
         .model_for_read(&mut reader)?
@@ -104,14 +104,14 @@ fn load_model() -> TractResult<impl Runnable + Send + Sync> {
         .into_runnable()
 }
 
-fn infer(model: &mut (impl Runnable + Send + Sync), bgra: &[u8]) -> Option<Vec<f32>> {
+fn infer(model: &mut impl Runnable, bgra: &[u8]) -> Option<Vec<f32>> {
     if bgra.len() < MASK_SIZE * MASK_SIZE * 4 {
         return None;
     }
     // PPHumanSeg expects RGB in [-1, 1]: (value / 127.5) - 1.
     let plane = MASK_SIZE * MASK_SIZE;
     let mut planar = vec![0.0f32; 3 * plane];
-    for (index, pixel) in bgra.chunks_exact(4).take(plane).enumerate() {
+    for (index, pixel) in bgra.as_chunks::<4>().0.iter().take(plane).enumerate() {
         planar[index] = f32::from(pixel[2]) / 127.5 - 1.0;
         planar[plane + index] = f32::from(pixel[1]) / 127.5 - 1.0;
         planar[2 * plane + index] = f32::from(pixel[0]) / 127.5 - 1.0;

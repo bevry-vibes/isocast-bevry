@@ -141,7 +141,7 @@ fn publish(source: &str, data: &Option<Arc<DataStore>>, bbox: Option<FaceBox>, s
     let _ = data.set(values, None);
 }
 
-fn load_model() -> TractResult<impl Runnable + Send + Sync> {
+fn load_model() -> TractResult<impl Runnable> {
     let mut reader = Cursor::new(MODEL);
     tract_onnx::onnx()
         .model_for_read(&mut reader)?
@@ -150,11 +150,7 @@ fn load_model() -> TractResult<impl Runnable + Send + Sync> {
         .into_runnable()
 }
 
-fn detect(
-    model: &mut (impl Runnable + Send + Sync),
-    bgra: &[u8],
-    threshold: f32,
-) -> Option<(FaceBox, f32)> {
+fn detect(model: &mut impl Runnable, bgra: &[u8], threshold: f32) -> Option<(FaceBox, f32)> {
     if bgra.len() < INPUT_WIDTH * INPUT_HEIGHT * 4 {
         return None;
     }
@@ -162,7 +158,7 @@ fn detect(
     // channels in B, G, R order.
     let mut planar = vec![0.0f32; 3 * INPUT_WIDTH * INPUT_HEIGHT];
     let plane = INPUT_WIDTH * INPUT_HEIGHT;
-    for (index, pixel) in bgra.chunks_exact(4).take(plane).enumerate() {
+    for (index, pixel) in bgra.as_chunks::<4>().0.iter().take(plane).enumerate() {
         planar[index] = f32::from(pixel[0]);
         planar[plane + index] = f32::from(pixel[1]);
         planar[2 * plane + index] = f32::from(pixel[2]);
