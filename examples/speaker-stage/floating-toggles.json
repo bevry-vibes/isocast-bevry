@@ -12,7 +12,10 @@
   "audio_rules": [
     {
       "source": "reading",
-      "muted_when": ["dubbing", "dub_replaces_original"]
+      "muted_when": [
+        "dubbing",
+        "dub_replaces_original"
+      ]
     }
   ],
   "toggles": [
@@ -20,8 +23,40 @@
       "id": "floating_face",
       "label": "Floating face circle with audio spectrum",
       "default": true,
-      "on": {"scenes": [{"id": "floating", "items": [{"id": "ring-bubble", "visible": true}, {"id": "speaker-circle", "visible": true}]}]},
-      "off": {"scenes": [{"id": "floating", "items": [{"id": "ring-bubble", "visible": false}, {"id": "speaker-circle", "visible": false}]}]}
+      "on": {
+        "scenes": [
+          {
+            "id": "floating",
+            "items": [
+              {
+                "id": "ring-bubble",
+                "visible": true
+              },
+              {
+                "id": "speaker-circle",
+                "visible": true
+              }
+            ]
+          }
+        ]
+      },
+      "off": {
+        "scenes": [
+          {
+            "id": "floating",
+            "items": [
+              {
+                "id": "ring-bubble",
+                "visible": false
+              },
+              {
+                "id": "speaker-circle",
+                "visible": false
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "avatar_fallback",
@@ -30,38 +65,206 @@
     },
     {
       "id": "face_crop",
-      "label": "Real-time face crop to the circle",
+      "label": "Real-time face crop (floating circle and full-video zoom)",
       "default": true,
-      "on": {"sources": [{"id": "reading", "filters": [{"id": "face", "enabled": true}]}]},
-      "off": {"sources": [{"id": "reading", "filters": [{"id": "face", "enabled": false}]}]}
+      "on": {
+        "sources": [
+          {
+            "id": "reading",
+            "filters": [
+              {
+                "id": "face",
+                "enabled": true
+              }
+            ]
+          },
+          {
+            "id": "full-reading",
+            "filters": [
+              {
+                "id": "face",
+                "enabled": true
+              }
+            ]
+          }
+        ]
+      },
+      "off": {
+        "sources": [
+          {
+            "id": "reading",
+            "filters": [
+              {
+                "id": "face",
+                "enabled": false
+              }
+            ]
+          },
+          {
+            "id": "full-reading",
+            "filters": [
+              {
+                "id": "face",
+                "enabled": false
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "background_removal",
       "label": "Background removal (full video scene only)",
       "default": true,
-      "on": {"sources": [{"id": "full-reading", "filters": [{"id": "matte", "enabled": true}]}]},
-      "off": {"sources": [{"id": "full-reading", "filters": [{"id": "matte", "enabled": false}]}]}
+      "on": {
+        "sources": [
+          {
+            "id": "full-reading",
+            "filters": [
+              {
+                "id": "matte",
+                "enabled": true
+              }
+            ]
+          }
+        ]
+      },
+      "off": {
+        "sources": [
+          {
+            "id": "full-reading",
+            "filters": [
+              {
+                "id": "matte",
+                "enabled": false
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "original_subtitles",
       "label": "Original language subtitles",
       "default": true,
-      "on": {"scenes": [{"id": "floating", "items": [{"id": "caption-en", "visible": true}]}, {"id": "full", "items": [{"id": "caption-en", "visible": true}]}]},
-      "off": {"scenes": [{"id": "floating", "items": [{"id": "caption-en", "visible": false}]}, {"id": "full", "items": [{"id": "caption-en", "visible": false}]}]}
+      "on": {
+        "scenes": [
+          {
+            "id": "floating",
+            "items": [
+              {
+                "id": "caption-en",
+                "visible": true
+              }
+            ]
+          },
+          {
+            "id": "full",
+            "items": [
+              {
+                "id": "caption-en",
+                "visible": true
+              }
+            ]
+          }
+        ]
+      },
+      "off": {
+        "scenes": [
+          {
+            "id": "floating",
+            "items": [
+              {
+                "id": "caption-en",
+                "visible": false
+              }
+            ]
+          },
+          {
+            "id": "full",
+            "items": [
+              {
+                "id": "caption-en",
+                "visible": false
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "translated_subtitles",
       "label": "Translated subtitles (Indonesian)",
       "default": true,
-      "on": {"scenes": [{"id": "floating", "items": [{"id": "caption-id", "visible": true}]}, {"id": "full", "items": [{"id": "caption-id", "visible": true}]}]},
-      "off": {"scenes": [{"id": "floating", "items": [{"id": "caption-id", "visible": false}]}, {"id": "full", "items": [{"id": "caption-id", "visible": false}]}]}
+      "on": {
+        "scenes": [
+          {
+            "id": "floating",
+            "items": [
+              {
+                "id": "caption-id",
+                "visible": true
+              }
+            ]
+          },
+          {
+            "id": "full",
+            "items": [
+              {
+                "id": "caption-id",
+                "visible": true
+              }
+            ]
+          }
+        ]
+      },
+      "off": {
+        "scenes": [
+          {
+            "id": "floating",
+            "items": [
+              {
+                "id": "caption-id",
+                "visible": false
+              }
+            ]
+          },
+          {
+            "id": "full",
+            "items": [
+              {
+                "id": "caption-id",
+                "visible": false
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "id": "dubbing",
       "label": "Indonesian dubbing audio",
       "default": false,
-      "on": {"sources": [{"id": "dub", "audio": {"muted": false}}]},
-      "off": {"sources": [{"id": "dub", "audio": {"muted": true}}]}
+      "on": {
+        "sources": [
+          {
+            "id": "dub",
+            "audio": {
+              "muted": false
+            }
+          }
+        ]
+      },
+      "off": {
+        "sources": [
+          {
+            "id": "dub",
+            "audio": {
+              "muted": true
+            }
+          }
+        ]
+      }
     },
     {
       "id": "dub_replaces_original",

@@ -41,13 +41,14 @@ uv run isocast-sidecar play ../samples/expected/genesis-captions.json --isocast 
 
 ## Floating face circle and live toggles
 
-`floating.toml` makes a single-speaker floating circle from the Genesis reading sample. The circle is only a face crop and circular mask over the original video background: it does not remove the background and does not add a halo. A separate `full-reading` source with `matte` is used only by the `full` scene, which is the full-frame video option where background removal applies. A 700 px 64-bar spectrum ring surrounds the 520 px circle. Bilingual captions, a muted Indonesian dub source, and the centered avatar fallback complete the scene.
+`floating.toml` makes a single-speaker floating circle from the Genesis reading sample. The circle is only a face crop and circular mask over the original video background: it does not remove the background and does not add a halo. A separate `full-reading` source has `matte` followed by `face_crop` and is used only by the `full` scene, the full-frame video option. With `background_removal` and `face_crop` both on, the full scene combines human-only background removal with the face crop/zoom; turning `face_crop` off shows the full frame with background removal only, and turning `background_removal` off keeps the zoom over the original background. A 700 px 64-bar spectrum ring surrounds the 520 px circle. Bilingual captions, a muted Indonesian dub source, and the centered avatar fallback complete the scene.
 
 Expected frames:
 
 - `samples/expected/floating-face.jpg`: floating circle with face crop, original background, and perimeter spectrum.
 - `samples/expected/floating-avatar.jpg`: avatar fallback when no face is held; it covers the circle and keeps the spectrum ring.
-- `samples/expected/floating-full-matte.jpg`: `full` scene with human-only background removal over the dark stage.
+- `samples/expected/floating-full-matte.jpg`: `full` scene with background removal combined with face crop/zoom.
+- `samples/expected/floating-full-matte-wide.jpg`: `full` scene with face crop toggled off, showing background removal only.
 
 Start the live toggle panel after applying `floating.toml`:
 
@@ -62,7 +63,7 @@ Open `http://127.0.0.1:8787/`. The panel controls these live toggles:
 | --- | --- |
 | `floating_face` | Show or hide the floating face circle and its spectrum ring. |
 | `avatar_fallback` | Let the circular avatar cover the circle when the face is lost. |
-| `face_crop` | Enable or disable the `face_crop` filter on the floating circle source. |
+| `face_crop` | Enable or disable the `face_crop` filter on both the floating circle source and the `full-reading` source (face zoom in the full scene). |
 | `background_removal` | Enable or disable the `matte` filter on the `full-reading` source used by the `full` scene only. |
 | `original_subtitles` | Show or hide `caption-en` in the floating and full scenes. |
 | `translated_subtitles` | Show or hide `caption-id` in the floating and full scenes. |
@@ -75,13 +76,17 @@ The sample setup is a test composition, not a performance recommendation. Use `/
 
 ## Multi-speaker floating stage
 
-`multi.toml` places two floating circular speakers side by side. Each has its own `face_crop`, circular mask, color palette, and audio-driven spectrum ring. It keeps the original video background in both circles; it does not use `matte`. Four text items bind to `caption.a.en`, `caption.a.id`, `caption.b.en`, and `caption.b.id`. The program records `speaker-a`, `speaker-b`, `dub-a`, and `dub-b`; the ISO files map `speaker-a` to `dub-a` and `speaker-b` to `dub-b`.
+`multi.toml` places two floating circular speakers side by side. Each has its own `face_crop`, circular mask, color palette, and audio-driven spectrum ring. It keeps the original video background in both circles; it does not use `matte`. Four text items bind to `caption.a.en`, `caption.a.id`, `caption.b.en`, and `caption.b.id`. The program records `speaker-a`, `speaker-b`, `dub-a`, and `dub-b`. ISO files `SPEAKER-A-iso.mov` and `SPEAKER-B-iso.mov` record the two camera sources; `dub.toml` keeps the ISO dub-routing example, because an ISO `source_audio` mapping locks that source's files during recording and would prevent live dub clip replacement.
 
-`multi-toggles.json` exposes `floating_face_a`, `floating_face_b`, `avatar_fallback_a`, `avatar_fallback_b`, shared `face_crop`, shared caption toggles, `dubbing`, and `dub_replaces_original`. Start its panel on another port:
+The stock `samples/speaker-sample-720p.m4v` used for speaker A has near-silent audio (RMS about 0.005), so its captions are empty unless another audio-bearing fixture is used. In a two-speaker live validation run, pointing speaker A at the reading sample made both shared-backend caption/dub tracks work.
+
+`multi-toggles.json` exposes `floating_face_a`, `floating_face_b`, `avatar_fallback_a`, `avatar_fallback_b`, shared `face_crop`, shared caption toggles, `dubbing`, and `dub_replaces_original`, plus a `live` list that starts one live caption/dub track each for `speaker-a`/`dub-a` and `speaker-b`/`dub-b`. Start its panel on another port:
 
 ```sh
 cd sidecar
-uv run isocast-sidecar stage ../examples/speaker-stage/multi-toggles.json --isocast /Users/balupton/.cargo/target/release/isocast --port 8788
+uv run isocast-sidecar stage ../examples/speaker-stage/multi-toggles.json --isocast /Users/balupton/.cargo/target/release/isocast --port 8788 --live --work <SCRATCH_VOLUME>/Projects/isocast/live-multi
 ```
+
+`floating.toml` also runs live captions, translation, and dubbing with `stage ... --live --audio-target reading`; see `sidecar/README.md` and `samples/expected/live-pipeline.md`.
 
 Expected frames are `samples/expected/multi.jpg` (both face circles) and `samples/expected/multi-avatar-b.jpg` (avatar fallback for speaker B while speaker A keeps the face circle). In a release run on the M1 Mac mini on 2026-12-23, every toggle changed the setup as expected; raising only speaker B's face threshold showed its avatar while speaker A kept its face circle, and resetting the threshold restored speaker B in 0.51 s. A clean 12 s release recording produced 360 frames and 0 dropped frames for each of the two ISO files and the program file, with 0 audio dropouts, about 39–43% of one CPU core, and about 208–218 MB resident memory (final release build).

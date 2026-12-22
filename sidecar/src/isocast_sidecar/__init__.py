@@ -5,11 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
+import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -19,6 +26,7 @@ DEFAULT_WHISPER_MODEL = (
     "<SCRATCH_VOLUME>/Projects/isocast/models/whisper/ggml-small.en-q5_1.bin"
 )
 DEFAULT_ISOCAST = "/Applications/Isocast.app/Contents/MacOS/isocast"
+DEFAULT_LIVE_WORK = "<SCRATCH_VOLUME>/Projects/isocast/live"
 TRANSLATION_MODELS = {
     ("en", "id"): "Helsinki-NLP/opus-mt-en-id",
     ("id", "en"): "Helsinki-NLP/opus-mt-id-en",
@@ -95,6 +103,33 @@ def transcribe(
     return segments, {"seconds": round(elapsed, 2), "model": str(model)}
 
 
+class OpusTranslator:
+    """Load an OPUS-MT model once and translate caption lines."""
+
+    def __init__(self, source_language: str, target_language: str) -> None:
+        model_name = TRANSLATION_MODELS.get((source_language, target_language))
+        if model_name is None:
+            raise SystemExit(
+                f"no local translation model for {source_language} -> {target_language}; "
+                f"available: {', '.join(f'{a}->{b}' for a, b in TRANSLATION_MODELS)}"
+            )
+        import torch
+        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+
+        self.torch = torch
+        self.model_name = model_name
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        # OPUS-MT checkpoints use a legacy pickle format; the Hugging Face repo is trusted.
+        self.model = AutoModelForSeq2SeqLM.from_pretrained(model_name, weights_only=False)
+        self.model.eval()
+
+    def translate_text(self, text: str) -> str:
+        inputs = self.tokenizer([text], return_tensors="pt", padding=True, truncation=True)
+        with self.torch.no_grad():
+            output = self.model.generate(**inputs, max_new_tokens=256)
+        return self.tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+
+
 def translate(
     segments: list[dict[str, Any]],
     *,
@@ -103,29 +138,14 @@ def translate(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if source_language == target_language:
         return segments, {"seconds": 0.0, "model": None}
-    model_name = TRANSLATION_MODELS.get((source_language, target_language))
-    if model_name is None:
-        raise SystemExit(
-            f"no local translation model for {source_language} -> {target_language}; "
-            f"available: {', '.join(f'{a}->{b}' for a, b in TRANSLATION_MODELS)}"
-        )
-    import torch
-    from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
-
     started = time.perf_counter()
-    tokenizer = AutoTokenizer.from_pretrained(model_name)
-    # OPUS-MT checkpoints use a legacy pickle format; the Hugging Face repo is trusted.
-    model = AutoModelForSeq2SeqLM.from_pretrained(model_name, weights_only=False)
-    model.eval()
+    translator = OpusTranslator(source_language, target_language)
     translated: list[dict[str, Any]] = []
     for segment in segments:
-        inputs = tokenizer([segment["text"]], return_tensors="pt", padding=True, truncation=True)
-        with torch.no_grad():
-            output = model.generate(**inputs, max_new_tokens=256)
-        text = tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+        text = translator.translate_text(str(segment["text"]))
         translated.append({**segment, "translation": text})
     elapsed = time.perf_counter() - started
-    return translated, {"seconds": round(elapsed, 2), "model": model_name}
+    return translated, {"seconds": round(elapsed, 2), "model": translator.model_name}
 
 
 def translate_foundation(
@@ -369,6 +389,708 @@ def command_fallback(args: argparse.Namespace) -> int:
         return 0
 
 
+_NON_SPEECH = re.compile(
+    r"\[(?:BLANK[ _]?AUDIO|INAUDIBLE|AUDIO[ _]?OUT|SILENCE|MUSIC|NO[ _]?SPEECH|UNINTELLIGIBLE)\]",
+    re.IGNORECASE,
+)
+
+
+def clean_transcript(text: str) -> str:
+    """Drop whisper.cpp non-speech markers before captions, translation, or dubs."""
+    return " ".join(_NON_SPEECH.sub(" ", text).split())
+
+
+class WhisperServer:
+    """A local whisper.cpp HTTP server kept warm for live caption segments."""
+
+    def __init__(
+        self,
+        model: Path,
+        work: Path,
+        *,
+        language: str = "en",
+        threads: int = 6,
+        url: str = "",
+    ) -> None:
+        self.model = model
+        self.work = work
+        self.language = language
+        self.url = url.rstrip("/")
+        self.process: subprocess.Popen[bytes] | None = None
+        self.log: Any = None
+        if self.url:
+            return
+        binary = shutil.which("whisper-server")
+        if not binary:
+            raise RuntimeError("whisper-server is not on PATH; install whisper.cpp or pass --whisper-url.")
+        if not model.exists():
+            raise RuntimeError(f"whisper model not found: {model}")
+        self.work.mkdir(parents=True, exist_ok=True)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self.url = f"http://127.0.0.1:{port}"
+        self.log = open(self.work / "whisper-server.log", "wb")
+        self.process = subprocess.Popen(
+            [
+                binary,
+                "-m", str(model),
+                "-l", language,
+                "-t", str(threads),
+                "--host", "127.0.0.1",
+                "--port", str(port),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=self.log,
+            stderr=subprocess.STDOUT,
+        )
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError(f"whisper-server exited with code {self.process.returncode}")
+            try:
+                with urllib.request.urlopen(self.url + "/health", timeout=1.0) as response:
+                    if response.status == 200:
+                        return
+            except Exception:
+                time.sleep(0.2)
+        raise RuntimeError("whisper-server did not become healthy within 45 s")
+
+    def transcribe(self, wav: Path) -> str:
+        boundary = f"----isocast-sidecar-{time.time_ns()}"
+        chunks: list[bytes] = []
+        fields = {
+            "response_format": "json",
+            "language": self.language,
+            "temperature": "0.0",
+        }
+        for name, value in fields.items():
+            chunks.append(
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode()
+            )
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{wav.name}\"\r\nContent-Type: audio/wav\r\n\r\n".encode()
+        )
+        chunks.append(wav.read_bytes())
+        chunks.append(f"\r\n--{boundary}--\r\n".encode())
+        request = urllib.request.Request(
+            self.url + "/inference",
+            data=b"".join(chunks),
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=60.0) as response:
+            document = json.loads(response.read().decode("utf-8"))
+        return clean_transcript(str(document.get("text", "")))
+
+    def close(self) -> None:
+        if self.process is not None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=5)
+            self.process = None
+        if self.log is not None:
+            self.log.close()
+            self.log = None
+
+
+class LiveAudioTap:
+    """Read `isocast listen` PCM and cut speech utterances with an RMS VAD."""
+
+    def __init__(
+        self,
+        isocast: str,
+        work: Path,
+        on_utterance: Any,
+        *,
+        target: str = "program",
+        threshold: float = 0.02,
+        silence_seconds: float = 0.45,
+        min_speech_seconds: float = 0.25,
+        max_speech_seconds: float = 6.0,
+        preroll_seconds: float = 0.25,
+    ) -> None:
+        self.isocast = isocast
+        self.work = work
+        self.on_utterance = on_utterance
+        self.target = target
+        self.threshold = threshold
+        self.silence_frames = max(1, int(silence_seconds * 50))
+        self.min_frames = max(1, int(min_speech_seconds * 50))
+        self.max_frames = max(self.min_frames, int(max_speech_seconds * 50))
+        self.preroll_frames = max(1, int(preroll_seconds * 50))
+        self.stopping = threading.Event()
+        self.process: subprocess.Popen[bytes] | None = None
+        self.thread: threading.Thread | None = None
+        self.utterances = 0
+        self.max_queued = False
+
+    def start(self) -> None:
+        self.thread = threading.Thread(target=self._run, name="live-audio", daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        import numpy as np
+        from collections import deque
+
+        self.work.mkdir(parents=True, exist_ok=True)
+        utterance_dir = self.work / "utterances"
+        utterance_dir.mkdir(parents=True, exist_ok=True)
+        self.process = subprocess.Popen(
+            [self.isocast, "listen", self.target, "--seconds", "0"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        assert self.process.stdout is not None
+        byte_carry = b""
+        sample_carry = np.zeros(0, dtype=np.float32)
+        preroll: deque[Any] = deque(maxlen=self.preroll_frames)
+        in_speech = False
+        speech_frames: list[Any] = []
+        silence_run = 0
+
+        def emit(frames: list[Any]) -> None:
+            if len(frames) < self.min_frames:
+                return
+            self.utterances += 1
+            path = utterance_dir / f"utt-{self.utterances:05d}.wav"
+            raw_path = utterance_dir / f"utt-{self.utterances:05d}.48k.wav"
+            audio = np.concatenate(frames)
+            pcm16 = (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2")
+            with wave.open(str(raw_path), "wb") as sink:
+                sink.setnchannels(1)
+                sink.setsampwidth(2)
+                sink.setframerate(48000)
+                sink.writeframes(pcm16.tobytes())
+            try:
+                subprocess.run(
+                    ["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(raw_path), str(path)],
+                    check=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+            except Exception:
+                raw_path.replace(path)
+            raw_path.unlink(missing_ok=True)
+            self.on_utterance(path, float(len(audio)) / 48000.0)
+
+        def feed(frame: Any) -> None:
+            nonlocal in_speech, speech_frames, silence_run
+            rms = float(np.sqrt(np.mean(frame * frame)))
+            speech = rms >= self.threshold
+            if not in_speech:
+                preroll.append(frame)
+                if speech:
+                    in_speech = True
+                    speech_frames = list(preroll)
+                    preroll.clear()
+                    silence_run = 0
+                return
+            speech_frames.append(frame)
+            if speech:
+                silence_run = 0
+            else:
+                silence_run += 1
+            if silence_run >= self.silence_frames or len(speech_frames) >= self.max_frames:
+                if silence_run > 0 and silence_run < len(speech_frames):
+                    keep = min(silence_run, int(0.15 * 50))
+                    end = len(speech_frames) - (silence_run - keep)
+                    utterance = speech_frames[:end]
+                else:
+                    utterance = speech_frames
+                if not self.stopping.is_set():
+                    emit(utterance)
+                in_speech = False
+                speech_frames = []
+                silence_run = 0
+
+        try:
+            while not self.stopping.is_set():
+                data = self.process.stdout.read(32768)
+                if not data:
+                    break
+                raw = byte_carry + data
+                usable = len(raw) - len(raw) % 8
+                byte_carry = raw[usable:]
+                if usable == 0:
+                    continue
+                stereo = np.frombuffer(raw[:usable], dtype="<f4").reshape(-1, 2)
+                mono = stereo.mean(axis=1)
+                merged = np.concatenate((sample_carry, mono)) if len(sample_carry) else mono
+                frames_count = len(merged) // 960
+                if frames_count:
+                    for frame in merged[: frames_count * 960].reshape(-1, 960):
+                        feed(frame)
+                        if self.stopping.is_set():
+                            break
+                sample_carry = merged[frames_count * 960 :]
+        except Exception as error:
+            if not self.stopping.is_set():
+                print(f"[live] audio tap ended: {error}", flush=True)
+        finally:
+            if self.process is not None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                self.process = None
+
+    def stop(self) -> None:
+        self.stopping.set()
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+        if self.thread is not None:
+            self.thread.join(timeout=4)
+
+
+class LiveCaptioner:
+    """Turn the live program mix into captions, translations, and live dub clips."""
+
+    def __init__(
+        self,
+        isocast: str,
+        controller: StageController,
+        work: Path,
+        *,
+        whisper_model: Path,
+        whisper_url: str = "",
+        audio_target: str = "program",
+        source_language: str = "en",
+        target_language: str = "id",
+        translator_backend: str = "opus",
+        en_key: str = "caption.en",
+        id_key: str = "caption.id",
+        dub_source: str = "dub",
+        tts_voice: str = "Damayanti",
+        vad_threshold: float = 0.02,
+        vad_silence: float = 0.45,
+        vad_max_speech: float = 6.0,
+    ) -> None:
+        self.isocast = isocast
+        self.controller = controller
+        self.work = work
+        self.whisper_model = whisper_model
+        self.whisper_url = whisper_url
+        self.audio_target = audio_target
+        self.source_language = source_language
+        self.target_language = target_language
+        self.translator_backend = translator_backend
+        self.en_key = en_key
+        self.id_key = id_key
+        self.dub_source = dub_source
+        self.tts_voice = tts_voice
+        self.stopping = threading.Event()
+        self.utterances: queue.Queue[tuple[Path, float]] = queue.Queue(maxsize=12)
+        self.audio = LiveAudioTap(
+            isocast,
+            work,
+            self.enqueue,
+            target=audio_target,
+            threshold=vad_threshold,
+            silence_seconds=vad_silence,
+            max_speech_seconds=vad_max_speech,
+        )
+        self.server: WhisperServer | None = None
+        self.translator: OpusTranslator | None = None
+        self.thread: threading.Thread | None = None
+        self.dub_dir = work / "dub"
+        self.dub_counter = 0
+        self.tts_lock = threading.Lock()
+        self.clear_at: float | None = None
+        self.shown = False
+        self.ready = threading.Event()
+
+    def enqueue(self, path: Path, duration: float) -> None:
+        try:
+            self.utterances.put_nowait((path, duration))
+        except queue.Full:
+            try:
+                self.utterances.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self.utterances.put_nowait((path, duration))
+            except queue.Full:
+                pass
+            print("[live] utterance queue full; dropped oldest", flush=True)
+
+    def start(self) -> None:
+        self.audio.start()
+        self.thread = threading.Thread(target=self._run, name="live-captions", daemon=True)
+        self.thread.start()
+
+    def _translate(self, text: str) -> tuple[str, float]:
+        if self.source_language == self.target_language:
+            return text, 0.0
+        started = time.perf_counter()
+        if self.translator_backend == "foundation":
+            segments, _ = translate_foundation(
+                [{"text": text}],
+                source_language=self.source_language,
+                target_language=self.target_language,
+                work=self.work / "foundation-live",
+            )
+            return str(segments[0].get("translation", "")) if segments else "", (time.perf_counter() - started) * 1000.0
+        if self.translator is None:
+            self.translator = OpusTranslator(self.source_language, self.target_language)
+        return self.translator.translate_text(text), (time.perf_counter() - started) * 1000.0
+
+    def _clear_captions(self) -> None:
+        if not self.shown:
+            return
+        try:
+            isocast_data_set(self.isocast, self.en_key, "")
+            isocast_data_set(self.isocast, self.id_key, "")
+        except Exception as error:
+            print(f"[live] clear failed: {error}", flush=True)
+        self.shown = False
+        self.clear_at = None
+        print("[live] captions cleared", flush=True)
+
+    def _synthesize_dub(self, text: str) -> None:
+        if not text or not self.controller.is_on("dubbing"):
+            return
+        self.dub_dir.mkdir(parents=True, exist_ok=True)
+        with self.tts_lock:
+            self.dub_counter += 1
+            path = self.dub_dir / f"dub-{self.dub_counter:05d}.wav"
+            started = time.perf_counter()
+            try:
+                result = subprocess.run(
+                    [
+                        "say",
+                        "-v", self.tts_voice,
+                        "--file-format=WAVE",
+                        "--data-format=LEI16@48000",
+                        "-o", str(path),
+                        text,
+                    ],
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "say failed")
+                elapsed = (time.perf_counter() - started) * 1000.0
+                with self.controller.lock:
+                    if not self.controller.state.get("dubbing", False):
+                        print(f"[dub] skipped patch for {path.name}: dubbing toggled off", flush=True)
+                        return
+                    self.controller.apply_patch({"sources": [{"id": self.dub_source, "files": [str(path)]}]})
+                print(f"[dub] {path.name} say={elapsed:.0f}ms text={text}", flush=True)
+            except Exception as error:
+                print(f"[dub] failed: {error}", flush=True)
+
+    def _run(self) -> None:
+        try:
+            started = time.perf_counter()
+            self.server = WhisperServer(
+                self.whisper_model,
+                self.work / "whisper-live",
+                language=self.source_language,
+                url=self.whisper_url,
+            )
+            server_ms = (time.perf_counter() - started) * 1000.0
+            mt_ms = 0.0
+            if self.translator_backend == "opus" and self.source_language != self.target_language:
+                mt_started = time.perf_counter()
+                self.translator = OpusTranslator(self.source_language, self.target_language)
+                mt_ms = (time.perf_counter() - mt_started) * 1000.0
+            print(f"[live] ready whisper={server_ms:.0f}ms translator={mt_ms:.0f}ms", flush=True)
+            self.ready.set()
+            if self.stopping.is_set():
+                self.server.close()
+                self.server = None
+                return
+        except Exception as error:
+            print(f"[live] startup failed: {error}", flush=True)
+            self.stopping.set()
+            self.ready.set()
+            return
+        while not self.stopping.is_set():
+            try:
+                wav, duration = self.utterances.get(timeout=0.1)
+            except queue.Empty:
+                if self.clear_at is not None and time.monotonic() >= self.clear_at:
+                    self._clear_captions()
+                continue
+            try:
+                asr_started = time.perf_counter()
+                text = self.server.transcribe(wav) if self.server else ""
+                asr_ms = (time.perf_counter() - asr_started) * 1000.0
+                if not text:
+                    print(f"[live] empty transcript for {wav.name}", flush=True)
+                    continue
+                translation, mt_ms = self._translate(text)
+                try:
+                    isocast_data_set(self.isocast, self.en_key, text)
+                    if translation:
+                        isocast_data_set(self.isocast, self.id_key, translation)
+                    self.shown = True
+                    self.clear_at = time.monotonic() + max(2.0, min(6.0, duration + 1.2))
+                    print(
+                        f"[live] {wav.name} dur={duration:.2f}s asr={asr_ms:.0f}ms mt={mt_ms:.0f}ms "
+                        f"en={text!r} id={translation!r}",
+                        flush=True,
+                    )
+                except Exception as error:
+                    print(f"[live] caption publish failed: {error}", flush=True)
+                    continue
+                if self.controller.is_on("dubbing"):
+                    threading.Thread(
+                        target=self._synthesize_dub,
+                        args=(translation or text,),
+                        name="live-dub",
+                        daemon=True,
+                    ).start()
+            except Exception as error:
+                print(f"[live] segment failed: {error}", flush=True)
+        self._clear_captions()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        self.audio.stop()
+        if self.server is not None:
+            self.server.close()
+            self.server = None
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+
+
+class LiveMultiCaptioner:
+    """Shared ASR/translation backend feeding one live caption and dub track per speaker."""
+
+    def __init__(
+        self,
+        isocast: str,
+        controller: StageController,
+        work: Path,
+        speakers: list[dict[str, Any]],
+        *,
+        whisper_model: Path,
+        whisper_url: str = "",
+        source_language: str = "en",
+        target_language: str = "id",
+        translator_backend: str = "opus",
+        vad_threshold: float = 0.02,
+        vad_silence: float = 0.45,
+        vad_max_speech: float = 6.0,
+    ) -> None:
+        self.isocast = isocast
+        self.controller = controller
+        self.work = work
+        self.whisper_model = whisper_model
+        self.whisper_url = whisper_url
+        self.source_language = source_language
+        self.target_language = target_language
+        self.translator_backend = translator_backend
+        self.stopping = threading.Event()
+        self.ready = threading.Event()
+        self.server: WhisperServer | None = None
+        self.translator: OpusTranslator | None = None
+        self.thread: threading.Thread | None = None
+        self.tts_lock = threading.Lock()
+        self.dub_counter = 0
+        self.speakers: list[dict[str, Any]] = []
+        for index, spec in enumerate(speakers):
+            speaker: dict[str, Any] = {
+                "name": str(spec.get("name") or spec.get("audio_target") or f"speaker-{index + 1}"),
+                "audio_target": str(spec.get("audio_target", "program")),
+                "en_key": str(spec.get("en_key", "caption.en")),
+                "id_key": str(spec.get("id_key", "caption.id")),
+                "dub_source": str(spec.get("dub_source", "dub")),
+                "dub_voice": str(spec.get("dub_voice", "Damayanti")),
+                "queue": queue.Queue(maxsize=12),
+                "shown": False,
+                "clear_at": None,
+            }
+            speaker["tap"] = LiveAudioTap(
+                isocast,
+                work / f"speaker-{index + 1}",
+                lambda path, duration, sp=speaker: self.enqueue(sp, path, duration),
+                target=speaker["audio_target"],
+                threshold=vad_threshold,
+                silence_seconds=vad_silence,
+                max_speech_seconds=vad_max_speech,
+            )
+            self.speakers.append(speaker)
+
+    def enqueue(self, speaker: dict[str, Any], path: Path, duration: float) -> None:
+        target: queue.Queue[tuple[Path, float]] = speaker["queue"]
+        try:
+            target.put_nowait((path, duration))
+        except queue.Full:
+            try:
+                target.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                target.put_nowait((path, duration))
+            except queue.Full:
+                pass
+            print(f"[live:{speaker['name']}] utterance queue full; dropped oldest", flush=True)
+
+    def start(self) -> None:
+        for speaker in self.speakers:
+            speaker["tap"].start()
+        self.thread = threading.Thread(target=self._run, name="live-captions", daemon=True)
+        self.thread.start()
+
+    def _translate(self, text: str) -> str:
+        if self.source_language == self.target_language:
+            return text
+        if self.translator_backend == "foundation":
+            segments, _ = translate_foundation(
+                [{"text": text}],
+                source_language=self.source_language,
+                target_language=self.target_language,
+                work=self.work / "foundation-live",
+            )
+            return str(segments[0].get("translation", "")) if segments else ""
+        assert self.translator is not None
+        return self.translator.translate_text(text)
+
+    def _clear(self, speaker: dict[str, Any]) -> None:
+        if not speaker["shown"]:
+            speaker["clear_at"] = None
+            return
+        try:
+            isocast_data_set(self.isocast, speaker["en_key"], "")
+            isocast_data_set(self.isocast, speaker["id_key"], "")
+        except Exception as error:
+            print(f"[live:{speaker['name']}] clear failed: {error}", flush=True)
+        speaker["shown"] = False
+        speaker["clear_at"] = None
+        print(f"[live:{speaker['name']}] captions cleared", flush=True)
+
+    def _synthesize_dub(self, speaker: dict[str, Any], text: str) -> None:
+        if not text or not self.controller.is_on("dubbing"):
+            return
+        dub_dir = self.work / "dub"
+        dub_dir.mkdir(parents=True, exist_ok=True)
+        safe = "".join(ch.lower() if ch.isalnum() else "-" for ch in speaker["name"]).strip("-") or "speaker"
+        with self.tts_lock:
+            self.dub_counter += 1
+            path = dub_dir / f"{safe}-{self.dub_counter:05d}.wav"
+            started = time.perf_counter()
+            try:
+                result = subprocess.run(
+                    [
+                        "say",
+                        "-v", speaker["dub_voice"],
+                        "--file-format=WAVE",
+                        "--data-format=LEI16@48000",
+                        "-o", str(path),
+                        text,
+                    ],
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "say failed")
+                elapsed = (time.perf_counter() - started) * 1000.0
+                with self.controller.lock:
+                    if not self.controller.state.get("dubbing", False):
+                        print(f"[dub:{speaker['name']}] skipped {path.name}: dubbing toggled off", flush=True)
+                        return
+                    self.controller.apply_patch(
+                        {"sources": [{"id": speaker["dub_source"], "files": [str(path)]}]}
+                    )
+                print(f"[dub:{speaker['name']}] {path.name} say={elapsed:.0f}ms text={text}", flush=True)
+            except Exception as error:
+                print(f"[dub:{speaker['name']}] failed: {error}", flush=True)
+
+    def _run(self) -> None:
+        try:
+            started = time.perf_counter()
+            self.server = WhisperServer(
+                self.whisper_model,
+                self.work / "whisper-live",
+                language=self.source_language,
+                url=self.whisper_url,
+            )
+            server_ms = (time.perf_counter() - started) * 1000.0
+            mt_ms = 0.0
+            if self.translator_backend == "opus" and self.source_language != self.target_language:
+                mt_started = time.perf_counter()
+                self.translator = OpusTranslator(self.source_language, self.target_language)
+                mt_ms = (time.perf_counter() - mt_started) * 1000.0
+            print(f"[live] ready whisper={server_ms:.0f}ms translator={mt_ms:.0f}ms speakers={len(self.speakers)}", flush=True)
+            self.ready.set()
+            if self.stopping.is_set():
+                self.server.close()
+                self.server = None
+                return
+        except Exception as error:
+            print(f"[live] startup failed: {error}", flush=True)
+            self.stopping.set()
+            self.ready.set()
+            return
+        while not self.stopping.is_set():
+            worked = False
+            for speaker in self.speakers:
+                try:
+                    wav, duration = speaker["queue"].get_nowait()
+                except queue.Empty:
+                    if speaker["clear_at"] is not None and time.monotonic() >= speaker["clear_at"]:
+                        self._clear(speaker)
+                    continue
+                worked = True
+                try:
+                    asr_started = time.perf_counter()
+                    text = self.server.transcribe(wav) if self.server else ""
+                    asr_ms = (time.perf_counter() - asr_started) * 1000.0
+                    if not text:
+                        print(f"[live:{speaker['name']}] empty transcript for {wav.name}", flush=True)
+                        continue
+                    mt_started = time.perf_counter()
+                    translation = self._translate(text)
+                    mt_ms = (time.perf_counter() - mt_started) * 1000.0
+                    try:
+                        isocast_data_set(self.isocast, speaker["en_key"], text)
+                        if translation:
+                            isocast_data_set(self.isocast, speaker["id_key"], translation)
+                        speaker["shown"] = True
+                        speaker["clear_at"] = time.monotonic() + max(2.0, min(6.0, duration + 1.2))
+                        print(
+                            f"[live:{speaker['name']}] {wav.name} dur={duration:.2f}s asr={asr_ms:.0f}ms mt={mt_ms:.0f}ms "
+                            f"en={text!r} id={translation!r}",
+                            flush=True,
+                        )
+                    except Exception as error:
+                        print(f"[live:{speaker['name']}] caption publish failed: {error}", flush=True)
+                        continue
+                    if self.controller.is_on("dubbing"):
+                        threading.Thread(
+                            target=self._synthesize_dub,
+                            args=(speaker, translation or text),
+                            name=f"live-dub-{speaker['name']}",
+                            daemon=True,
+                        ).start()
+                except Exception as error:
+                    print(f"[live:{speaker['name']}] segment failed: {error}", flush=True)
+            if not worked:
+                time.sleep(0.05)
+        for speaker in self.speakers:
+            self._clear(speaker)
+
+    def stop(self) -> None:
+        self.stopping.set()
+        for speaker in self.speakers:
+            speaker["tap"].stop()
+        if self.server is not None:
+            self.server.close()
+            self.server = None
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+
+
 class StageController:
     """Keep Isocast toggles, face fallback, and audio routing in sync."""
 
@@ -495,6 +1217,9 @@ class StageController:
                     self.apply_face_rule(rule, bool(self.face_states.get(rule["key"], False)))
             self.say(f"toggle {toggle_id}={'on' if on else 'off'}")
             return self.snapshot()
+
+    def is_on(self, toggle_id: str) -> bool:
+        return bool(self.state.get(toggle_id, False))
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -641,14 +1366,54 @@ def command_stage(args: argparse.Namespace) -> int:
         print(f"initial sync warning: {error}", flush=True)
     thread = threading.Thread(target=controller.poll_faces, daemon=True)
     thread.start()
+    live: LiveCaptioner | LiveMultiCaptioner | None = None
+    if getattr(args, "live", False):
+        work = Path(args.work).expanduser() if args.work else Path(
+            os.environ.get("ISOCAST_LIVE_WORK", DEFAULT_LIVE_WORK)
+        )
+        common = {
+            "whisper_model": Path(args.whisper_model).expanduser(),
+            "whisper_url": args.whisper_url,
+            "source_language": args.source_lang,
+            "target_language": args.target_lang,
+            "translator_backend": args.live_translator,
+            "vad_threshold": args.vad_threshold,
+            "vad_silence": args.vad_silence,
+            "vad_max_speech": args.vad_max_speech,
+        }
+        configured = config.get("live")
+        if isinstance(configured, list) and configured:
+            live = LiveMultiCaptioner(isocast, controller, work, configured, **common)
+        else:
+            live = LiveCaptioner(
+                isocast,
+                controller,
+                work,
+                audio_target=args.audio_target,
+                en_key=args.en_key,
+                id_key=args.id_key,
+                dub_source=args.dub_source,
+                tts_voice=args.dub_voice,
+                **common,
+            )
+        live.start()
+        print(f"Speaker Stage live pipeline started (work {work})", flush=True)
     server = ThreadingHTTPServer((args.host, args.port), make_stage_handler(controller))
     print(f"Speaker Stage toggles: http://{args.host}:{args.port}/", flush=True)
+
+    def stop_from_signal(signum: int, frame: Any) -> None:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop_from_signal)
+    signal.signal(signal.SIGINT, stop_from_signal)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        if live is not None:
+            live.stop()
     return 0
 
 
@@ -692,6 +1457,21 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--isocast", default="", help="Path to the isocast CLI.")
     stage.add_argument("--host", default="127.0.0.1")
     stage.add_argument("--port", type=int, default=8787)
+    stage.add_argument("--live", action="store_true", help="Run live PCM captions, translation, and toggle-gated dubbing alongside the panel.")
+    stage.add_argument("--work", default="", help="Work folder for live WAV clips and logs.")
+    stage.add_argument("--whisper-model", default=DEFAULT_WHISPER_MODEL)
+    stage.add_argument("--whisper-url", default="", help="Use an already-running whisper-server instead of starting one.")
+    stage.add_argument("--audio-target", default="program", help="Audio tap target: program mix or a source id before the mix (e.g. reading).")
+    stage.add_argument("--source-lang", default="en")
+    stage.add_argument("--target-lang", default="id")
+    stage.add_argument("--live-translator", choices=("opus", "foundation"), default="opus")
+    stage.add_argument("--en-key", default="caption.en")
+    stage.add_argument("--id-key", default="caption.id")
+    stage.add_argument("--dub-source", default="dub", help="Live setup source whose files are replaced with each new dub clip.")
+    stage.add_argument("--dub-voice", default="Damayanti", help="macOS say voice for live dubbing.")
+    stage.add_argument("--vad-threshold", type=float, default=0.02)
+    stage.add_argument("--vad-silence", type=float, default=0.45)
+    stage.add_argument("--vad-max-speech", type=float, default=6.0)
     stage.set_defaults(func=command_stage)
     return parser
 

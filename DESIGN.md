@@ -75,10 +75,11 @@ The fork therefore adds small engine modules, one feature per slice:
 | Floating face circle and avatar fallback | Implemented in sidecar + sample setups | `floating.toml` keeps the original video background inside the circle. When the face is lost, the avatar item covers the still-visible source circle; the source keeps being tracked so the face restores in well under a second. |
 | Live toggles | Implemented in sidecar | `isocast-sidecar stage` serves a local panel and API for floating circle, avatar fallback, face crop, full-video background removal, subtitles, dubbing, and dub-replaces-original. |
 | Multi-speaker floating stage | Implemented in sample setup | `multi.toml` has two speakers with separate face crops, circles, audio-reactive rings, caption keys, avatar fallbacks, and dub tracks. `multi-toggles.json` exposes per-speaker and shared toggles. |
-| Captions and translation | Implemented in `sidecar/` | whisper.cpp `small.en-q5_1` + OPUS-MT `en->id`; writes caption data keys and measured 28.16 s for 73.5 s of audio on the M1. Optional Apple Foundation Models translator measured at 19.48 s for the same 13 segments with cleaner verse text. |
-| Dubbing | Prototype | Chatterbox-TTS-Indonesian (Apache-2.0) renders Indonesian verse audio on CPU; the generated clip is routed to ISO files through `recording.iso.source_audio`. Full live streaming dubbing is unmeasured and slow on CPU. |
+| Captions and translation | Implemented in `sidecar/` | Offline: whisper.cpp `small.en-q5_1` + OPUS-MT `en->id`, 28.16 s for 73.5 s of audio. Live: `stage --live` taps PCM, runs RMS VAD, warm `whisper-server` (ASR 0.5–0.8 s/utterance), and warm OPUS-MT (0.1–0.5 s); captions appear about 1.2–1.8 s after an utterance. Optional Apple Foundation Models translator measured at 19.48 s for 13 offline segments and selectable live. |
+| Dubbing | Implemented live and offline | Live: macOS `say -v Damayanti` generates 48 kHz WAV clips, patches the live `dub` source, and follows `dubbing` and `dub_replaces_original` toggles; measured 0.9–1.8 s per clip. Offline: Chatterbox-TTS-Indonesian (Apache-2.0) at 24 kHz rendered the five-verse sample slowly on CPU and stays useful for pre-rendering. |
+| PCM audio tap | Implemented | Engine program tap and source-before-mix tap → daemon `audio_stream` streaming method → `isocast listen [program|source]` raw 48 kHz stereo f32le PCM. Used by the live sidecar. |
+| Multi-speaker live tracks | Implemented in sidecar | `multi-toggles.json` has a `live` list; `stage --live` shares one Whisper server and one OPUS-MT model across per-speaker audio taps, caption keys, and dub sources. Verified both speakers caption and dub when both sources carry speech. |
 | Apple Vision experiment | Prototype, optional | Swift helper measures warm Vision face rectangles at 9.92 ms and accurate person segmentation at 72.27 ms on one 1280×720 frame. Mask quality is close to PP-HumanSeg (0.965 IoU at 0.5 threshold). Not wired into the live compositor yet. |
-| Audio tap and streaming ASR | Not built | The caption pipeline reads recorded files; a native PCM tap and live microphone captions are still needed. |
 
 ## 3. Protocol and data decisions
 
@@ -127,6 +128,10 @@ The fork therefore adds small engine modules, one feature per slice:
 - **2026-12-23:** A `shape_mask` circle is circular in source pixels, so stretching a 16:9 source into a square item turned it into a tall ellipse. A full-frame ellipse mask in the 16:9 texture becomes a true circle when the square item stretches the texture; `face_crop` now also keeps equal pixel width and height so faces are not squeezed.
 - **2026-12-23:** Background removal is a full-frame effect, not part of the floating face circle. The floating circle is only a circular face crop over the original background; the `full` scene uses a separate matte source.
 - **2026-12-23:** Hiding the source circle when the face was lost also stopped its face tracker, so restoring a face could stall. Keeping the source circle visible and drawing the avatar above it preserves tracking and gave 0.26–0.51 s recovery in release tests.
+- **2026-12-23:** Live captions must tap the original source before the program mix when dubbing can replace the dialogue; a program-mix tap heard the generated dub clips and could feed them back into ASR. The engine now offers both `program` and source-id taps.
+- **2026-12-23:** The engine's monitor-only audio path produced periodic silent gaps in the PCM test; the program audio tap used by recordings gave gap-free audio, so the PCM tap attaches to the program audio routes. A source tap attaches to that source's audio route before the mixer.
+- **2026-12-23:** ISO `source_audio` assignments lock the assigned source's files while recording. Live dubbing patches `dub` source files while recording, so the live floating/multi sample setups leave `dub` out of ISO `source_audio`; `dub.toml` remains the ISO routing example. The Chatterbox full track also has about 27 s of leading silence, so short recordings should use generated per-utterance clips or the first-verse clip.
+- **2026-12-23:** The 720p speaker-sample fixture has near-silent audio (RMS about 0.005). Multi-speaker live verification therefore used the reading sample on both source tracks to prove independent caption and dub paths.
 - Isocast browser sources cost about 40% of one core at 1080p30 on M2 in upstream tests. Native FFT, WGSL spectrum, and bound text are the default path.
 - Shared frames are outbound only in stock Isocast. A reverse frame-injection path is not available today.
 
@@ -143,9 +148,10 @@ The fork therefore adds small engine modules, one feature per slice:
 
 ## 6. Open items
 
-- Build the native live PCM audio tap and streaming Whisper/translation so captions do not depend on extracted files.
-- Build live dubbing: streaming TTS, optional additional audio track or replacement, and turn/VAD alignment.
-- Active-speaker routing and diarization for multi-speaker scenes; current `multi.toml` keeps per-speaker tracks but does not auto-switch on who is speaking.
+- Active-speaker routing and diarization: live multi-speaker currently requires configured per-source taps and labels each speaker by source; it does not auto-detect who is speaking on a shared microphone.
+- Live dubbing quality and timing: macOS `say` is fast but robotic and arrives about 2.5–3.5 s after an utterance; evaluate faster open-weight Indonesian TTS and tighter scheduling.
+- Live Apple Foundation translator: the offline batch path is measured; the live `--live-translator foundation` path calls the Swift helper per utterance and needs a persistent helper for lower latency.
 - Wire optional Apple Vision segmentation into the matte filter behind a persistent helper if the later comparison still favors it; keep PP-HumanSeg as the open-weight default.
-- Measure long-duration (10–15 minute) release CPU/memory and thermal behavior; short 12 s release runs are recorded, long runs are **unmeasured**.
+- Refine matte edges (hair halo) and compare further open-weight face, matte, ASR, MT, and TTS models; only the first Vision/Foundation comparison is recorded.
+- Measure long-duration (10–15 minute) release CPU/memory and thermal behavior with the live pipeline; short clip runs are recorded, long runs are **unmeasured**.
 - Test Isocast Virtual Camera and OBS 33.0.3 compatibility only if needed later.

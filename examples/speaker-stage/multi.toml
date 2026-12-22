@@ -66,15 +66,15 @@ filters = [
 [[sources]]
 id = "dub-a"
 kind = "media"
-files = ["../../samples/expected/genesis-id-dub.wav"]
-loop = true
+files = ["../../samples/expected/genesis-id-dub-48k.wav"]
+loop = false
 audio = { muted = true }
 
 [[sources]]
 id = "dub-b"
 kind = "media"
-files = ["../../samples/expected/genesis-1-1-id.wav"]
-loop = true
+files = ["../../samples/expected/genesis-1-1-id-48k.wav"]
+loop = false
 audio = { muted = true }
 
 [[scenes]]
@@ -105,6 +105,5 @@ audio = ["speaker-a", "speaker-b", "dub-a", "dub-b"]
 [recording.iso]
 enabled = true
 sources = ["speaker-a", "speaker-b"]
-filename = "{SOURCE}-dub"
+filename = "{SOURCE}-iso"
 encoder = { codec = "h264", quality = 70 }
-source_audio = { "speaker-a" = ["dub-a"], "speaker-b" = ["dub-b"] }

@@ -435,3 +435,55 @@ and in this one
 @multi-release.jpg  my face with the background removed is also equally squished - note that in floating option the background should not be removed, just my face should be cropped to the circle
 
 Background removal is only for the full video option
+
+---
+
+# response: Isocast engine updates and release progress
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29f4e9870001yqOfZTFXgAcmGF", "time": "2026-12-22T19:50:57.912Z" }
+```
+
+Implemented and pushed the fixes plus the next stage work to `bevry-vibes/isocast-bevry` main at `659c96f` (private).
+
+### Fixes from your feedback
+
+- **Floating circles are now circular and match the rings.** `face_crop` now computes a pixel-square crop, and the face mask uses a full-frame ellipse that becomes a circle in the square scene item. The inner face/avatar circle and outer spectrum ring are concentric and the same size.
+- **Background removal is only in the full-video option.**
+  - `floating.toml`: the floating circle uses `face_crop` + circular mask only. A separate `full-reading` source with `matte` is used only by the `full` scene.
+  - `multi.toml`: both floating circles use no `matte`.
+  - The `background_removal` toggle now controls only the full-video source.
+- **Avatar fallback keeps tracking alive.** The source circle stays visible while the avatar covers it, so face detection keeps running. Release recovery after resetting the face threshold: 0.26 s for the single floating stage, 0.51 s for speaker B in the multi stage.
+
+Expected frames:
+
+- `samples/expected/floating-face.jpg`
+- `samples/expected/floating-avatar.jpg`
+- `samples/expected/floating-full-matte.jpg`
+- `samples/expected/multi.jpg`
+- `samples/expected/multi-avatar-b.jpg`
+
+### Multi-speaker stage
+
+Added `examples/speaker-stage/multi.toml` and `multi-toggles.json`:
+
+- Two floating circular speakers with separate face crops, colored rings, captions, avatar fallbacks, and dub tracks.
+- Per-speaker toggles for floating circles and avatar fallbacks, plus shared face crop, subtitle, dubbing, and replace-original toggles.
+- Final release measurement: 12 s recording, 360 frames each for `SPEAKER-A-dub.mov`, `SPEAKER-B-dub.mov`, and the program, 0 dropped frames, 0 audio dropouts, about 39–43% of one CPU core, and 208–218 MB RSS.
+
+### Apple prototype comparison
+
+- **Vision:** warm M1 timings on a 1280×720 frame: face detection 9.92 ms mean, accurate person segmentation 72.27 ms mean. Mask IoU against PP-HumanSeg was 0.965 at threshold 0.5. Not wired into the live compositor yet.
+- **Foundation Models:** added `isocast-sidecar translate --backend foundation`; 13 segments translated in 19.48 s, with cleaner verse text than OPUS-MT. Saved as `samples/expected/genesis-foundation-captions.json`. Optional, not the default, and not open-weight.
+- Details in `sidecar/apple/README.md`.
+
+### Verification
+
+- `cargo fmt --all --check` passed.
+- `cargo clippy -p isocast-engine --lib -- -D warnings` passed.
+- Engine tests passed: face crop, WGSL shader validation, matte, vision, spectrum (3).
+- Protocol tests: 167 passed.
+- Sidecar compile check passed.
+- Release floating and multi toggle panels were exercised live, including per-speaker face loss, avatar swap, and recovery.
+
+Still not built: native live PCM audio tap, streaming captions, live dubbing, active-speaker routing/diarization, and optional Vision segmentation wired into the engine.
