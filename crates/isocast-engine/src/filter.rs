@@ -26,6 +26,7 @@ use crate::record::expand_home;
 use crate::render::{KERNELS, Layer, Renderer, scale_method};
 use crate::scene::canvas_texture;
 use crate::shader::{CompiledShaderPipeline, ShaderCache, ShaderGlobals, ShaderKind};
+use crate::spectrum::SpectrumStore;
 
 /// How many vec4 parameters a pass gets.
 const PARAMS: usize = 8;
@@ -46,6 +47,13 @@ struct Params {
 // The picture before a run of masks, which `combine` adds to or takes
 // from.
 @group(0) @binding(6) var base: texture_2d<f32>;
+// Live audio bands for the `spectrum` filter: 64 normalized values in 16
+// vec4s, then [peak, rms, 0, 0].
+struct SpectrumBands {
+    bands: array<vec4<f32>, 16>,
+    meters: vec4<f32>,
+}
+@group(0) @binding(7) var<uniform> audio_spectrum: SpectrumBands;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -293,6 +301,40 @@ fn luma_key(in: Varyings) -> @location(0) vec4<f32> {
     let above_min = select(f32(y >= p.z), smoothstep(p.z, p.z + p.w, y), p.w > 0.0);
     return premultiplied(vec4<f32>(c.rgb, c.a * below_max * above_min));
 }
+
+// v0: bars, inner radius, bar length, bar width; v1: rotation turns, glow,
+// unused, unused; v2: inner colour; v3: tip colour; v4.x: opacity.
+@fragment
+fn spectrum(in: Varyings) -> @location(0) vec4<f32> {
+    let p = params.v;
+    let point = (in.uv - vec2<f32>(0.5)) * 2.0;
+    let radius = length(point);
+    let bars = max(p[0].x, 1.0);
+    let inner = clamp(p[0].y, 0.05, 0.95);
+    let length_max = p[0].z * (1.0 - inner);
+    let width = clamp(p[0].w, 0.05, 1.0);
+    let turns = fract(atan2(point.y, point.x) * 0.15915494 + p[1].x + 0.5);
+    let slot = turns * bars;
+    let bar_index = i32(floor(slot)) % i32(bars);
+    let q = audio_spectrum.bands[bar_index >> 2];
+    let lane = bar_index & 3;
+    var level = q.x;
+    if (lane == 1) { level = q.y; }
+    if (lane == 2) { level = q.z; }
+    if (lane == 3) { level = q.w; }
+    let frac = fract(slot) - 0.5;
+    let aa = max(fwidth(radius), 0.002);
+    let aa_angle = max(fwidth(frac), 0.002);
+    let outer = inner + length_max * level;
+    let radial = smoothstep(inner - aa, inner + aa, radius)
+        * (1.0 - smoothstep(outer - aa, outer + aa, radius));
+    let angular = 1.0 - smoothstep(width * 0.5 - aa_angle, width * 0.5 + aa_angle, abs(frac));
+    let ring = 1.0 - smoothstep(0.0, aa * 1.5, abs(radius - inner));
+    let t = clamp((radius - inner) / max(length_max, 1e-4), 0.0, 1.0);
+    let tint = mix(p[2], p[3], t);
+    let alpha = clamp(radial * angular + ring * p[1].y, 0.0, 1.0) * p[4].x;
+    return vec4<f32>(tint.rgb * alpha, alpha);
+}
 "#;
 
 /// The fragment shaders, by entry point.
@@ -310,6 +352,7 @@ const PASSES: &[&str] = &[
     "shape_mask",
     "gradient_mask",
     "source_mask",
+    "spectrum",
 ];
 
 /// The filter passes for targets of one format, and each source's
@@ -354,6 +397,8 @@ pub struct Filters {
     /// Per-(source, pass) temporal feedback textures (`prev`), allocated only
     /// when `feedback = true` or the shader references `prev`.
     shader_feedback: HashMap<(String, usize), wgpu::Texture>,
+    /// Live mixer spectrum bands for the `spectrum` filter.
+    spectrum_store: Option<Arc<SpectrumStore>>,
 }
 
 /// The picture a source mask reads: a source's, or a scene's canvas.
@@ -399,6 +444,7 @@ struct Bound {
     mask: u64,
     base: usize,
     params: wgpu::Buffer,
+    spectrum: wgpu::Buffer,
     group: wgpu::BindGroup,
 }
 
@@ -425,6 +471,8 @@ struct Pass {
     base: usize,
     /// Custom WGSL shader pass (Shader ABI 1), when `kind` is `FilterKind::Shader`.
     shader: Option<ShaderPass>,
+    /// Audio source whose bands this pass reads, for `FilterKind::Spectrum`.
+    spectrum: Option<String>,
 }
 
 struct ShaderPass {
@@ -590,6 +638,16 @@ impl Filters {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -677,6 +735,7 @@ impl Filters {
             shaders: ShaderCache::new(gpu, format),
             shader_frames: HashMap::new(),
             shader_feedback: HashMap::new(),
+            spectrum_store: None,
         }
     }
 
@@ -688,6 +747,12 @@ impl Filters {
                 self.shaders.prewarm(gpu, ShaderKind::Filter, &shader.file);
             }
         }
+    }
+
+    /// Give the filters the live mixer's spectrum bands for `spectrum`
+    /// filters. Snapshots and previews without a mixer keep silence.
+    pub fn set_spectrum(&mut self, store: Arc<SpectrumStore>) {
+        self.spectrum_store = Some(store);
     }
 
     /// Whether source masks read pictures given with
@@ -951,6 +1016,7 @@ impl Filters {
                         params: shader.params.clone(),
                         feedback: shader.feedback,
                     }),
+                    spectrum: None,
                 });
                 continue;
             }
@@ -1210,6 +1276,15 @@ impl Filters {
             .flatten()
             .flat_map(|v| v.to_ne_bytes())
             .collect();
+        let bands = match (&self.spectrum_store, pass.spectrum.as_deref()) {
+            (Some(store), Some(source)) => store.get(source),
+            _ => Default::default(),
+        };
+        let spectrum_uniform: Vec<u8> = bands
+            .uniform()
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
         let chain = self.chains.get_mut(id).expect("made by apply");
         if chain.bound.len() <= index {
             chain.bound.resize_with(index + 1, || None);
@@ -1226,6 +1301,8 @@ impl Filters {
             && bound.base == pass.base
         {
             gpu.queue.write_buffer(&bound.params, 0, &uniform);
+            gpu.queue
+                .write_buffer(&bound.spectrum, 0, &spectrum_uniform);
             return bound.group.clone();
         }
         let params = gpu
@@ -1233,6 +1310,13 @@ impl Filters {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("filter"),
                 contents: &uniform,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+        let spectrum = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("filter spectrum"),
+                contents: &spectrum_uniform,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
         let input = from.create_view(&Default::default());
@@ -1286,6 +1370,10 @@ impl Filters {
                     binding: 6,
                     resource: wgpu::BindingResource::TextureView(&base),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: spectrum.as_entire_binding(),
+                },
             ],
         });
         let chain = self.chains.get_mut(id).expect("made by apply");
@@ -1295,6 +1383,7 @@ impl Filters {
             mask: mask_generation,
             base: pass.base,
             params,
+            spectrum,
             group: group.clone(),
         });
         group
@@ -1333,7 +1422,10 @@ pub(crate) fn moving(filters: &[Filter]) -> bool {
     filters.iter().any(|filter| {
         filter.enabled
             && match &filter.kind {
-                FilterKind::Scroll(_) | FilterKind::RenderDelay(_) | FilterKind::Shader(_) => true,
+                FilterKind::Scroll(_)
+                | FilterKind::RenderDelay(_)
+                | FilterKind::Shader(_)
+                | FilterKind::Spectrum(_) => true,
                 FilterKind::ShapeMask(mask) => !mask.animations.is_empty(),
                 FilterKind::GradientMask(mask) => !mask.animations.is_empty(),
                 FilterKind::SourceMask(mask) => !mask.animations.is_empty(),
@@ -1424,6 +1516,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 mask: None,
                 base: 0,
                 shader: None,
+                spectrum: None,
             });
         }
         FilterKind::ApplyLut(settings) => {
@@ -1438,6 +1531,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 mask: None,
                 base: 0,
                 shader: None,
+                spectrum: None,
             });
         }
         FilterKind::RenderDelay(settings) => {
@@ -1453,6 +1547,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 mask: None,
                 base: 0,
                 shader: None,
+                spectrum: None,
             });
         }
         FilterKind::CropPad(settings) => return Some(crop_pad(settings, size)),
@@ -1477,6 +1572,31 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 mask: Some(key),
                 base: 0,
                 shader: None,
+                spectrum: None,
+            });
+        }
+        FilterKind::Spectrum(settings) => {
+            let mut params = [[0.0; 4]; PARAMS];
+            params[0] = [
+                settings.bars as f32,
+                settings.inner_radius,
+                settings.bar_length,
+                settings.bar_width,
+            ];
+            params[1] = [settings.rotation / 360.0, settings.glow, 0.0, 0.0];
+            params[2] = settings.color_low.rgba().unwrap_or([0.43, 0.77, 1.0, 1.0]);
+            params[3] = settings.color_high.rgba().unwrap_or([0.70, 0.53, 1.0, 1.0]);
+            params[4][0] = settings.opacity;
+            return Some(Pass {
+                entry: "spectrum",
+                params,
+                size,
+                file: None,
+                delay: None,
+                mask: None,
+                base: 0,
+                shader: None,
+                spectrum: Some(settings.audio_source.clone()),
             });
         }
         FilterKind::Shader(_) => return None,
@@ -1490,6 +1610,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
         mask: None,
         base: 0,
         shader: None,
+        spectrum: None,
     })
 }
 
@@ -1677,6 +1798,7 @@ fn crop_pad(settings: &CropPad, (width, height): (u32, u32)) -> Pass {
         mask: None,
         base: 0,
         shader: None,
+        spectrum: None,
     }
 }
 
@@ -1713,6 +1835,7 @@ fn scaling(settings: &Scaling, (width, height): (u32, u32)) -> Option<Pass> {
         mask: None,
         base: 0,
         shader: None,
+        spectrum: None,
     })
 }
 
@@ -1745,6 +1868,7 @@ fn scroll(settings: &Scroll, (width, height): (u32, u32), seconds: f64) -> Pass 
         mask: None,
         base: 0,
         shader: None,
+        spectrum: None,
     }
 }
 
@@ -1925,6 +2049,18 @@ mod tests {
             assert_eq!(image.get_pixel(12, 4).0, [255, 0, 255, 255]);
         }
         Ok(())
+    }
+
+    #[test]
+    fn filter_shaders_are_valid_wgsl() {
+        let source = format!("{SHADER}{KERNELS}{}", mask::SHADER);
+        let module = wgpu::naga::front::wgsl::parse_str(&source).expect("filter WGSL parses");
+        wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("filter WGSL validates");
     }
 
     #[test]

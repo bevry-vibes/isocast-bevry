@@ -21,6 +21,8 @@ serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 tempfile = "3.27.0"
 # O_NOFOLLOW for files made in project folders (already in the lock file).
 libc = "0.2"
+# FFT for the native spectrum visualizer (MIT; already in the lock file).
+realfft = "3.5.0"
 png = "0.18.1"
 # Locks that don't poison (already in the lock file through wgpu): one
 # contained panic must not fail every thread that shares its state (#30).

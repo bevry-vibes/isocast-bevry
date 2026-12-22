@@ -276,6 +276,11 @@ impl CanvasPasses {
 }
 
 impl<P: Platform> Compositor<P> {
+    /// Share the main mixer's live spectrum bands with this canvas's filters.
+    pub(super) fn set_spectrum(&mut self, store: Arc<crate::spectrum::SpectrumStore>) {
+        self.filters.set_spectrum(store);
+    }
+
     pub(super) fn new(platform: &P, canvas: (u32, u32)) -> Result<Self> {
         #[cfg(windows)]
         let gpu = Gpu::for_compositor(platform)?;

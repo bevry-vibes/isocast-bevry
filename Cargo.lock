@@ -4322,6 +4322,7 @@ dependencies = [
  "opus2",
  "parking_lot",
  "png",
+ "realfft",
  "resvg 0.48.1",
  "serde",
  "serde_json",

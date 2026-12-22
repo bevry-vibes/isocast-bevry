@@ -36,6 +36,7 @@ pub mod shader;
 pub mod snapshot;
 pub(crate) mod source;
 pub mod space;
+pub mod spectrum;
 pub mod stream;
 pub mod synthetic;
 pub mod temporal;

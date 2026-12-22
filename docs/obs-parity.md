@@ -73,6 +73,7 @@ appears in a parent. ISO files keep the unfiltered source picture unless
 | Advanced Masks plugin: source masks (a source or scene as the mask) | `source_mask`, by luminance, alpha or one channel, with threshold and softness (done, #115) |
 | Advanced Masks plugin: image masks | `image_mask` (the plugin's image masks aren't imported; add one with the file) |
 | Advanced Masks plugin: adjustment masks, BSM alpha wipe, squircle/superformula, custom channel mix | not built; import leaves them out with a note |
+| Audio spectrum ring (Bevry fork extension) | `spectrum` filter reads live mixer FFT bands; see [Setup reference](setup-reference.md#spectrumfilter) |
 
 Mask filters stack: each one's `combine` (`intersect`, `add`,
 `subtract`) says how it joins the masks before it, and their numbers

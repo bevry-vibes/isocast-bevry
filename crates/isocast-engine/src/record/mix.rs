@@ -14,6 +14,7 @@ use isocast_protocol::{AudioSettings, PanLaw, Setup};
 use super::engine::Routes;
 use super::{AUDIO_CHUNK, AUDIO_JITTER, Packet, SessionControl, Shared};
 use crate::audio_filter::{AudioChain, LiveAudioFilters};
+use crate::spectrum::{Analyzer, SpectrumStore};
 use crate::transition::stinger_id;
 use crate::{Platform, SAMPLE_RATE, Time};
 
@@ -458,6 +459,8 @@ struct Input {
     fed: Option<i64>,
     /// Heard in the mix; otherwise only by other inputs' sidechains.
     mixed: bool,
+    /// Live FFT bands for visualizers.
+    analyzer: Analyzer,
 }
 
 impl Input {
@@ -472,6 +475,7 @@ impl Input {
             chain: AudioChain::new((channels as usize).clamp(1, 2)),
             fed: None,
             mixed,
+            analyzer: Analyzer::default(),
         }
     }
 
@@ -621,6 +625,10 @@ pub(super) struct Mixer<F> {
     meter: Arc<StereoMeter>,
     /// Every source's audio filters, and the revision the inputs have.
     filters: Option<(Arc<LiveAudioFilters>, Option<u64>)>,
+    /// Where visualizers read live bands; only the main program mixer has one.
+    spectrum: Option<Arc<SpectrumStore>>,
+    /// Bands for the program mix.
+    program_analyzer: Analyzer,
 }
 
 impl<F: Clone> Mixer<F> {
@@ -643,7 +651,14 @@ impl<F: Clone> Mixer<F> {
             packets,
             meter,
             filters: None,
+            spectrum: None,
+            program_analyzer: Analyzer::default(),
         }
+    }
+
+    /// Publish live FFT bands for sources and the program mix.
+    pub(super) fn set_spectrum(&mut self, store: Arc<SpectrumStore>) {
+        self.spectrum = Some(store);
     }
 
     /// Also take source `id`'s audio, only for other inputs' sidechains
@@ -966,6 +981,7 @@ impl<F: Clone> Mixer<F> {
         self.filter(at, count);
         let mut mixed = vec![0.0f32; count * 2];
         let mut vod = None;
+        let store = self.spectrum.clone();
         for input in &mut self.inputs {
             // Sources monitored only, or only heard as sidechains, are not
             // mixed.
@@ -1003,7 +1019,28 @@ impl<F: Clone> Mixer<F> {
                     }
                 }
             }
+            if let Some(store) = &store {
+                let audible = !input.off_air && !input.settings.muted;
+                let samples: Vec<f32> = (0..count)
+                    .map(|i| {
+                        if !audible {
+                            return 0.0;
+                        }
+                        usize::try_from(at + i as i64 - input.start)
+                            .ok()
+                            .and_then(|index| input.frames.get(index))
+                            .map_or(0.0, |frame| (frame[0] + frame[1]) * 0.5)
+                    })
+                    .collect();
+                input.analyzer.push(samples.into_iter(), store, &input.id);
+            }
             input.release(at + count as i64);
+        }
+        if let Some(store) = &store {
+            let mono = mixed
+                .chunks_exact(2)
+                .map(|frame| (frame[0] + frame[1]) * 0.5);
+            self.program_analyzer.push(mono, store, "program");
         }
         (mixed, vod)
     }

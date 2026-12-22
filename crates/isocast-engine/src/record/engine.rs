@@ -55,6 +55,7 @@ use crate::audio_filter::AudioStage;
 use crate::critical::Critical;
 use crate::gpu::{Completion, Gpu, PendingFrame};
 use crate::source::{self, ActiveConsumer, Audio, AudioFeed, FrameSlot, Timeline, Video};
+use crate::spectrum::SpectrumStore;
 use crate::transition::stinger_id;
 use crate::{FileWriter, Platform, SAMPLE_RATE, Time, space};
 #[cfg(windows)]
@@ -696,6 +697,8 @@ struct Inner<P: Platform> {
     /// A camera-only source is needed only while that output is running.
     camera_source: Mutex<Option<String>>,
     program_meter: Arc<StereoMeter>,
+    /// Live FFT bands shared by the main mixer and the compositors.
+    spectrum: Arc<SpectrumStore>,
     /// Monitors' H.264 streams, by what they show.
     frame_streams: Arc<frame_stream::Streams>,
     opus_stream: Mutex<Option<std::sync::Weak<super::opus_stream::Shared>>>,
@@ -1300,6 +1303,7 @@ impl<P: Platform> Engine<P> {
             wait_cv: Condvar::new(),
             camera_source: Mutex::new(None),
             program_meter: Arc::default(),
+            spectrum: SpectrumStore::new(),
             frame_streams: Arc::default(),
             opus_stream: Mutex::default(),
             monitor: Arc::new(Mutex::new(monitor)),
@@ -3593,6 +3597,9 @@ fn ensure_mixer<P: Platform>(
             mixer.add_key(id.clone(), *channels, settings(id));
         }
         mixer.set_filters(inner.control.audio_filters.clone());
+        if canvas.is_main() {
+            mixer.set_spectrum(inner.spectrum.clone());
+        }
         let shared = Arc::new(Shared {
             epoch,
             end: AtomicI64::new(i64::MAX),
@@ -3675,7 +3682,7 @@ fn ensure_compositor<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
     if let Some(old) = state.compositor.take() {
         stop_compositor(old);
     }
-    let compositor = match Compositor::new(&inner.platform, (wanted.0, wanted.1)) {
+    let mut compositor = match Compositor::new(&inner.platform, (wanted.0, wanted.1)) {
         Ok(compositor) => compositor,
         Err(err) => {
             inner.event(EngineEvent::Warning(format!(
@@ -3684,6 +3691,7 @@ fn ensure_compositor<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
             return;
         }
     };
+    compositor.set_spectrum(inner.spectrum.clone());
     let stop = Arc::new(AtomicBool::new(false));
     let thread = thread::spawn({
         let inner = inner.clone();
@@ -3774,7 +3782,7 @@ fn ensure_extra_compositor<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State
         }
         return;
     }
-    let compositor = match Compositor::new(&inner.platform, (canvas.width, canvas.height)) {
+    let mut compositor = match Compositor::new(&inner.platform, (canvas.width, canvas.height)) {
         Ok(compositor) => compositor,
         Err(err) => {
             let message = format!(
@@ -3786,6 +3794,7 @@ fn ensure_extra_compositor<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State
             return;
         }
     };
+    compositor.set_spectrum(inner.spectrum.clone());
     // A new compositor feeds the program again (the canvas was turned off
     // and on, or resized, after a contained failure), so it no longer
     // reports the old one's failure (#96).

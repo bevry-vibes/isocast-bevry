@@ -810,6 +810,102 @@ impl Check for RenderDelay {
     }
 }
 
+/// A live circular audio spectrum drawn from the mixer's FFT bands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpectrumFilter {
+    /// Source id whose audio drives the bars, or "program" for the program mix.
+    pub audio_source: String,
+    /// Number of radial bars, 8 to 128.
+    #[serde(default = "spectrum_bars")]
+    pub bars: u32,
+    /// Radius of the transparent centre hole, as a fraction of half the smaller side, 0.05 to 0.95.
+    #[serde(default = "spectrum_inner")]
+    pub inner_radius: f32,
+    /// Length of the longest bar as a fraction of the space outside the hole, 0.0 to 1.0.
+    #[serde(default = "spectrum_length")]
+    pub bar_length: f32,
+    /// Angular width of each bar as a fraction of its slot, 0.05 to 1.0.
+    #[serde(default = "spectrum_width")]
+    pub bar_width: f32,
+    /// Rotation of the first bar in degrees clockwise.
+    #[serde(default)]
+    pub rotation: f32,
+    /// Brightness of the inner ring glow, 0.0 to 1.0.
+    #[serde(default = "spectrum_glow")]
+    pub glow: f32,
+    /// Colour near the inner hole.
+    #[serde(default = "spectrum_low")]
+    pub color_low: Color,
+    /// Colour at the bar tips.
+    #[serde(default = "spectrum_high")]
+    pub color_high: Color,
+    /// Overall opacity, 0.0 to 1.0.
+    #[serde(default = "spectrum_opacity")]
+    pub opacity: f32,
+}
+
+fn spectrum_bars() -> u32 {
+    48
+}
+fn spectrum_inner() -> f32 {
+    0.55
+}
+fn spectrum_length() -> f32 {
+    0.42
+}
+fn spectrum_width() -> f32 {
+    0.58
+}
+fn spectrum_glow() -> f32 {
+    0.5
+}
+fn spectrum_low() -> Color {
+    Color("#6cc5ff".into())
+}
+fn spectrum_high() -> Color {
+    Color("#b388ff".into())
+}
+fn spectrum_opacity() -> f32 {
+    1.0
+}
+
+impl Default for SpectrumFilter {
+    fn default() -> Self {
+        Self {
+            audio_source: "program".into(),
+            bars: spectrum_bars(),
+            inner_radius: spectrum_inner(),
+            bar_length: spectrum_length(),
+            bar_width: spectrum_width(),
+            rotation: 0.0,
+            glow: spectrum_glow(),
+            color_low: spectrum_low(),
+            color_high: spectrum_high(),
+            opacity: 1.0,
+        }
+    }
+}
+
+impl Check for SpectrumFilter {
+    fn check(&self, path: &str, issues: &mut Issues) {
+        if self.audio_source.trim().is_empty() {
+            issues.add(
+                format!("{path}.audio_source"),
+                "give an audio source id, or \"program\" for the program mix",
+            );
+        }
+        within(issues, path, "bars", self.bars as f32, 8.0, 128.0);
+        within(issues, path, "inner_radius", self.inner_radius, 0.05, 0.95);
+        within(issues, path, "bar_length", self.bar_length, 0.0, 1.0);
+        within(issues, path, "bar_width", self.bar_width, 0.05, 1.0);
+        within(issues, path, "rotation", self.rotation, -3600.0, 3600.0);
+        within(issues, path, "glow", self.glow, 0.0, 1.0);
+        within(issues, path, "opacity", self.opacity, 0.0, 1.0);
+        color(issues, path, "color_low", &self.color_low);
+        color(issues, path, "color_high", &self.color_high);
+    }
+}
+
 /// Custom WGSL fragment shader effect (Shader ABI 1).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ShaderFilter {
@@ -1094,5 +1190,6 @@ filter_kinds! {
     "shape_mask" => ShapeMask(ShapeMask),
     "gradient_mask" => GradientMask(GradientMask),
     "source_mask" => SourceMask(SourceMask),
+    "spectrum" => Spectrum(SpectrumFilter),
     "shader" => Shader(ShaderFilter),
 }

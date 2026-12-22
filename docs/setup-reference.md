@@ -857,6 +857,7 @@ Plus one of these, chosen by its tag:
 - `kind = "shape_mask"`: [ShapeMask](#shapemask)
 - `kind = "gradient_mask"`: [GradientMask](#gradientmask)
 - `kind = "source_mask"`: [SourceMask](#sourcemask)
+- `kind = "spectrum"`: [SpectrumFilter](#spectrumfilter)
 - `kind = "shader"`: [ShaderFilter](#shaderfilter)
 
 ## ColorCorrection
@@ -1176,6 +1177,23 @@ One of:
 - `"contain"`: As large as fits inside, keeping its shape; outside it nothing shows.
 - `"cover"`: Covers the picture, keeping its shape; its overflow is cut off.
 - `"none"`: Pixel for pixel, at its own size.
+
+## SpectrumFilter
+
+A live circular audio spectrum drawn from the mixer's FFT bands. It replaces the source's picture with transparent space and radial bars, so attach it to a colour source placed behind or around the speaker.
+
+| Field | Type | Description |
+|---|---|---|
+| `audio_source` (required) | string | Source id whose audio drives the bars, or `"program"` for the program mix. |
+| `bars` | integer | Number of radial bars, 8 to 128. Default `48`. |
+| `bar_length` | number | Length of the longest bar as a fraction of the space outside the hole, 0.0 to 1.0. Default `0.42`. |
+| `bar_width` | number | Angular width of each bar as a fraction of its slot, 0.05 to 1.0. Default `0.58`. |
+| `color_high` | string | Colour at the bar tips. Default `"#b388ff"`. |
+| `color_low` | string | Colour near the inner hole. Default `"#6cc5ff"`. |
+| `glow` | number | Brightness of the inner ring glow, 0.0 to 1.0. Default `0.5`. |
+| `inner_radius` | number | Radius of the transparent centre hole, as a fraction of half the smaller side, 0.05 to 0.95. Default `0.55`. |
+| `opacity` | number | Overall opacity, 0.0 to 1.0. Default `1.0`. |
+| `rotation` | number | Rotation of the first bar in degrees clockwise. Default `0.0`. |
 
 ## ShaderFilter
 
