@@ -2,10 +2,11 @@
 
 This setup uses the files in `samples/` with the native Bevry fork filters:
 
-- `matte`: PP-HumanSeg background removal, placed before the crop.
-- `face_crop`: YuNet face detection, eased crop, and face data keys `stage.face.<source>.*`.
+- `face_crop`: YuNet face detection, eased square crop, and face data keys `stage.face.<source>.*`.
+- `shape_mask`: a full-frame ellipse on the face source. The square scene item stretches the 16:9 texture back to square, so this renders as a circle that matches the spectrum ring.
 - `spectrum`: mixer FFT bars around the face or avatar.
-- `speaker`, `reading`, `avatar`: the three scenes, switchable in Isocast.
+- `matte`: PP-HumanSeg background removal, used only by full-frame video scenes, not by the floating face circle.
+- `speaker`, `reading`, `avatar`: the stock sample scenes, switchable in Isocast.
 
 Apply it to an isolated engine on this machine:
 
@@ -22,7 +23,7 @@ The first short recording can use:
 /Users/balupton/.cargo/target/debug/isocast start --seconds 5 --folder <SCRATCH_VOLUME>/Projects/isocast/recordings
 ```
 
-Run the avatar fallback watcher to hide a source and show its centered avatar when `stage.face.<source>.found` becomes false:
+Run the avatar fallback watcher to show a centered avatar when `stage.face.<source>.found` becomes false:
 
 ```sh
 cd sidecar
@@ -40,13 +41,19 @@ uv run isocast-sidecar play ../samples/expected/genesis-captions.json --isocast 
 
 ## Floating face circle and live toggles
 
-`floating.toml` makes a single-speaker floating circle from the Genesis reading sample. It combines matte, face crop, circular mask, a spectrum ring, bilingual captions, a muted Indonesian dub source, and the avatar fallback item. The face circle is at `samples/expected/floating-face.jpg`; the lost-face avatar is at `samples/expected/floating-avatar.jpg`.
+`floating.toml` makes a single-speaker floating circle from the Genesis reading sample. The circle is only a face crop and circular mask over the original video background: it does not remove the background and does not add a halo. A separate `full-reading` source with `matte` is used only by the `full` scene, which is the full-frame video option where background removal applies. A 700 px 64-bar spectrum ring surrounds the 520 px circle. Bilingual captions, a muted Indonesian dub source, and the centered avatar fallback complete the scene.
+
+Expected frames:
+
+- `samples/expected/floating-face.jpg`: floating circle with face crop, original background, and perimeter spectrum.
+- `samples/expected/floating-avatar.jpg`: avatar fallback when no face is held; it covers the circle and keeps the spectrum ring.
+- `samples/expected/floating-full-matte.jpg`: `full` scene with human-only background removal over the dark stage.
 
 Start the live toggle panel after applying `floating.toml`:
 
 ```sh
 cd sidecar
-uv run isocast-sidecar stage ../examples/speaker-stage/floating-toggles.json --isocast /Users/balupton/.cargo/target/debug/isocast --port 8787
+uv run isocast-sidecar stage ../examples/speaker-stage/floating-toggles.json --isocast /Users/balupton/.cargo/target/release/isocast --port 8787
 ```
 
 Open `http://127.0.0.1:8787/`. The panel controls these live toggles:
@@ -54,14 +61,27 @@ Open `http://127.0.0.1:8787/`. The panel controls these live toggles:
 | Toggle | Effect |
 | --- | --- |
 | `floating_face` | Show or hide the floating face circle and its spectrum ring. |
-| `avatar_fallback` | Let the centered circular avatar replace the circle when the face is lost. |
-| `face_crop` | Enable or disable the `face_crop` filter on the reading source. |
-| `background_removal` | Enable or disable the `matte` filter on the reading source. |
-| `original_subtitles` | Show or hide `caption-en`. |
-| `translated_subtitles` | Show or hide `caption-id`. |
+| `avatar_fallback` | Let the circular avatar cover the circle when the face is lost. |
+| `face_crop` | Enable or disable the `face_crop` filter on the floating circle source. |
+| `background_removal` | Enable or disable the `matte` filter on the `full-reading` source used by the `full` scene only. |
+| `original_subtitles` | Show or hide `caption-en` in the floating and full scenes. |
+| `translated_subtitles` | Show or hide `caption-id` in the floating and full scenes. |
 | `dubbing` | Unmute or mute the Indonesian dub audio source. |
 | `dub_replaces_original` | Mute the original reading dialogue while dubbing is on. |
 
-The API is local-only: `GET /api/state`, `POST /api/toggle?id=NAME&on=1|0`. The watcher polls `stage.face.reading.found` every 250 ms. On 2026-12-23 every toggle changed the setup as expected, and a threshold-based face-loss test changed `speaker-circle` from visible to hidden, showed `avatar-fallback`, and restored the face after the threshold reset.
+The API is local-only: `GET /api/state`, `POST /api/toggle?id=NAME&on=1|0`. The panel polls `stage.face.<source>.found` every 250 ms. While a face is missing, the avatar is drawn above the still-visible source circle. Keeping the source on screen lets the face tracker keep receiving frames: on 2026-12-23 a release run restored the face and hid the avatar 0.26 s after the detection threshold was reset. Disabling `avatar_fallback` hides only the avatar and leaves the source circle visible.
 
-The sample setup is a test composition, not a performance recommendation. The debug engine is slower than a release build.
+The sample setup is a test composition, not a performance recommendation. Use `/Users/balupton/.cargo/target/release/isocast` for performance measurements.
+
+## Multi-speaker floating stage
+
+`multi.toml` places two floating circular speakers side by side. Each has its own `face_crop`, circular mask, color palette, and audio-driven spectrum ring. It keeps the original video background in both circles; it does not use `matte`. Four text items bind to `caption.a.en`, `caption.a.id`, `caption.b.en`, and `caption.b.id`. The program records `speaker-a`, `speaker-b`, `dub-a`, and `dub-b`; the ISO files map `speaker-a` to `dub-a` and `speaker-b` to `dub-b`.
+
+`multi-toggles.json` exposes `floating_face_a`, `floating_face_b`, `avatar_fallback_a`, `avatar_fallback_b`, shared `face_crop`, shared caption toggles, `dubbing`, and `dub_replaces_original`. Start its panel on another port:
+
+```sh
+cd sidecar
+uv run isocast-sidecar stage ../examples/speaker-stage/multi-toggles.json --isocast /Users/balupton/.cargo/target/release/isocast --port 8788
+```
+
+Expected frames are `samples/expected/multi.jpg` (both face circles) and `samples/expected/multi-avatar-b.jpg` (avatar fallback for speaker B while speaker A keeps the face circle). In a release run on the M1 Mac mini on 2026-12-23, every toggle changed the setup as expected; raising only speaker B's face threshold showed its avatar while speaker A kept its face circle, and resetting the threshold restored speaker B in 0.51 s. A clean 12 s release recording produced 360 frames and 0 dropped frames for each of the two ISO files and the program file, with 0 audio dropouts, about 39–43% of one CPU core, and about 208–218 MB resident memory (final release build).

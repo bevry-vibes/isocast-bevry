@@ -48,13 +48,13 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 - [x] Add a native radial spectrum WGSL filter or source that reads the band buffer (`FilterKind::Spectrum`, binding 7 in `filter.rs`).
 - [ ] Expose throttled band data to the data store for tests and agents.
 - [x] Test a circular spectrum around the avatar using `samples/genesis-reading-720p.m4v` and `samples/avatar.jpeg` (live frame showed 64 bars around the avatar).
-- [x] Test a circular spectrum around the tracked face (`examples/speaker-stage/floating.toml`; 520 px circle with 700 px 64-bar radial ring).
+- [x] Test a circular spectrum around the tracked face (`examples/speaker-stage/floating.toml`; 520 px circle with 700 px 64-bar radial ring). The circle and ring are concentric after fixing face-crop pixel aspect and using a full-frame ellipse mask in the stretched square item.
 
 ### Phase 2 — Face tracking and auto-crop
 
 - [x] Add an open-weight face detector (YuNet MIT or MediaPipe Apache-2.0) with reduced-rate detection and smoothing (`vision.rs`, tract inference, latest-frame-wins worker).
 - [x] Add a dynamic GPU crop and face-state data keys (`face_crop` filter, binding 8, `stage.face.<source>.*` keys).
-- [ ] Add face-lost hold and avatar fallback crossfade. Hold logic is in the filter; automatic scene/avatar fallback is not built.
+- [x] Add face-lost hold and avatar fallback overlay. Hold logic is in the filter; `isocast-sidecar stage` draws the avatar above the still-visible source circle and hides it when the face returns. A crossfade is not built.
 - [x] Test with `samples/speaker-sample-720p.m4v`: live engine reported face found (score 0.91, bbox), 0 missed frames over 9 s, and centered face frames.
 
 ### Phase 3 — Human-only matting
@@ -62,16 +62,30 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 - [x] Add a native matte filter with PP-HumanSeg (Apache-2.0, OpenCV Zoo, 5.9 MB ONNX) through tract in a latest-frame-wins worker (`matte.rs`, `matte` filter).
 - [x] Add GPU linear mask sampling, temporal blend, feather, and background replacement through scene layers.
 - [ ] Keep the raw camera ISO unfiltered by default (upstream already keeps ISO unfiltered unless `recording.iso.filtered`; verify in a combined test).
-- [ ] Test with `samples/speaker-sample-720p.m4v` and measure M1 cost. Initial live frame showed the person over a blue background; hair edges have a halo and the debug build is not a performance measurement.
+- [ ] Test with `samples/speaker-sample-720p.m4v` and measure M1 cost. Initial live frame showed the person over a blue background; hair edges have a halo. Background removal now applies only to the `full` scene, not to floating circles. A 12 s release multi-speaker run without matte used 39–43% of one core and 208–218 MB RSS with 0 drops; isolated release matte cost is still unmeasured.
 
 ### Phase 4 — Per-speaker stage and captions
 
-- [ ] Define speaker tracks (camera, mic, face id, overlays).
+- [x] Define speaker tracks in the sample setup: `examples/speaker-stage/multi.toml` has two camera/face sources, per-speaker rings, caption keys, fallback items, and dub sources. This is a setup-level convention, not a new protocol type.
 - [x] Add caption data keys and layout for English and Indonesian (`caption.en`, `caption.id`; example in `examples/speaker-stage/samples.toml`; bilingual frame `stage-live.jpg` verified).
 - [x] Build the local transcription/translation sidecar and test with `samples/genesis-reading.mp4` and `samples/genesis-1-1-to-5.txt`: Whisper `small.en-q5_1` via whisper.cpp + OPUS-MT `en->id` via transformers/torch in `sidecar/`; full 73.5 s run took 28.16 s (ASR 5.14 s, MT 8.04 s) and produced 13 segments in `samples/expected/genesis-captions.json`.
 - [ ] Add a native audio tap and live streaming source.
 - [x] Test dubbing track routing with existing audio-only media source: `examples/speaker-stage/dub.toml` recorded 3 s (90 frames per file, 0 dropped frames); the reading ISO manifest listed `audio: ["dub"]` while the program file listed `audio: ["program"]`.
 - [x] Test an open-weight Indonesian TTS candidate: `grandhigh/Chatterbox-TTS-Indonesian` (Apache-2.0) on CPU rendered five verses (63.4 s total audio) in 219.9 s total (48.2 s model load); first clip and full track are in `samples/expected/`. Too slow for live dubbing.
+
+### Phase 5 — Multi-speaker stretch goal
+
+- [x] Add two-speaker floating stage `multi.toml` with two face circles, two spectrum rings, four caption keys, two avatar fallbacks, and two ISO dub routes.
+- [x] Add `multi-toggles.json` and verify all toggles plus per-speaker avatar loss and recovery in release mode (speaker B restored in 0.51 s while speaker A kept its face circle).
+- [x] Record clean release run: 12.0 s, 360 frames each for SPEAKER-A-dub.mov, SPEAKER-B-dub.mov, and program, 0 dropped frames, 0 audio dropouts, about 39–43% of one CPU core, 208–218 MB RSS (final release build).
+- [ ] Active-speaker routing and diarization; current multi-speaker layout keeps all speakers visible and mixes their tracks.
+
+### Phase 6 — Later-phase model comparison
+
+- [x] Evaluate Apple Vision face detection and person segmentation prototype (`sidecar/apple/vision_probe.swift`). Warm M1 timings on a 1280×720 frame: face 9.92 ms mean, accurate segmentation 72.27 ms mean; mask IoU vs PP-HumanSeg 0.965 at threshold 0.5.
+- [x] Evaluate on-device Apple Foundation Models translation (`sidecar/apple/foundation_translate_json.swift`), add sidecar `translate --backend foundation`, and record `samples/expected/genesis-foundation-captions.json`: 19.48 s for 13 segments vs 8.04 s for OPUS-MT, with cleaner verse translations.
+- [ ] Wire optional Apple Vision segmentation into the live matte filter via a persistent helper and compare release cost and edge quality against PP-HumanSeg.
+- [ ] Continue the refine-then-compare loop for other open-weight matte, face, ASR, MT, and TTS models; only the first Vision/Foundation comparison is recorded.
 
 ## Execution log (as of 2026-12-23)
 
@@ -87,6 +101,10 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 - Large artifacts (models, audio extraction, recordings) live under `<SCRATCH_VOLUME>/Projects/isocast/`; the repository holds only small text/config/proxy fixtures.
 - Avatar fallback watcher verified with live setup patches: missing/false face keys hide the source and show `avatar-fallback`; true face keys restore the source.
 - Dubbing route verified with `recording.iso.source_audio.reading = ["dub"]`: ISO manifest carried `dub` and program carried `program`, both 90 frames in 3 s with 0 drops.
+- Refinement 2026-12-23: `face_crop` now computes an aspect-correct square in pixels; `face_crop_stays_square_in_pixels_and_inside_the_frame` passes. Floating/multi sources use a full-frame `shape_mask` ellipse that becomes a true circle in the square item. Floating circles no longer use `matte`; the `full` scene uses a separate `full-reading` source with `matte`. Verified release frames `samples/expected/floating-face.jpg`, `floating-avatar.jpg`, `floating-full-matte.jpg`, `multi.jpg`, `multi-avatar-b.jpg`.
+- Avatar overlay fix: the sidecar keeps the source circle visible while the face is lost and draws the avatar on top; this keeps face tracking alive. Release recovery was 0.26 s (floating) and 0.51 s (multi, speaker B) after resetting the detection threshold, and the fallback toggle hides/shows only the avatar.
+- Release measurements: two-speaker `multi.toml` 12.0 s clean run produced 360 frames per file, 0 dropped, 0 audio dropouts, 39–43% of one core and 208–218 MB RSS on the final release build after removing matte from floating circles. A debug 35 s run with matte on both floating circles dropped 23 program frames; do not use that debug run as a release result.
+- Apple experiments 2026-12-23 on macOS 27.3.1: Vision warm face 9.92 ms mean, accurate person segmentation 72.27 ms mean, cold process start about 4 s, mask IoU 0.965 vs PP-HumanSeg. Foundation Models translated 13 segments in 19.48 s through the sidecar; first request about 3.5 s; output `samples/expected/genesis-foundation-captions.json` keeps verse text instead of OPUS-MT's commentary-like addition. Both remain optional; Vision is not wired into the live compositor.
 
 ## Verification
 

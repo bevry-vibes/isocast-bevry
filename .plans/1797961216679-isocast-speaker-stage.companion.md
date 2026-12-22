@@ -410,3 +410,28 @@ support via toggle for
 once implemented continue refining and refining
 
 once continual refining becomes less rewarding, then move on to different model implementations, including apple models/vision/foundation, and continual refine each until moving onto next
+
+---
+
+# prompt: Reaching removable volume permission
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29f3fdba6001scYDzx1D9AZrQp", "time": "2026-12-22T19:34:54.442Z" }
+```
+
+removable volume permission granted
+
+---
+
+# prompt: Squishing the inner circle and face
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_29f43254f001kgJdM2xqKpuYOS", "time": "2026-12-22T19:39:04.554Z" }
+```
+
+@multi.jpg  in case you didn't notice, the inner circle is squished horizontally and doesn't match the outer circle
+
+and in this one
+@multi-release.jpg  my face with the background removed is also equally squished - note that in floating option the background should not be removed, just my face should be cropped to the circle
+
+Background removal is only for the full video option

@@ -20,6 +20,14 @@ uv run isocast-sidecar captions samples/genesis-reading-720p.m4v \
 
 The command extracts 16 kHz mono audio, transcribes it with Whisper, translates each segment with OPUS-MT, and writes a JSON document with `start`, `end`, `text`, and `translation` fields.
 
+Pass `--translator foundation` to use on-device Apple Foundation Models instead of OPUS-MT (macOS 26+ with Apple Intelligence; see [apple/README.md](apple/README.md)). To translate an existing captions file without rerunning Whisper:
+
+```sh
+uv run isocast-sidecar translate samples/expected/genesis-captions.json \
+  --out /tmp/genesis-foundation.json --backend foundation \
+  --work <SCRATCH_VOLUME>/Projects/isocast/experiments/apple/work
+```
+
 To show the captions in Isocast, use a scene with text items bound to `caption.en` and `caption.id`, then run the playback against the engine socket:
 
 ```sh
@@ -35,7 +43,7 @@ To run the floating Speaker Stage panel with all live toggles, use `stage`:
 uv run isocast-sidecar stage ../examples/speaker-stage/floating-toggles.json --isocast /Users/balupton/.cargo/target/debug/isocast --port 8787
 ```
 
-The panel is served at `http://127.0.0.1:8787/` and keeps face fallback, filter toggles, subtitle visibility, and dubbing routing in sync. To show the avatar when a face is lost without the panel, start the fallback watcher with the sample rules:
+The panel is served at `http://127.0.0.1:8787/` and keeps face fallback, filter toggles, subtitle visibility, and dubbing routing in sync. For the two-speaker setup, pass `../examples/speaker-stage/multi-toggles.json` instead; it exposes separate floating-circle and avatar-fallback toggles for speakers A and B plus shared filter, caption, and dubbing toggles. To show the avatar when a face is lost without the panel, start the fallback watcher with the sample rules:
 
 ```sh
 uv run isocast-sidecar fallback ../examples/speaker-stage/fallback.json --isocast /Users/balupton/.cargo/target/debug/isocast
@@ -52,6 +60,10 @@ Measured on the M1 Mac mini on 2026-12-23 with CPU inference: model load 48.2 s;
 ## Measured on the M1 Mac mini (2026-12-23)
 
 The first full run on `samples/genesis-reading-720p.m4v` (73.5 s) produced 13 segments in 28.16 s total: 5.14 s for Whisper `small.en-q5_1` with Metal and 8.04 s for OPUS-MT `en->id` including model load. The transcript contains the spoken Genesis 1:1-5 text plus the intro and outro speech. This is an offline measurement, not a live streaming latency measurement.
+
+The optional Apple Foundation Models translator took 19.48 s for the same 13 segments through `translate --backend foundation`, including about 3.5 s of first-request model load. Its translations were cleaner on the Genesis verses, but it is slower and not open-weight; see [apple/README.md](apple/README.md).
+
+The capture, translation, and caption pipeline is still offline/file-based. A native live PCM tap and live microphone captioning are not built yet.
 
 ## Licence
 

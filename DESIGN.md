@@ -13,9 +13,9 @@ The owner wants real-time speaker effects for a 16 GB Apple Silicon Mac mini (M1
 - face auto-crop;
 - human-only background removal;
 - a circular audio spectrum around the face or avatar;
-- later-phase per-speaker effects, live captions, translated captions, and dubbing into another audio track.
+- multi-speaker per-speaker effects, live captions, translated captions, and dubbing into another audio track.
 
-The base is the MIT OR Apache-2.0 Isocast studio engine, not OBS. The work must use only open-source code and open-weight models. It must not use commercial feature gates, non-commercial weights, or proprietary SDKs.
+The base is the MIT OR Apache-2.0 Isocast studio engine, not OBS. The default effects path uses only open-source code and open-weight models. Later-phase comparison prototypes may call Apple Vision and Apple Foundation Models on macOS as opt-in experiments, after the open-weight path works; they are not defaults and do not replace the open-weight path.
 
 Goals for this fork:
 
@@ -28,7 +28,7 @@ Goals for this fork:
 Non-goals:
 
 - keeping OBS in the capture or effects path;
-- using Apple Vision or other proprietary model pipelines;
+- making Apple Vision, Foundation Models, or other proprietary model pipelines the default;
 - copying OBS plugin code;
 - shipping a custom app bundle before engine features exist.
 
@@ -69,12 +69,16 @@ The fork therefore adds small engine modules, one feature per slice:
 | Piece | State | Notes |
 | --- | --- | --- |
 | `spectrum` filter | Implemented | Mixer FFT analyzer with 64 log bands, GPU binding 7, WGSL radial bars, glow, palette, and opacity. No data-store band keys yet. |
-| `face_crop` filter | Implemented | YuNet (MIT) via tract, 8 fps default detection, latest-frame-wins worker, eased crop, hold time, and `stage.face.<source>.*` keys. Automatic fallback is handled by the sidecar watcher. |
-| `matte` filter | Implemented | PP-HumanSeg (Apache-2.0) via tract, 192×192 soft mask on GPU binding 9, temporal blend and feather. Hair edges show a halo; a stronger matte model is still a candidate. |
-| Captions and translation | Implemented in `sidecar/` | whisper.cpp `small.en-q5_1` + OPUS-MT `en->id`; writes caption data keys and measured 28.16 s for 73.5 s of audio on the M1. |
-| Avatar fallback | Implemented in `sidecar/` | Polls `stage.face.<source>.found` and toggles scene item visibility with a live setup patch. |
-| Dubbing | Prototype | Chatterbox-TTS-Indonesian (Apache-2.0) renders Indonesian verse audio on CPU; the generated clip is routed to a reading ISO file through `recording.iso.source_audio`. Full live streaming dubbing is unmeasured and slow on CPU. |
-| Audio tap and streaming ASR | Not built | The current caption pipeline reads recorded files; a native PCM tap is still needed for live microphone captions. |
+| `face_crop` filter | Implemented | YuNet (MIT) via tract, 8 fps default detection, latest-frame-wins worker, aspect-correct eased square crop, hold time, and `stage.face.<source>.*` keys. |
+| Circular face mask | Implemented in sample setups | A full-frame `shape_mask` ellipse on the face source, with the item's square rect mapping it to a circle. The face circle and the 64-bar spectrum ring are concentric and match visually. |
+| `matte` filter | Implemented for full-frame scenes | PP-HumanSeg (Apache-2.0) via tract, 192×192 soft mask on GPU binding 9, temporal blend, and feather. Used by the `full` scene only, not by the floating face circle. Hair edges show a halo; a stronger matte or optional Vision backend is still a candidate. |
+| Floating face circle and avatar fallback | Implemented in sidecar + sample setups | `floating.toml` keeps the original video background inside the circle. When the face is lost, the avatar item covers the still-visible source circle; the source keeps being tracked so the face restores in well under a second. |
+| Live toggles | Implemented in sidecar | `isocast-sidecar stage` serves a local panel and API for floating circle, avatar fallback, face crop, full-video background removal, subtitles, dubbing, and dub-replaces-original. |
+| Multi-speaker floating stage | Implemented in sample setup | `multi.toml` has two speakers with separate face crops, circles, audio-reactive rings, caption keys, avatar fallbacks, and dub tracks. `multi-toggles.json` exposes per-speaker and shared toggles. |
+| Captions and translation | Implemented in `sidecar/` | whisper.cpp `small.en-q5_1` + OPUS-MT `en->id`; writes caption data keys and measured 28.16 s for 73.5 s of audio on the M1. Optional Apple Foundation Models translator measured at 19.48 s for the same 13 segments with cleaner verse text. |
+| Dubbing | Prototype | Chatterbox-TTS-Indonesian (Apache-2.0) renders Indonesian verse audio on CPU; the generated clip is routed to ISO files through `recording.iso.source_audio`. Full live streaming dubbing is unmeasured and slow on CPU. |
+| Apple Vision experiment | Prototype, optional | Swift helper measures warm Vision face rectangles at 9.92 ms and accurate person segmentation at 72.27 ms on one 1280×720 frame. Mask quality is close to PP-HumanSeg (0.965 IoU at 0.5 threshold). Not wired into the live compositor yet. |
+| Audio tap and streaming ASR | Not built | The caption pipeline reads recorded files; a native PCM tap and live microphone captions are still needed. |
 
 ## 3. Protocol and data decisions
 
@@ -104,13 +108,14 @@ The fork therefore adds small engine modules, one feature per slice:
   - ASR: Whisper family (MIT) or Rumble-2-Flash (Apache-2.0, Indonesian);
   - MT: Hy-MT2/3-1.8B or OPUS-MT (Apache-2.0);
   - TTS: ZONOS3-Mini or Audio8-TTS-Realistic-Air (Apache-2.0, Indonesian); VelvetVoice/Kokoro for English.
-- Apple Vision, BRIA RMBG, BiRefNet-V2/withoutBG, SAM 3, and non-commercial weights are excluded.
+- Apple Vision and Apple Foundation Models are opt-in later-phase prototypes in `sidecar/apple/`; the default engine filters and translator stay open-weight. BRIA RMBG, BiRefNet-V2/withoutBG, SAM 3, and non-commercial weights are excluded.
 
 ### 3.4 Data and scene contract
 
 - Setup documents hold stable scene/source/filter definitions.
 - Runtime tracker values, FFT bands, captions, and translations use the engine data store or live engine state, not setup revisions.
-- Caption keys use names such as `caption.en` and `caption.id`. Text content items bind to them with `data = "key"`.
+- Caption keys use names such as `caption.en` and `caption.id`; the multi-speaker setup uses `caption.a.en`, `caption.a.id`, `caption.b.en`, and `caption.b.id`. Text content items bind to them with `data = "key"`.
+- Floating circle sources use `face_crop` plus a full-frame `shape_mask` ellipse displayed in a square item; `matte` belongs to full-frame scenes only.
 - Data-store updates stay at or below its coalesced event rate. Per-frame audio bands go through a uniform path, not the data store.
 
 ## 4. Hard-won lessons and revisions
@@ -119,6 +124,9 @@ The fork therefore adds small engine modules, one feature per slice:
 - **2026-12-23:** The owner chose Isocast and asked for a fork or new repository. The fork is `bevry-vibes/isocast-bevry`.
 - **2026-12-23:** Permissions must go through the signed Isocast app. A CLI-spawned daemon is the bundled Isocast Engine helper, so its permission prompts name the app and the grants persist for later runs.
 - **2026-12-23:** Git LFS could not upload to the public fork. The fork now commits 720p proxies and keeps exact originals local. This keeps tests reproducible without a 400 MB unversioned blob.
+- **2026-12-23:** A `shape_mask` circle is circular in source pixels, so stretching a 16:9 source into a square item turned it into a tall ellipse. A full-frame ellipse mask in the 16:9 texture becomes a true circle when the square item stretches the texture; `face_crop` now also keeps equal pixel width and height so faces are not squeezed.
+- **2026-12-23:** Background removal is a full-frame effect, not part of the floating face circle. The floating circle is only a circular face crop over the original background; the `full` scene uses a separate matte source.
+- **2026-12-23:** Hiding the source circle when the face was lost also stopped its face tracker, so restoring a face could stall. Keeping the source circle visible and drawing the avatar above it preserves tracking and gave 0.26–0.51 s recovery in release tests.
 - Isocast browser sources cost about 40% of one core at 1080p30 on M2 in upstream tests. Native FFT, WGSL spectrum, and bound text are the default path.
 - Shared frames are outbound only in stock Isocast. A reverse frame-injection path is not available today.
 
@@ -135,11 +143,9 @@ The fork therefore adds small engine modules, one feature per slice:
 
 ## 6. Open items
 
-- Build and run the stock engine from this fork on the M1.
-- Create a baseline setup from `samples/` and record baseline metrics.
-- Implement the audio analysis bus and radial spectrum filter/source.
-- Implement face tracking and auto-crop.
-- Implement the matte filter.
-- Implement the audio tap and caption/translation/dubbing sidecar.
+- Build the native live PCM audio tap and streaming Whisper/translation so captions do not depend on extracted files.
+- Build live dubbing: streaming TTS, optional additional audio track or replacement, and turn/VAD alignment.
+- Active-speaker routing and diarization for multi-speaker scenes; current `multi.toml` keeps per-speaker tracks but does not auto-switch on who is speaking.
+- Wire optional Apple Vision segmentation into the matte filter behind a persistent helper if the later comparison still favors it; keep PP-HumanSeg as the open-weight default.
+- Measure long-duration (10–15 minute) release CPU/memory and thermal behavior; short 12 s release runs are recorded, long runs are **unmeasured**.
 - Test Isocast Virtual Camera and OBS 33.0.3 compatibility only if needed later.
-- Measure all M1 performance items; all such numbers are currently **unmeasured**.
