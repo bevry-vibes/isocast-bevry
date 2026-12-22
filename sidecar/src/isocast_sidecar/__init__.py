@@ -576,10 +576,12 @@ class LiveAudioTap:
         min_speech_seconds: float = 0.25,
         max_speech_seconds: float = 6.0,
         preroll_seconds: float = 0.25,
+        on_frame: Any = None,
     ) -> None:
         self.isocast = isocast
         self.work = work
         self.on_utterance = on_utterance
+        self.on_frame = on_frame
         self.target = target
         self.threshold = threshold
         self.silence_frames = max(1, int(silence_seconds * 50))
@@ -645,6 +647,8 @@ class LiveAudioTap:
         def feed(frame: Any) -> None:
             nonlocal in_speech, speech_frames, silence_run
             rms = float(np.sqrt(np.mean(frame * frame)))
+            if self.on_frame is not None:
+                self.on_frame(rms)
             speech = rms >= self.threshold
             if not in_speech:
                 preroll.append(frame)
@@ -1276,6 +1280,7 @@ class LiveMultiCaptioner:
         self.target_language = target_language
         self.translator_backend = translator_backend
         self.dub_engine = dub_engine
+        self.vad_threshold = vad_threshold
         self.stopping = threading.Event()
         self.ready = threading.Event()
         self.server: WhisperServer | None = None
@@ -1285,6 +1290,9 @@ class LiveMultiCaptioner:
         self.arbo_by_voice: dict[str, ArboLiveRenderer] = {}
         self.thread: threading.Thread | None = None
         self.dub_thread: threading.Thread | None = None
+        self.active_thread: threading.Thread | None = None
+        self.pending_active: dict[str, Any] | None = None
+        self.pending_active_since = 0.0
         self.dub_queue: queue.Queue[tuple[dict[str, Any], str]] = queue.Queue()
         self.dub_next_at: dict[str, float] = {}
         self.tts_lock = threading.Lock()
@@ -1303,6 +1311,8 @@ class LiveMultiCaptioner:
                 "queue": queue.Queue(maxsize=12),
                 "shown": False,
                 "clear_at": None,
+                "level": 0.0,
+                "last_loud": 0.0,
             }
             speaker["tap"] = LiveAudioTap(
                 isocast,
@@ -1312,6 +1322,7 @@ class LiveMultiCaptioner:
                 threshold=vad_threshold,
                 silence_seconds=vad_silence,
                 max_speech_seconds=vad_max_speech,
+                on_frame=lambda rms, sp=speaker: self.observe(sp, rms),
             )
             self.speakers.append(speaker)
 
@@ -1337,6 +1348,51 @@ class LiveMultiCaptioner:
         self.thread.start()
         self.dub_thread = threading.Thread(target=self._dub_run, name="live-dub", daemon=True)
         self.dub_thread.start()
+        self.active_thread = threading.Thread(target=self._active_run, name="live-active", daemon=True)
+        self.active_thread.start()
+
+    def observe(self, speaker: dict[str, Any], rms: float) -> None:
+        speaker["level"] = rms
+        if rms >= self.vad_threshold:
+            speaker["last_loud"] = time.monotonic()
+
+    def _active_run(self) -> None:
+        while not self.stopping.is_set():
+            time.sleep(0.05)
+            try:
+                now = time.monotonic()
+                speaking = [
+                    (speaker, float(speaker["level"]))
+                    for speaker in self.speakers
+                    if now - float(speaker["last_loud"]) <= 0.30 and float(speaker["level"]) >= self.vad_threshold
+                ]
+                if not speaking:
+                    self.pending_active = None
+                    continue
+                current_target = self.controller.active_target
+                current_entry = next(
+                    ((speaker, level) for speaker, level in speaking if speaker["audio_target"] == current_target),
+                    None,
+                )
+                loudest, loudest_level = max(speaking, key=lambda pair: pair[1])
+                if current_entry is None:
+                    candidate = loudest
+                elif loudest["audio_target"] != current_target and loudest_level > max(self.vad_threshold, current_entry[1] * 1.5):
+                    candidate = loudest
+                else:
+                    candidate = current_entry[0]
+                if candidate["audio_target"] == current_target:
+                    self.pending_active = None
+                    continue
+                if candidate is not self.pending_active:
+                    self.pending_active = candidate
+                    self.pending_active_since = now
+                elif now - self.pending_active_since >= 0.15:
+                    self.controller.set_active_speaker(candidate["audio_target"])
+                    self.pending_active = None
+            except Exception as error:
+                print(f"[live] active speaker failed: {error}", flush=True)
+                time.sleep(0.5)
 
     def _dub_run(self) -> None:
         while not self.stopping.is_set():
@@ -1562,6 +1618,12 @@ class LiveMultiCaptioner:
             self.thread.join(timeout=5)
         if self.dub_thread is not None:
             self.dub_thread.join(timeout=5)
+        if self.active_thread is not None:
+            self.active_thread.join(timeout=2)
+        try:
+            self.controller.set_active_speaker(None)
+        except Exception:
+            pass
         if self.server is not None:
             self.server.close()
             self.server = None
@@ -1587,7 +1649,10 @@ class StageController:
         self.state = {toggle["id"]: bool(toggle.get("default", True)) for toggle in self.toggles}
         self.face_rules = config.get("face_rules", [])
         self.audio_rules = config.get("audio_rules", [])
+        self.active_rules = config.get("active_speakers", [])
         self.face_states: dict[str, bool] = {rule["key"]: False for rule in self.face_rules}
+        self.active_target: str | None = None
+        self.active_applied: tuple[bool, ...] | None = None
         self.lock = threading.RLock()
 
     def say(self, message: str) -> None:
@@ -1670,6 +1735,36 @@ class StageController:
             })
         self.apply_patch({"scenes": [{"id": rule["scene"], "items": items}]})
 
+    def apply_active_patch(self, force: bool = False) -> None:
+        if not self.active_rules:
+            return
+        focus_on = bool(self.state.get("active_speaker_focus", True))
+        active = self.active_target if any(rule["target"] == self.active_target for rule in self.active_rules) else None
+        flags = tuple(bool(focus_on and active is not None and rule["target"] != active) for rule in self.active_rules)
+        if not force and flags == self.active_applied:
+            return
+        self.active_applied = flags
+        items = []
+        for rule, inactive in zip(self.active_rules, flags):
+            for source_id in rule.get("sources", []):
+                items.append({"id": source_id, "filters": [{"id": "dim", "enabled": inactive}]})
+        if items:
+            self.apply_patch({"sources": items})
+
+    def set_active_speaker(self, target: str | None) -> None:
+        with self.lock:
+            if target == self.active_target:
+                return
+            self.active_target = target
+            self.apply_active_patch()
+            label = target
+            if target is not None:
+                for rule in self.active_rules:
+                    if rule["target"] == target:
+                        label = rule.get("label", target)
+                        break
+            self.say(f"[active] speaker={label or 'none'}")
+
     def refresh_faces(self, apply: bool = True) -> bool:
         changed = False
         for rule in self.face_rules:
@@ -1688,6 +1783,7 @@ class StageController:
             for toggle in self.toggles:
                 self.apply_toggle_patch(toggle["id"], self.state[toggle["id"]])
             self.apply_audio_rules()
+            self.apply_active_patch(force=True)
             self.refresh_faces(apply=True)
 
     def set_toggle(self, toggle_id: str, on: bool) -> dict[str, Any]:
@@ -1700,6 +1796,8 @@ class StageController:
             for rule in self.face_rules:
                 if toggle_id in (rule.get("gate"), rule.get("fallback_toggle")):
                     self.apply_face_rule(rule, bool(self.face_states.get(rule["key"], False)))
+            if toggle_id == "active_speaker_focus":
+                self.apply_active_patch()
             self.say(f"toggle {toggle_id}={'on' if on else 'off'}")
             return self.snapshot()
 
@@ -1720,6 +1818,7 @@ class StageController:
                 {"key": rule["key"], "found": bool(self.face_states.get(rule["key"], False))}
                 for rule in self.face_rules
             ],
+            "active": self.active_target,
         }
 
     def poll_faces(self) -> None:

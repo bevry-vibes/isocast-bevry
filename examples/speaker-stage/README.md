@@ -84,7 +84,7 @@ The sample setup is a test composition, not a performance recommendation. Use `/
 
 The stock `samples/speaker-sample-720p.m4v` used for speaker A has near-silent audio (RMS about 0.005), so its captions are empty unless another audio-bearing fixture is used. In a two-speaker live validation run, pointing speaker A at the reading sample made both shared-backend caption/dub tracks work.
 
-`multi-toggles.json` exposes `floating_face_a`, `floating_face_b`, `avatar_fallback_a`, `avatar_fallback_b`, shared `face_crop`, shared caption toggles, `dubbing`, and `dub_replaces_original`, plus a `live` list that starts one live caption/dub track each for `speaker-a`/`dub-a` and `speaker-b`/`dub-b`. Start its panel on another port:
+`multi-toggles.json` exposes `floating_face_a`, `floating_face_b`, `avatar_fallback_a`, `avatar_fallback_b`, shared `face_crop`, shared caption toggles, `active_speaker_focus`, `dubbing`, and `dub_replaces_original`, plus a `live` list that starts one live caption/dub track each for `speaker-a`/`dub-a` (voice `nina`) and `speaker-b`/`dub-b` (voice `omar`). Each speaker and ring source also has a disabled `dim` color-correction filter; while live audio is active on one source, StageController enables `dim` on the other speaker's circle and ring so the person speaking stays bright and the other is muted to about 72% opacity and lower saturation. `active_speaker_focus` toggles this emphasis; when no live pipeline runs or all sources are silent, nobody is dimmed. Start its panel on another port:
 
 ```sh
 cd sidecar

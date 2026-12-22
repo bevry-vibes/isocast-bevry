@@ -13,7 +13,7 @@ each utterance synthesizes in tens of milliseconds.
   [ARBO-TEAM/arboTTS](https://github.com/ARBO-TEAM/arboTTS) v3.1.0 (`frontend/normalizer.py`,
   `g2p.py`, `phonemizer.py`, `lexicon.py`, `en_lexicon.py` and `LICENSE`). Only the text
   normalizer and bilingual grapheme-to-phoneme code is included; `arbotts/__init__.py` is a
-  minimal package shim so the upstream import path inside `phonemizer.py` keeps working.
+  minimal package shim so the upstream import path inside `phonemizer.py` keeps working. The upstream import-time `config/phonemes.json` auto-export was removed from `g2p.py` so loading the helper does not write into the caller's working directory.
 - Weights are **not** committed. `arbotts_tts_service.py` downloads them on first use into
   `ISOCAST_ARBOTTS_DIR` or `~/.cache/isocast/arbotts` and verifies SHA-256 before loading.
 

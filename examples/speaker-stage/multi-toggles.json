@@ -250,6 +250,11 @@
       }
     },
     {
+      "id": "active_speaker_focus",
+      "label": "Dim the inactive speaker and ring while someone speaks",
+      "default": true
+    },
+    {
       "id": "dubbing",
       "label": "Indonesian dubbing audio for both speakers",
       "default": false,
@@ -308,6 +313,24 @@
       "id_key": "caption.b.id",
       "dub_source": "dub-b",
       "dub_voice": "omar"
+    }
+  ],
+  "active_speakers": [
+    {
+      "target": "speaker-a",
+      "label": "Speaker A",
+      "sources": [
+        "speaker-a",
+        "ring-a"
+      ]
+    },
+    {
+      "target": "speaker-b",
+      "label": "Speaker B",
+      "sources": [
+        "speaker-b",
+        "ring-b"
+      ]
     }
   ]
 }

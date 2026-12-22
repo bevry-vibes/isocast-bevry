@@ -15,6 +15,7 @@ restart_on_activate = false
 filters = [
   { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
   { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
+  { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
 [[sources]]
@@ -26,6 +27,7 @@ restart_on_activate = false
 filters = [
   { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
   { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
+  { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
 [[sources]]
@@ -43,6 +45,7 @@ width = 600
 height = 600
 filters = [
   { id = "spectrum", kind = "spectrum", audio_source = "speaker-a", bars = 64, inner_radius = 0.74, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.95 },
+  { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
 [[sources]]
@@ -53,6 +56,7 @@ width = 600
 height = 600
 filters = [
   { id = "spectrum", kind = "spectrum", audio_source = "speaker-b", bars = 64, inner_radius = 0.74, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#8ef5c5", color_high = "#ffcf6c", opacity = 0.95 },
+  { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
 [[sources]]

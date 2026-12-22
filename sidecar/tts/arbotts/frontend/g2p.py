@@ -164,9 +164,3 @@ def save_vocab_config(config_path: str | Path = "config/phonemes.json") -> None:
     with open(p, "w", encoding="utf-8") as f:
         json.dump({"vocab": UNIFIED_VOCAB, "size": len(UNIFIED_VOCAB)}, f, indent=2, ensure_ascii=False)
 
-
-# Auto-export phonemes.json on import if config directory exists
-try:
-    save_vocab_config()
-except Exception:
-    pass

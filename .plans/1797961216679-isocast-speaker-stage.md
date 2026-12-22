@@ -81,7 +81,7 @@ Proceed with the Isocast option instead of OBS. Fork Isocast, keep the owner-pro
 - [x] Add `multi-toggles.json` and verify all toggles plus per-speaker avatar loss and recovery in release mode (speaker B restored in 0.51 s while speaker A kept its face circle).
 - [x] Record clean release run: 12.0 s, 360 frames each for SPEAKER-A-iso.mov/SPEAKER-B-iso.mov (then named -dub) and program, 0 dropped frames, 0 audio dropouts, about 39–43% of one CPU core, 208–218 MB RSS.
 - [x] Add multi-speaker live tracks: `multi-toggles.json` `live` entries share one Whisper server and one OPUS-MT model across per-speaker audio taps, caption keys, and dub sources. Verified both speakers producing captions and generated WAV clips with both sources carrying the reading sample audio.
-- [ ] Active-speaker routing and diarization; current multi-speaker layout keeps all speakers visible and mixes their tracks.
+- [x] Per-source active-speaker emphasis: `LiveAudioTap` reports per-frame RMS, `LiveMultiCaptioner` selects the loudest speaking source with 1.5× lead hysteresis and 0.15 s confirmation, and StageController enables the inactive speakers' `dim` color-correction filters (`active_speaker_focus` toggle in `multi-toggles.json`). Verified release runs in both directions (`multi-active-a.jpg`, `multi-active-b.jpg`) with 0 drops, and A→B switching in a two-source temp run. Shared-mic diarization remains future work (requires one audio source per speaker today).
 
 ### Phase 6 — Later-phase model comparison
 
