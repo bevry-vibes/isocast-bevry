@@ -1,6 +1,89 @@
-/target
-.DS_Store
-/dist
-/.isocast.lock
+# 2026 December 22
+# https://github.com/bevry/base
+
+# System Files
+**/.DS_Store
+
+# Temp Files
+**/.docpad.db
+**/*.log
+**/*.cpuprofile
+**/*.heapsnapshot
+.temp/
+
+# Editor Files
+.c9/
+.vscode/
+
+# Yarn Files
+.yarn/*
+!.yarn/releases
+!.yarn/plugins
+!.yarn/sdks
+!.yarn/versions
+.pnp.*
+.pnp/
+
+# Private Files
+.env
+.dev.vars
+.idea
+.cake_task_cache
+
+# Build Caches
+build/
+dist/
+bower_components/
+node_modules/
+.next/
+.wrangler/
+target/
+.build/
+.swiftpm/
+DerivedData/
+
+# Python Caches
 __pycache__/
+*.pyc
+
+# Agent State
+.crush/
+.zcode/
+.codewhale/
+.kilo/
+
+# -------------------------------------
+# CDN Inclusions, Git Exclusions
+
+# Build Outputs
+**/out.*
+**/*.out.*
+**/out/
+**/output/
+*compiled*
+edition*/
+coffeejs/
+coffee/
+es5/
+es2015/
+esnext/
+docs/
+
+# =====================================
+# CUSTOM
+
+# Documentation is tracked in this bevry-vibes fork.
+!docs/
+!docs/**
+
+# Upstream Isocast local state.
+/target
+/.isocast.lock
 *.py[co]
+
+# Local test output and scratch files.
+.temp/
+.samples-out/
+
+# Full-resolution copies of the owner samples stay local: public forks cannot upload new Git LFS objects and GitHub caps files at 100 MB.
+samples/originals/

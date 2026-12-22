@@ -2,6 +2,8 @@
 
 **A free, open-source OBS alternative for Mac, Linux and Windows that records every source as its own file, and that AI agents can run.**
 
+**Bevry fork:** this fork adds the Isocast Speaker Stage effects for face auto-crop, human-only background removal, a circular audio spectrum, captions, and dubbing. Read [DESIGN.md](DESIGN.md) for the fork architecture and decisions. Inherited upstream Isocast code is licensed under MIT or Apache 2.0. New work in this fork is licensed under the Reciprocal Public License 1.5.
+
 Isocast is a screen recorder and streaming app for macOS on Apple silicon
 and for Linux (Ubuntu 24.04 and Debian 12), with an early preview for
 Windows. It works like OBS, with
@@ -469,3 +471,7 @@ Building from source, how it works inside, and how to contribute:
 [CONTRIBUTING.md](.github/CONTRIBUTING.md). Licensed under
 [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE); third-party licences
 are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+
+## Fork license
+
+The upstream Isocast code is licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). New work in this fork, including the Speaker Stage effects, fork documentation, samples, and test tooling, is licensed under the [Reciprocal Public License 1.5](LICENSE.md).

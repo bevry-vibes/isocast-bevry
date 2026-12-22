@@ -1,0 +1,132 @@
+Assisted-by: OpenCode · DeepSeek V4.1 Flash <opencode-opencodego-deepseekv41flash@local>
+
+# DESIGN.md — Isocast Speaker Stage (Bevry fork)
+
+**Status:** evergreen design reference · last revised 2026-12-23 · fork of <https://github.com/anomalyco/isocast>
+
+This document records what is true now, why it is true, and what would make the fork revisit a decision. It is not a changelog. Dated work lives in [`.plans/`](.plans/).
+
+## 1. Problem and goals
+
+The owner wants real-time speaker effects for a 16 GB Apple Silicon Mac mini (M1). The effects are:
+
+- face auto-crop;
+- human-only background removal;
+- a circular audio spectrum around the face or avatar;
+- later-phase per-speaker effects, live captions, translated captions, and dubbing into another audio track.
+
+The base is the MIT OR Apache-2.0 Isocast studio engine, not OBS. The work must use only open-source code and open-weight models. It must not use commercial feature gates, non-commercial weights, or proprietary SDKs.
+
+Goals for this fork:
+
+- keep an Isocast-native path that records, streams, and composites locally on source media and live devices;
+- add a small native effects spine where stock Isocast has no equivalent;
+- test every effect with the owner-provided samples in `samples/`;
+- keep the fork rebaseable on upstream `anomalyco/isocast`;
+- record measured M1 results and mark unmeasured items clearly.
+
+Non-goals:
+
+- keeping OBS in the capture or effects path;
+- using Apple Vision or other proprietary model pipelines;
+- copying OBS plugin code;
+- shipping a custom app bundle before engine features exist.
+
+## 2. Architecture
+
+| Part | Choice | Reason |
+| --- | --- | --- |
+| Base engine | Fork of `anomalyco/isocast` at commit `60d13ab` (v0.0.12) | MIT OR Apache-2.0, Rust, wgpu compositor, scenes as data, ISO recording, multi-canvas, CLI, and MCP. |
+| Local fork | `bevry-vibes/isocast-bevry` | Keeps upstream reachable as `upstream`; new work stays in this fork under RPL-1.5. |
+| App for real runs | Installed signed Isocast 0.0.12 at `/Applications/Isocast.app` | Isocast Engine holds the macOS TCC grants and turns the setup into captures and outputs. |
+| Permissions | Isocast Engine (`dev.isocast.isocastd`): Screen Recording, Camera, Microphone, System Audio Recording granted 2026-12-23 | Task-specific app holds the grants. No terminal or harness receives broad permissions. |
+| Test fixtures | `samples/speaker-sample-720p.m4v`, `samples/genesis-reading-720p.m4v`, `samples/avatar.jpeg` | Owner-provided real face, avatar, and English reading for repeatable tests. Committed 720p proxies keep files under GitHub's 100 MB cap; full originals stay local in ignored `samples/originals/`. |
+| Control plane | Isocast CLI, JSON-RPC, MCP, setup documents, and data store | One method table drives the app, tests, and agents. Runtime values stay out of setup history. |
+| Effect pipeline | Planned native engine modules: audio analysis bus, radial spectrum, tracked camera, matte filter, audio tap, and stream-audio source | Stock Isocast lacks these features. Process plugins cannot open cameras or inject video frames today. |
+| Language sidecars | External local processes with explicit grants; start with the recorded sample, then add a native audio tap | Keeps heavy ASR, MT, and TTS models out of the wgpu hot path and keeps the compositor stable. |
+| OBS | Retired from the capture and effects path | The owner chose Isocast. A virtual-camera bridge is optional later. |
+
+### 2.1 Why the native spine exists
+
+Stock Isocast 0.0.12 has:
+
+- a wgpu compositor and built-in WGSL `shader` filters and transitions;
+- a 48 kHz mixer with built-in filters, RNNoise noise suppression, sidechain filters, and WebAssembly audio filters;
+- data-bound text, setup revisions, history, and undo;
+- ISO recording per source on one clock, NLE export, and multiple canvases;
+- shared-frame output to native clients;
+- no face detector, person matte, FFT bands, raw PCM tap, or video plugin-source injection.
+
+The fork therefore adds small engine modules, one feature per slice:
+
+1. **Audio analysis bus and radial spectrum.** Compute FFT bands in the mixer, pass them to a WGSL radial visualizer, and expose throttled band data to clients.
+2. **Tracked camera / auto-crop.** Run an open-weight face detector at reduced rate, smooth the crop, apply a GPU crop, and publish face state to the data store.
+3. **Matte filter.** Run an open-weight person segmentation model and composite soft alpha over Isocast backgrounds.
+4. **Captions and dubbing.** Add a read-only PCM audio tap, then run local ASR, MT, and TTS sidecars; write caption keys to the data store and a dubbed track to a new audio source.
+
+## 3. Protocol and data decisions
+
+### 3.1 Permissions
+
+- The signed Isocast release app is the task-specific app for recording permissions.
+- On 2026-12-23, `isocast permissions --json` reports `screen_recording`, `camera`, `microphone`, and `system_audio` all `granted`.
+- If Screen Recording changes, run `isocast permissions --open screen_recording` and `isocast restart`.
+- Use sample media under `samples/` for automated tests. Media sources do not need capture permissions.
+- Starting Isocast Virtual Camera may ask the user to activate the Camera Extension. Do not automate that approval.
+
+### 3.2 Samples and privacy
+
+- The sample files live in `samples/` with a manifest in `samples/README.md`.
+- Public forks cannot upload new Git LFS objects. The repository stores 720p H.264/AAC proxies under 100 MB each; the exact originals stay local in ignored `samples/originals/`. The avatar stays a normal Git file.
+- Copy the transcripts from `samples/genesis-1-1-to-5.txt`.
+- Do not edit originals or proxies. Keep generated media, model weights, and caches outside the repository.
+
+### 3.3 Licences
+
+- Inherited upstream Isocast code keeps MIT OR Apache-2.0.
+- New fork code, docs, and automation are RPL-1.5.
+- Model choices must be open-weight and commercially usable. Current shortlist:
+  - face crop: YuNet (MIT) or MediaPipe Face Detector (Apache-2.0);
+  - matte: MediaPipe SelfieSegmenter, PP-HumanSeg, or MODNet (all Apache-2.0); RVM is GPL-3.0-only and stays optional outside the core;
+  - ASR: Whisper family (MIT) or Rumble-2-Flash (Apache-2.0, Indonesian);
+  - MT: Hy-MT2/3-1.8B or OPUS-MT (Apache-2.0);
+  - TTS: ZONOS3-Mini or Audio8-TTS-Realistic-Air (Apache-2.0, Indonesian); VelvetVoice/Kokoro for English.
+- Apple Vision, BRIA RMBG, BiRefNet-V2/withoutBG, SAM 3, and non-commercial weights are excluded.
+
+### 3.4 Data and scene contract
+
+- Setup documents hold stable scene/source/filter definitions.
+- Runtime tracker values, FFT bands, captions, and translations use the engine data store or live engine state, not setup revisions.
+- Caption keys use names such as `caption.en` and `caption.id`. Text content items bind to them with `data = "key"`.
+- Data-store updates stay at or below its coalesced event rate. Per-frame audio bands go through a uniform path, not the data store.
+
+## 4. Hard-won lessons and revisions
+
+- **2026-12-22:** The first proposal was OBS-first. Field constraints, GPL plugin boundaries, and the lack of clean source-mask and audio-injection paths led to an Isocast-first proposal in `docs/research/isocast-proposal.md`.
+- **2026-12-23:** The owner chose Isocast and asked for a fork or new repository. The fork is `bevry-vibes/isocast-bevry`.
+- **2026-12-23:** Permissions must go through the signed Isocast app. A CLI-spawned daemon is the bundled Isocast Engine helper, so its permission prompts name the app and the grants persist for later runs.
+- **2026-12-23:** Git LFS could not upload to the public fork. The fork now commits 720p proxies and keeps exact originals local. This keeps tests reproducible without a 400 MB unversioned blob.
+- Isocast browser sources cost about 40% of one core at 1080p30 on M2 in upstream tests. Native FFT, WGSL spectrum, and bound text are the default path.
+- Shared frames are outbound only in stock Isocast. A reverse frame-injection path is not available today.
+
+## 5. Decision register
+
+| Decision | Reason | Reopen when |
+| --- | --- | --- |
+| Fork Isocast instead of a separate plugin monorepo | Native effects need camera frames, dynamic uniforms, mixer access, and output integration that plugins cannot reach today. | Upstream ships plugin video sources with frame injection and audio taps. |
+| Retire OBS | Owner directive; Isocast gives permissive code, scenes as data, ISO, multi-canvas, and CLI/MCP. | A hard OBS-only requirement appears and the virtual-camera bridge fails. |
+| Native Rust/WGSL effects spine | Keeps latency and sync in the compositor; avoids GPL plugin code and browser CPU cost. | Upstream accepts equivalent features or a mature plugin tier covers them. |
+| RPL-1.5 for new work, upstream licences for inherited code | Follows Bevry licence policy without removing upstream terms. | Owner changes the licence policy. |
+| Committed 720p proxies; originals local | Public forks cannot upload new Git LFS objects, and GitHub caps files at 100 MB. | A non-fork release needs full-resolution fixtures, or LFS works. |
+| Start with sample media, then live devices | Samples are deterministic and need no capture permissions; live camera tests follow after the pipeline is stable. | Sample tests no longer represent capture edge cases. |
+
+## 6. Open items
+
+- Build and run the stock engine from this fork on the M1.
+- Create a baseline setup from `samples/` and record baseline metrics.
+- Implement the audio analysis bus and radial spectrum filter/source.
+- Implement face tracking and auto-crop.
+- Implement the matte filter.
+- Implement the audio tap and caption/translation/dubbing sidecar.
+- Test Isocast Virtual Camera and OBS 33.0.3 compatibility only if needed later.
+- Measure all M1 performance items; all such numbers are currently **unmeasured**.

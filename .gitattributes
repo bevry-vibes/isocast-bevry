@@ -1,3 +1,13 @@
+# 2024 January 3
+# https://github.com/bevry/base
+
+# never modify any line ending in any file, disregarding all nonsense from eol, autocrlf, renormalize, safecrlf, usecrlfattr, allBinary
+* -text
+
+# =====================================
+# CUSTOM
+
+# Upstream Isocast archive and line-ending rules.
 # The public repository and CI snapshots both come from git archive.
 /AGENTS.md export-ignore
 /CLAUDE.md export-ignore
