@@ -577,11 +577,19 @@ class LiveAudioTap:
         max_speech_seconds: float = 6.0,
         preroll_seconds: float = 0.25,
         on_frame: Any = None,
+        on_partial: Any = None,
+        partial_interval: float = 0.9,
+        partial_min_seconds: float = 0.9,
     ) -> None:
         self.isocast = isocast
         self.work = work
         self.on_utterance = on_utterance
         self.on_frame = on_frame
+        self.on_partial = on_partial
+        self.partial_interval_frames = max(1, int(partial_interval * 50))
+        self.partial_min_frames = max(1, int(partial_min_seconds * 50))
+        self.partials = 0
+        self.speaking = False
         self.target = target
         self.threshold = threshold
         self.silence_frames = max(1, int(silence_seconds * 50))
@@ -618,6 +626,28 @@ class LiveAudioTap:
         in_speech = False
         speech_frames: list[Any] = []
         silence_run = 0
+        next_partial_at = 0
+
+        def write_raw(path: Path, frames: list[Any]) -> None:
+            audio = np.concatenate(frames)
+            pcm16 = (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2")
+            with wave.open(str(path), "wb") as sink:
+                sink.setnchannels(1)
+                sink.setsampwidth(2)
+                sink.setframerate(48000)
+                sink.writeframes(pcm16.tobytes())
+
+        def emit_partial(frames: list[Any]) -> None:
+            if self.on_partial is None or self.stopping.is_set():
+                return
+            self.partials += 1
+            path = utterance_dir / f"partial-{id(self)}-{self.partials:05d}.wav"
+            write_raw(path, frames)
+            total = sum(len(frame) for frame in frames)
+            try:
+                self.on_partial(path, float(total) / 48000.0)
+            except Exception:
+                path.unlink(missing_ok=True)
 
         def emit(frames: list[Any]) -> None:
             if len(frames) < self.min_frames:
@@ -645,7 +675,7 @@ class LiveAudioTap:
             self.on_utterance(path, float(len(audio)) / 48000.0)
 
         def feed(frame: Any) -> None:
-            nonlocal in_speech, speech_frames, silence_run
+            nonlocal in_speech, speech_frames, silence_run, next_partial_at
             rms = float(np.sqrt(np.mean(frame * frame)))
             if self.on_frame is not None:
                 self.on_frame(rms)
@@ -654,15 +684,24 @@ class LiveAudioTap:
                 preroll.append(frame)
                 if speech:
                     in_speech = True
+                    self.speaking = True
                     speech_frames = list(preroll)
                     preroll.clear()
                     silence_run = 0
+                    next_partial_at = len(speech_frames) + self.partial_min_frames
                 return
             speech_frames.append(frame)
             if speech:
                 silence_run = 0
             else:
                 silence_run += 1
+            if (
+                self.on_partial is not None
+                and silence_run < int(0.2 * 50)
+                and len(speech_frames) >= next_partial_at
+            ):
+                next_partial_at = len(speech_frames) + self.partial_interval_frames
+                emit_partial(speech_frames)
             if silence_run >= self.silence_frames or len(speech_frames) >= self.max_frames:
                 if silence_run > 0 and silence_run < len(speech_frames):
                     keep = min(silence_run, int(0.15 * 50))
@@ -673,8 +712,10 @@ class LiveAudioTap:
                 if not self.stopping.is_set():
                     emit(utterance)
                 in_speech = False
+                self.speaking = False
                 speech_frames = []
                 silence_run = 0
+                next_partial_at = 0
 
         try:
             while not self.stopping.is_set():
@@ -973,10 +1014,14 @@ class LiveCaptioner:
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
         vad_max_speech: float = 6.0,
+        partial_interval: float = 0.9,
     ) -> None:
         self.isocast = isocast
         self.controller = controller
         self.work = work
+        self.partial_interval = partial_interval
+        self.partials: queue.Queue[tuple[Path, float, int]] = queue.Queue()
+        self.publish_seq = 0
         self.whisper_model = whisper_model
         self.whisper_url = whisper_url
         self.audio_target = audio_target
@@ -1000,6 +1045,8 @@ class LiveCaptioner:
             threshold=vad_threshold,
             silence_seconds=vad_silence,
             max_speech_seconds=vad_max_speech,
+            on_partial=self.enqueue_partial if partial_interval > 0 else None,
+            partial_interval=partial_interval if partial_interval > 0 else 0.9,
         )
         self.server: WhisperServer | None = None
         self.translator: OpusTranslator | None = None
@@ -1028,6 +1075,83 @@ class LiveCaptioner:
             except queue.Full:
                 pass
             print("[live] utterance queue full; dropped oldest", flush=True)
+
+    def enqueue_partial(self, path: Path, duration: float) -> None:
+        try:
+            self.partials.put_nowait((path, duration, self.publish_seq))
+        except queue.Full:
+            try:
+                stale = self.partials.get_nowait()
+                stale[0].unlink(missing_ok=True)
+            except queue.Empty:
+                pass
+            try:
+                self.partials.put_nowait((path, duration, self.publish_seq))
+            except queue.Full:
+                path.unlink(missing_ok=True)
+
+    def latest_partial(self) -> tuple[Path, float, int] | None:
+        latest: tuple[Path, float, int] | None = None
+        while True:
+            try:
+                candidate = self.partials.get_nowait()
+            except queue.Empty:
+                break
+            if latest is not None:
+                latest[0].unlink(missing_ok=True)
+            latest = candidate
+        if latest is None:
+            return None
+        if latest[2] != self.publish_seq or self.stopping.is_set():
+            latest[0].unlink(missing_ok=True)
+            return None
+        return latest
+
+    def drain_partials(self) -> None:
+        while True:
+            try:
+                item = self.partials.get_nowait()
+            except queue.Empty:
+                return
+            item[0].unlink(missing_ok=True)
+
+    def _process_partial(self, path: Path, duration: float, seq: int) -> None:
+        wav16 = path.with_name(path.stem + "-16k.wav")
+        try:
+            afconvert = subprocess.run(
+                ["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(path), str(wav16)],
+                check=True,
+                capture_output=True,
+                timeout=10,
+            )
+            if afconvert.returncode != 0:
+                return
+            started = time.perf_counter()
+            text = self.server.transcribe(wav16) if self.server else ""
+            asr_ms = (time.perf_counter() - started) * 1000.0
+            if not text or self.seq_changed(seq):
+                return
+            translation, mt_ms = self._translate(text)
+            if self.seq_changed(seq):
+                return
+            isocast_data_set(self.isocast, self.en_key, text)
+            if translation:
+                isocast_data_set(self.isocast, self.id_key, translation)
+            self.shown = True
+            self.clear_at = time.monotonic() + max(2.0, min(6.0, duration + 2.0))
+            print(
+                f"[live] partial dur={duration:.2f}s asr={asr_ms:.0f}ms mt={mt_ms:.0f}ms "
+                f"en={text!r} id={translation!r}",
+                flush=True,
+            )
+        except Exception as error:
+            print(f"[live] partial failed: {error}", flush=True)
+        finally:
+            path.unlink(missing_ok=True)
+            wav16.unlink(missing_ok=True)
+
+    def seq_changed(self, seq: int) -> bool:
+        return self.publish_seq != seq or self.stopping.is_set()
 
     def start(self) -> None:
         self.audio.start()
@@ -1197,11 +1321,17 @@ class LiveCaptioner:
             return
         while not self.stopping.is_set():
             try:
-                wav, duration = self.utterances.get(timeout=0.1)
+                wav, duration = self.utterances.get_nowait()
             except queue.Empty:
+                partial = self.latest_partial()
+                if partial is not None:
+                    self._process_partial(*partial)
+                    continue
                 if self.clear_at is not None and time.monotonic() >= self.clear_at:
                     self._clear_captions()
+                time.sleep(0.04)
                 continue
+            self.drain_partials()
             try:
                 asr_started = time.perf_counter()
                 text = self.server.transcribe(wav) if self.server else ""
@@ -1211,6 +1341,7 @@ class LiveCaptioner:
                     continue
                 translation, mt_ms = self._translate(text)
                 try:
+                    self.publish_seq += 1
                     isocast_data_set(self.isocast, self.en_key, text)
                     if translation:
                         isocast_data_set(self.isocast, self.id_key, translation)
@@ -1235,6 +1366,9 @@ class LiveCaptioner:
         self.audio.stop()
         if self.thread is not None:
             self.thread.join(timeout=5)
+        self.drain_partials()
+        for stale in (self.work / "utterances").glob("partial-*-16k.wav"):
+            stale.unlink(missing_ok=True)
         if self.dub_thread is not None:
             self.dub_thread.join(timeout=5)
         if self.server is not None:
@@ -1270,10 +1404,12 @@ class LiveMultiCaptioner:
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
         vad_max_speech: float = 6.0,
+        partial_interval: float = 0.9,
     ) -> None:
         self.isocast = isocast
         self.controller = controller
         self.work = work
+        self.partial_interval = partial_interval
         self.whisper_model = whisper_model
         self.whisper_url = whisper_url
         self.source_language = source_language
@@ -1313,6 +1449,8 @@ class LiveMultiCaptioner:
                 "clear_at": None,
                 "level": 0.0,
                 "last_loud": 0.0,
+                "partials": queue.Queue(maxsize=4),
+                "seq": 0,
             }
             speaker["tap"] = LiveAudioTap(
                 isocast,
@@ -1323,6 +1461,12 @@ class LiveMultiCaptioner:
                 silence_seconds=vad_silence,
                 max_speech_seconds=vad_max_speech,
                 on_frame=lambda rms, sp=speaker: self.observe(sp, rms),
+                on_partial=(
+                    (lambda path, duration, sp=speaker: self.enqueue_partial(sp, path, duration))
+                    if partial_interval > 0
+                    else None
+                ),
+                partial_interval=partial_interval if partial_interval > 0 else 0.9,
             )
             self.speakers.append(speaker)
 
@@ -1340,6 +1484,82 @@ class LiveMultiCaptioner:
             except queue.Full:
                 pass
             print(f"[live:{speaker['name']}] utterance queue full; dropped oldest", flush=True)
+
+    def enqueue_partial(self, speaker: dict[str, Any], path: Path, duration: float) -> None:
+        target: queue.Queue[tuple[Path, float, int]] = speaker["partials"]
+        item = (path, duration, int(speaker["seq"]))
+        try:
+            target.put_nowait(item)
+        except queue.Full:
+            try:
+                stale = target.get_nowait()
+                stale[0].unlink(missing_ok=True)
+            except queue.Empty:
+                pass
+            try:
+                target.put_nowait(item)
+            except queue.Full:
+                path.unlink(missing_ok=True)
+
+    def latest_partial_for(self, speaker: dict[str, Any]) -> tuple[Path, float, int] | None:
+        latest: tuple[Path, float, int] | None = None
+        while True:
+            try:
+                candidate = speaker["partials"].get_nowait()
+            except queue.Empty:
+                break
+            if latest is not None:
+                latest[0].unlink(missing_ok=True)
+            latest = candidate
+        if latest is None:
+            return None
+        if latest[2] != speaker["seq"] or self.stopping.is_set():
+            latest[0].unlink(missing_ok=True)
+            return None
+        return latest
+
+    def drain_partials_for(self, speaker: dict[str, Any]) -> None:
+        while True:
+            try:
+                item = speaker["partials"].get_nowait()
+            except queue.Empty:
+                return
+            item[0].unlink(missing_ok=True)
+
+    def _process_partial(self, speaker: dict[str, Any], path: Path, duration: float, seq: int) -> None:
+        wav16 = path.with_name(path.stem + "-16k.wav")
+        try:
+            subprocess.run(
+                ["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(path), str(wav16)],
+                check=True,
+                capture_output=True,
+                timeout=10,
+            )
+            started = time.perf_counter()
+            text = self.server.transcribe(wav16) if self.server else ""
+            asr_ms = (time.perf_counter() - started) * 1000.0
+            if not text or speaker["seq"] != seq or self.stopping.is_set():
+                return
+            mt_started = time.perf_counter()
+            translation = self._translate(text)
+            mt_ms = (time.perf_counter() - mt_started) * 1000.0
+            if speaker["seq"] != seq or self.stopping.is_set():
+                return
+            isocast_data_set(self.isocast, speaker["en_key"], text)
+            if translation:
+                isocast_data_set(self.isocast, speaker["id_key"], translation)
+            speaker["shown"] = True
+            speaker["clear_at"] = time.monotonic() + max(2.0, min(6.0, duration + 2.0))
+            print(
+                f"[live:{speaker['name']}] partial dur={duration:.2f}s asr={asr_ms:.0f}ms mt={mt_ms:.0f}ms "
+                f"en={text!r} id={translation!r}",
+                flush=True,
+            )
+        except Exception as error:
+            print(f"[live:{speaker['name']}] partial failed: {error}", flush=True)
+        finally:
+            path.unlink(missing_ok=True)
+            wav16.unlink(missing_ok=True)
 
     def start(self) -> None:
         for speaker in self.speakers:
@@ -1577,6 +1797,7 @@ class LiveMultiCaptioner:
                         self._clear(speaker)
                     continue
                 worked = True
+                self.drain_partials_for(speaker)
                 try:
                     asr_started = time.perf_counter()
                     text = self.server.transcribe(wav) if self.server else ""
@@ -1588,6 +1809,7 @@ class LiveMultiCaptioner:
                     translation = self._translate(text)
                     mt_ms = (time.perf_counter() - mt_started) * 1000.0
                     try:
+                        speaker["seq"] = int(speaker["seq"]) + 1
                         isocast_data_set(self.isocast, speaker["en_key"], text)
                         if translation:
                             isocast_data_set(self.isocast, speaker["id_key"], translation)
@@ -1606,9 +1828,17 @@ class LiveMultiCaptioner:
                 except Exception as error:
                     print(f"[live:{speaker['name']}] segment failed: {error}", flush=True)
             if not worked:
-                time.sleep(0.05)
+                for speaker in self.speakers:
+                    partial = self.latest_partial_for(speaker)
+                    if partial is not None:
+                        self._process_partial(speaker, *partial)
+                        worked = True
+                        break
+            if not worked:
+                time.sleep(0.04)
         for speaker in self.speakers:
             self._clear(speaker)
+            self.drain_partials_for(speaker)
 
     def stop(self) -> None:
         self.stopping.set()
@@ -1965,6 +2195,7 @@ def command_stage(args: argparse.Namespace) -> int:
             "vad_threshold": args.vad_threshold,
             "vad_silence": args.vad_silence,
             "vad_max_speech": args.vad_max_speech,
+            "partial_interval": args.partial_interval,
         }
         configured = config.get("live")
         if isinstance(configured, list) and configured:
@@ -2058,6 +2289,7 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--vad-threshold", type=float, default=0.02)
     stage.add_argument("--vad-silence", type=float, default=0.45)
     stage.add_argument("--vad-max-speech", type=float, default=6.0)
+    stage.add_argument("--partial-interval", type=float, default=0.9, help="Seconds between interim (partial) caption updates while someone is speaking; 0 disables partials.")
     stage.set_defaults(func=command_stage)
     return parser
 
