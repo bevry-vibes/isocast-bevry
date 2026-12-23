@@ -98,9 +98,11 @@ rejected, including typos inside a transition.
 | `recording.marker` | `{"label":"Intro"}` |
 | `streaming.start`, `.stop`, `.toggle` | `{}`; use the profile's configured service |
 | `studio.toggle`, `transition.take` | `{}` |
+| `cover.on`, `cover.off`, `cover.toggle` | `{}` |
 | `scene.switch`, `scene.preview` | `{"scene":"scene-id"}` |
 | `scene.switch_index`, `scene.preview_index` | `{"index":1}` (one-based current scene order) |
 | `item.show`, `.hide`, `.toggle` | `{"scene":"scene-id","item":"item-id"}` |
+| `source.zoom_to_mouse` | `{"source":"screen-source-id"}`; in, or out again (macOS) |
 | `audio.mute`, `.unmute`, `.toggle`, `.push_to_talk`, `.push_to_mute` | `{"source":"audio-source-id"}` |
 | `transition.set`, `.take_with` | `{"transition":{"kind":"fade","duration_ms":300}}` |
 | `program.screenshot` | `{"path":"/absolute/new-file.png"}` |
@@ -165,6 +167,33 @@ while a cut is pending. Cut steps are 50 ms when every file is 60 fps,
 100 ms with a 30 fps file, and up to 1 s with odd rates. The streaming output
 is never paused. See [getting-started.md](getting-started.md) for what a
 pause does to the files.
+
+The cover's keys have a worker of their own, so hiding everything never waits
+for another action (a stream starting, a library switching). See
+[streaming.md](streaming.md#cover-hide-everything-at-once).
+
+## The app's own shortcuts
+
+These work while the app's window is in front, and can't be reassigned. Each
+menu shows the ones it has.
+
+| Mac | Windows, Linux | Does |
+|---|---|---|
+| ⌘K | Ctrl+K | Search: type to do or find anything in the app |
+| ⌘, | Ctrl+, | Settings |
+| ⌘F | Ctrl+F | In Settings, search the settings (⌘K does the same there) |
+| ⇧⌘N | Ctrl+Shift+N | Add Scene |
+| ⇧⌘A | Ctrl+Shift+A | Add Source |
+| ⌘Z, ⇧⌘Z | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, Redo |
+
+In Search, ↑ ↓, Page Up and Page Down choose a row, Return does it and Escape
+closes. Control-N and Control-P move too on the Mac, and Control-K still cuts
+to the end of the line. Rows show the profile's hotkeys beside the app's own.
+
+A profile's hotkeys keep working while Search is open, unless they are keys
+that type (the keypad's, without a modifier). `hotkeys_set` refuses ⌘K and
+Ctrl+K, so none can take Search's shortcut. What Search lists, and why its
+rows never toggle, is in [app.md](app.md#search).
 
 ## API and client integration
 
@@ -232,6 +261,8 @@ daemon rather than guessing which old settings to restore.
 ```
 
 Settings > Hotkeys edits the current profile and records physical key chords.
+They are saved as they are set, whatever Apply, OK and Cancel do with the
+other pages. Typing an action or a source in Settings' search finds its rows.
 The native app's focused-key bridge forwards `hotkeys_input` with
 `{"keys":"media_play_pause","phase":"press"}` and then `release`, on
 the **same persistent socket**. Send releases on window blur too. Closing

@@ -30,7 +30,13 @@ impl ApiCall {
         if pairing && request.get("params").is_some() {
             request["params"] = json!("[pairing material omitted]");
         }
-        let request = Redactor::default().value(&request);
+        // Classify chat before redaction can change the method name:
+        // its response must never reach the payload logger.
+        let request = if request["method"] == "chat_read" {
+            json!({"method":"chat_read"})
+        } else {
+            Redactor::default().value(&request)
+        };
         Self {
             started: Instant::now(),
             request,
@@ -131,7 +137,7 @@ impl Drop for PeerClosed {
 }
 
 pub fn event(event: &Event) {
-    if matches!(event, Event::Levels { .. }) {
+    if matches!(event, Event::Levels { .. } | Event::ChatChanged { .. }) {
         return;
     }
     let fields = serde_json::to_value(event).unwrap_or_default();
@@ -481,7 +487,7 @@ pub fn bug_report(daemon: &Daemon, params: &BugReportParams) -> Result<BugReport
         json!({"environment":{"os":doctor.machine.os,"hardware":doctor.machine,"gpu":gpu}, "permissions":{"capture":permissions}, "devices":devices})
     };
     let snapshot = json!({"environment":platform["environment"],"permissions":platform["permissions"],"devices":platform["devices"],
-        "doctor":doctor,"status":status,"setup":live,"library":library,"profile":profile,"plugins":daemon.plugins.list(),
+        "doctor":doctor,"status":status,"setup":isocast_protocol::to_json(live).unwrap_or_default(),"library":library,"profile":profile,"plugins":daemon.plugins.list(),
         "diagnostics":isocast_diagnostics::health(),"build":{"version":env!("CARGO_PKG_VERSION"),"commit":env!("ISOCAST_BUILD_COMMIT"),"profile":env!("ISOCAST_BUILD_PROFILE"),"arch":std::env::consts::ARCH}});
     isocast_diagnostics::bundle::generate(params, snapshot, &folders, credentials).map_err(error)
 }

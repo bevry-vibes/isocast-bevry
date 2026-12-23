@@ -281,6 +281,7 @@ impl Platform for LinuxPlatform {
                 ScreenTarget::Display {
                     display: &display.display,
                     source: id,
+                    hidden: &[],
                 },
                 canvas,
             ))),
@@ -457,6 +458,14 @@ impl Platform for LinuxPlatform {
         sink: VideoSink<Frame>,
     ) -> Result<(Capture, CaptureFormat)> {
         portal::capture(target, fps, ten_bit, cursor, sink)
+    }
+    fn request_screen_frame(&self, capture: &Capture) {
+        if let Capture::X11(capture) = capture {
+            capture.refresh();
+        }
+    }
+    fn screen_time_confirmed(frame: &Frame) -> bool {
+        !frame.has_estimated_time()
     }
     fn capture_paused(capture: &Capture) -> bool {
         matches!(capture, Capture::X11(c) if c.paused())

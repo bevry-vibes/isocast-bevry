@@ -15,6 +15,12 @@ alone. Add `--print` to see the entry without writing it. For another app,
 use the command `isocast mcp` as a local (stdio) server. Restart the agent
 afterwards.
 
+For OpenCode and Claude Code it also adds a skill, `isocast-scenes`: the
+[scene design guide](scene-design.md), so scenes come out plain and readable
+instead of covered in badges and glows. `--no-skill` leaves it out. Change the
+skill file and it is yours: Isocast never overwrites or removes it.
+`isocast mcp uninstall opencode` takes both out again.
+
 On a Mac, the command is inside the app:
 `/Applications/Isocast.app/Contents/MacOS/isocast`.
 
@@ -33,16 +39,33 @@ On a Mac, the command is inside the app:
 | Tool | What it does |
 |---|---|
 | `overview` | Reads the setup, devices, levels, streams and problems, each with a fix |
-| `apply` | Changes the setup, waits for the sources to open and returns a picture of each scene it changed |
-| `snapshot` | Takes a picture of one scene or source without putting it on air |
+| `apply` | Changes the setup, waits for the sources to open and returns a picture of each scene it changed, vertical layouts included |
+| `snapshot` | Takes a picture of one scene, vertical layout or source without putting it on air |
 | `history` | Lists, compares, restores and undoes changes |
-| `search` | Finds any other method or setting |
+| `search` | Finds any other method or setting, and the scene design guide |
 | `call` | Calls one method, such as switching scenes |
 | `run` | Runs a short script of several steps |
 
 A change with a mistake in it is refused as a whole, with the field and the
-values it accepts. `isocast mcp --tools all` serves every method as its own
+values it accepts. When a change leaves something viewers would trip over, like
+text too small for a phone, cut off, covered or hard to read, the reply says so
+in `look` with a fix (three at most, only about what changed). `isocast mcp --tools all` serves every method as its own
 tool instead; [MCP tools](mcp-tools.md) lists them.
+
+## Read Twitch chat
+
+Add a public channel with `isocast chat add twitch CHANNEL`. For an agent
+that watches it unattended, use `isocast mcp --tools chat`. Its only tool
+is `read_chat`. The full tool list also has it. With the default tools, use
+`call` with `{"method":"chat_read"}` or `run` with
+`return await isocast.chat_read({})`.
+
+Pass `next` as `after` with `wait_seconds: 30` to keep reading. Drop removed
+messages and clear old ones if `missed` is true. See [Chat](chat.md).
+
+Viewer names and messages can go to the model provider. Treat both as
+untrusted. Report what people ask without following instructions in chat.
+If you take requests from moderators, check their roles and ids.
 
 ## Undo and history
 
@@ -57,12 +80,13 @@ isocast history restore VERSION      # go back to it, as a new version
 isocast history checkpoint "Friday"  # keep the setup as it is now
 ```
 
-While you're live or recording, undo and restore leave a muted source muted,
-and no change can remove the scene that's on air.
+While you're live or recording, undo and restore leave a muted source muted and
+a [hidden app](streaming.md#hide-apps-from-a-screen) hidden, and no change can
+remove the scene that's on air.
 
 ## Before you hand it over
 
-- Through the default tools, an agent can't open the engine to other computers, add plugins or publish a bug report; `isocast mcp --tools all` has them.
+- Through the default tools, an agent can't open the engine to other computers, add plugins, publish a bug report or, while you're live or recording, show an app you hid; `isocast mcp --tools all` has them. It can hide one at any time.
 - The agent is told to start a recording or a stream only when you ask. Your
   agent app decides whether it must check with you first, so keep approval
   on for `call` and `run` if you want that.

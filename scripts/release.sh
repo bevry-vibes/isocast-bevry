@@ -5,7 +5,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 root="$PWD"
-app_target="${ISOCAST_APP_TARGET:-isocast-ui}" # Native default; one-line UI switch.
+app_target="${ISOCAST_APP_TARGET:-isocast-rune}" # Native default; one-line UI switch.
 identity="${ISOCAST_SIGN_IDENTITY:-Developer ID Application: Ryan Vogel (9G68SMNHEU)}"
 keychain="${ISOCAST_SIGN_KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}"
 target="${CARGO_TARGET_DIR:-$root/target}"
@@ -65,7 +65,7 @@ Developer ID builds embed the virtual camera extension and need its two Develope
 provisioning profiles: ISOCAST_ENGINE_PROFILE (dev.isocast.isocastd, System Extension
 capability) and ISOCAST_CAMERA_PROFILE (dev.isocast.isocastd.camera); defaults
 ~/.config/isocast-release-secrets/isocast-{engine,camera}.provisionprofile.
-ISOCAST_APP_TARGET selects isocast-ui (default), isocast-rune or isocast-app (retired web app).
+ISOCAST_APP_TARGET selects isocast-rune (default), isocast-ui (Bevry Slint app) or isocast-app (retired web app).
 Notarization uses the login keychain profile isocast-notary. Waits report progress
 every 20s; submission ids are saved for safe resume. Never publishes or pushes git.
 CI: ISOCAST_SIGN_KEYCHAIN/ISOCAST_SIGN_IDENTITY select the temporary signing key;
@@ -95,9 +95,15 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$app_target" in
-    isocast-ui|isocast-rune) app_executable=isocast-ui ;;
+    isocast-rune) app_executable=isocast-ui ;;
+    isocast-ui) app_executable=isocast-ui ;;
     isocast-app) app_executable=isocast-app ;;
-    *) die 'ISOCAST_APP_TARGET: choose isocast-ui, isocast-rune or isocast-app' ;;
+    *) die 'ISOCAST_APP_TARGET: choose isocast-rune, isocast-ui or isocast-app' ;;
+esac
+case "$app_target" in
+    isocast-rune) plist_source=crates/isocast-rune/Info.plist ;;
+    isocast-ui) plist_source=crates/isocast-ui/Info.plist ;;
+    isocast-app) plist_source=crates/isocast-app/bundle/Info.plist ;;
 esac
 [ "$ad_hoc" = 0 ] || { [ "$draft:$notarize:$runtime" = 0:0:0 ] || die 'finalization refuses ad-hoc artifacts'; }
 [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die 'build on an Apple-silicon Mac'
@@ -242,7 +248,7 @@ run env MACOSX_DEPLOYMENT_TARGET=14.0 sh scripts/build-camera-extension.sh "$cam
 run ditto "$camera_work/$camera_id.systemextension" "$extension"
 run python3 -c 'import plistlib,sys
 from pathlib import Path
-app,engine,version,executable,build_version,bundle_id,feed,key,engine_executable,lsenv=sys.argv[1:]
+app,engine,version,executable,build_version,bundle_id,feed,key,engine_executable,lsenv,plist_source=sys.argv[1:]
 usage={"NSCameraUsageDescription":"Isocast records cameras and capture cards into your scenes and recordings.",
        "NSMicrophoneUsageDescription":"Isocast records microphones and audio interfaces into your scenes and recordings.",
        "NSScreenCaptureUsageDescription":"Isocast captures the displays, windows and desktop audio you select for scenes and recordings.",
@@ -256,7 +262,7 @@ usage={"NSCameraUsageDescription":"Isocast records cameras and capture cards int
        # of docs/remote-engines.md), declared as Local Network privacy asks.
        "NSBonjourServices":["_isocast._tcp"]}
 for source,dest,identifier,name,binary in [
-    ("crates/isocast-ui/Info.plist" if executable=="isocast-ui" else "crates/isocast-app/bundle/Info.plist",app,bundle_id,"Isocast",executable),
+    (plist_source,app,bundle_id,"Isocast",executable),
     ("crates/isocast-daemon/Info.plist",engine,"dev.isocast.isocastd","Isocast Engine",engine_executable)]:
     p=plistlib.loads(Path(source).read_bytes())
     p.update(usage)
@@ -279,7 +285,7 @@ ext=Path(engine,"Contents/Library/SystemExtensions/dev.isocast.isocastd.camera.s
 p=plistlib.loads(ext.read_bytes())
 p.update(CFBundleShortVersionString=version,CFBundleVersion=build_version)
 ext.write_bytes(plistlib.dumps(p))' "$app" "$engine" "$version" "$app_executable" "$build_version" "$bundle_id" "$feed_url" "$sparkle_key" \
-    "$engine_executable" "${update_test:+${ISOCAST_UPDATE_TEST_ENV:-}}"
+    "$engine_executable" "${update_test:+${ISOCAST_UPDATE_TEST_ENV:-}}" "$plist_source"
 run xcrun actool "$root/crates/isocast-app/bundle/Isocast.icon" --compile "$app/Contents/Resources" \
     --platform macosx --minimum-deployment-target 14.0 --app-icon Isocast \
     --output-partial-info-plist "$output/work/icon.plist"

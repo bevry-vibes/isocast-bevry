@@ -1004,6 +1004,16 @@ impl Filters {
         self.shader_frames.retain(|(id, _), _| keep_shader(id));
     }
 
+    /// Forget every picture kept from earlier frames: those render delays
+    /// hold back, and what shaders feed on. They start again from the next.
+    pub(crate) fn forget_pictures(&mut self) {
+        if let Some(delays) = &mut self.delays {
+            delays.clear();
+        }
+        self.shader_feedback.clear();
+        self.shader_frames.clear();
+    }
+
     /// Release per-source WGSL shader feedback textures, frame counters, and
     /// cached pipeline entries (including failed ones) for sources and shader
     /// files no longer referenced by the active setup (leaving scene filter
@@ -2029,6 +2039,32 @@ pub fn output_size(filters: &[Filter], size: (u32, u32)) -> (u32, u32) {
         .fold(size, |size, filter| {
             pass(&filter.kind, size, &Clock::ZERO).map_or(size, |pass| pass.size)
         })
+}
+
+/// Where a point of a picture of `size` is once `filters` (all enabled) cut
+/// and resized it, both in fractions of the picture: a scale, then an
+/// offset, across and down.
+pub(crate) fn placed_by(filters: &[Filter], mut size: (u32, u32)) -> [[f64; 2]; 2] {
+    let [mut scale, mut offset] = [[1.0; 2], [0.0; 2]];
+    for filter in filters {
+        let cut = match &filter.kind {
+            FilterKind::CropPad(settings) => crop_pad(settings, size),
+            kind @ (FilterKind::Scaling(_) | FilterKind::Scroll(_)) => {
+                size = pass(kind, size, &Clock::ZERO).map_or(size, |pass| pass.size);
+                continue;
+            }
+            _ => continue,
+        };
+        let [.., x, y] = cut.params[0].map(f64::from);
+        let axes = [(size.0, cut.size.0, x), (size.1, cut.size.1, y)];
+        for (i, (whole, kept, from)) in axes.into_iter().enumerate() {
+            let grown = f64::from(whole) / f64::from(kept);
+            scale[i] *= grown;
+            offset[i] = offset[i] * grown - from / f64::from(kept);
+        }
+        size = cut.size;
+    }
+    [scale, offset]
 }
 
 /// The pass that runs `kind` on a picture of `size` at `clock`; `None` if

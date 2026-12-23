@@ -28,9 +28,9 @@ use isocast_engine::capacity;
 use isocast_engine::critical::{Critical, Transaction};
 use isocast_engine::data::DataStore;
 use isocast_engine::record::{
-    DEFAULT_SLOTS, Engine as LiveEngineOf, EngineEvent, FrameFeed, JpegFrame, OnEngineEvent,
-    PcmFeed, RecordOptions, SessionControl, SharedEvent, SharedFeed, SplitTake, expand_home,
-    interrupted_note, interrupted_sessions,
+    DEFAULT_SLOTS, Engine as LiveEngineOf, EngineEvent, FrameFeed, JpegFrame, MarkerRefused,
+    OnEngineEvent, PcmFeed, RecordOptions, SessionControl, SharedEvent, SharedFeed, SplitTake,
+    expand_home, interrupted_note, interrupted_sessions,
 };
 use isocast_engine::stream::{KEY_ENV, LEGACY_KEY_SERVICE, OnChange, Stream};
 use isocast_engine::{Platform, ScreenTarget};
@@ -54,7 +54,7 @@ use isocast_protocol::obs::{self, Imported};
 use isocast_protocol::stream::{
     MAIN_DESTINATION, STREAM_SERVICES, StreamService, StreamSettings, canvas_key_account,
 };
-use isocast_protocol::{Canvas, CanvasId, Issue, PROGRAM, Setup, SourceKind, Transition};
+use isocast_protocol::{Canvas, CanvasId, Issue, PROGRAM, Setup, SourceKind, Transition, counted};
 use isocast_surfaces::{Exporter, Surface, Token};
 
 /// How long `start` waits for devices to open and files to be created.
@@ -94,17 +94,23 @@ use platform::{NativePlatform, native};
 mod agent;
 mod callers;
 mod canvases;
+mod chat;
+mod cover;
+mod cues;
 mod data;
 mod debug;
 mod diagnostics;
 mod governor;
+mod hidden_apps;
 mod history;
 mod hotkeys;
 #[cfg(windows)]
 mod isolated;
 mod library;
 mod machine;
+mod mic_watch;
 mod nle;
+mod on_air;
 mod optimize;
 mod platform;
 mod plugins;
@@ -114,12 +120,14 @@ mod recovery;
 mod remote;
 mod replay;
 mod roots;
+mod show_log;
 mod store;
 mod streams;
 mod templates;
 mod virtual_camera;
 mod websocket;
 mod whep;
+mod zoom;
 
 static PARENT_OWNED: AtomicBool = AtomicBool::new(false);
 
@@ -150,12 +158,40 @@ fn usage() -> String {
     lines.join("\n")
 }
 
+/// The variables the user documentation names. Those for tests and debugging
+/// stay out.
+fn environment() -> String {
+    let mut lines = vec![
+        "Environment (read when it starts):",
+        "  ISOCAST_SOCKET=PATH         Listen here: an engine apart from your own",
+        "  ISOCAST_SETUP=PATH          Keep the setup here (else beside the socket)",
+        "  ISOCAST_PLUGINS=DIR         Keep plugins here (else beside the socket)",
+        "  ISOCAST_OBS_FOLDER=DIR      Import from OBS settings in this folder",
+        "  ISOCAST_STREAM_KEY=KEY      Use this stream key, for local testing",
+        "  ISOCAST_WEBSOCKET_PASSWORD=PASSWORD",
+        "                              Use this obs-websocket password, not the stored one",
+    ];
+    if cfg!(target_os = "macos") {
+        lines.extend([
+            "  ISOCAST_CALIBRATION=on|off  Measure this Mac's encoders by itself, or never",
+            "  ISOCAST_CRASH_SAFE=0        Write files the old way: a crash loses more",
+        ]);
+    }
+    if cfg!(target_os = "linux") {
+        lines.extend([
+            "  ISOCAST_OPENH264=PATH       Use this OpenH264 library",
+            "  ISOCAST_SECRET_STORE=file   Keep keys in files, not the keyring",
+        ]);
+    }
+    lines.join("\n")
+}
+
 fn run_option(mode: &std::ffi::OsStr, args: &[std::ffi::OsString]) -> ExitCode {
     #[cfg(target_os = "macos")]
     use isocast_platform_macos::virtual_camera;
     match (mode.to_str(), args) {
         (Some("--version" | "-V"), []) => println!("isocastd {}", env!("CARGO_PKG_VERSION")),
-        (Some("--help" | "-h"), []) => println!("{}", usage()),
+        (Some("--help" | "-h"), []) => println!("{}\n\n{}", usage(), environment()),
         (Some("--build-identity"), []) => {
             if serde_json::to_writer(std::io::stdout().lock(), &callers::build_identity()).is_err()
             {
@@ -250,6 +286,16 @@ fn main() -> ExitCode {
         Ok((_lock, listener)) => {
             isocast_diagnostics::ready();
             isocast_diagnostics::diagnostic!("isocastd listening on {}", socket.display());
+            #[cfg(windows)]
+            match isocast_platform_windows::ensure_normal_priority() {
+                Ok(Some(was)) => isocast_diagnostics::diagnostic!(
+                    "isocastd: raised process priority from {was} to normal"
+                ),
+                Ok(None) => {}
+                Err(error) => isocast_diagnostics::diagnostic!(
+                    "warn"; "isocastd: could not raise process priority to normal: {error:#}"
+                ),
+            }
             let daemon = Arc::new(Daemon::default());
             #[cfg(windows)]
             let _workspace_owner = match isolated::register() {
@@ -290,11 +336,16 @@ fn main() -> ExitCode {
                 }
                 PARENT_OWNED.store(true, Ordering::SeqCst);
             }
+            // First: whatever an engine starts for after this is covered.
+            daemon.load_cover(cover::path());
             daemon.load_setup();
+            daemon.resume_on_air(on_air::path());
+            daemon.configure_chat();
             daemon.start_history();
             daemon.load_machine();
             daemon.recover_recordings();
             daemon.recover_streams();
+            daemon.start_show_log();
             #[cfg(windows)]
             if _workspace_owner.is_none() {
                 isolated::sweep(&daemon);
@@ -302,11 +353,14 @@ fn main() -> ExitCode {
             daemon.load_data();
             daemon.load_projectors();
             diagnostics::start(&daemon);
+            daemon.recover_cues(isocast_protocol::api::setup_path().with_extension("cues.json"));
             start_plugins(&daemon);
             daemon.websocket.load(&daemon);
             daemon.remote.load(&daemon);
             let saver = daemon.clone();
             thread::spawn(move || saver.contain("setup saver", || saver.save_live_changes()));
+            let keeper = daemon.clone();
+            thread::spawn(move || keeper.contain("on-air saver", || keeper.keep_on_air()));
             // On Ctrl-C, SIGTERM or SIGHUP, finish the files before exiting.
             let on_signal = daemon.clone();
             let handler = ctrlc::set_handler(move || {
@@ -465,6 +519,11 @@ fn start_plugins(daemon: &Arc<Daemon>) {
     daemon.plugins.start(plugins::Hooks {
         publish: Box::new(move |event| {
             if let Some(daemon) = publish.upgrade() {
+                // Plugin changes are published after dropping registry entries.
+                // Never call back into daemon state from Scope::revoke itself.
+                if matches!(event, Event::PluginChanged { .. }) {
+                    daemon.drop_revoked_plugin_cues();
+                }
                 daemon.publish(event);
             }
         }),
@@ -597,11 +656,23 @@ fn handle(
             audit.response(&refused);
             continue;
         }
+        // A snapshot can spend a long time in GPU readback and compression.
+        // Sample before choosing the scene; validate again at the wire.
+        let program = request.as_ref().is_ok_and(|request| match &request.method {
+            Method::Snapshot(params) => {
+                params.source.is_none() && params.scene.is_none() && !params.preview
+            }
+            Method::Frame(params) => {
+                matches!(CanvasId::from_target(&params.target), Some((_, false)))
+            }
+            _ => false,
+        });
+        let generation = program.then(|| (daemon.cover.gate.times(), daemon.cover.on()));
         let pairing_reply = matches!(
             request.as_ref().map(|request| &request.method),
             Ok(Method::RemotePairBegin)
         );
-        let _caller = scope.as_ref().map(|scope| PluginCaller::set(&scope.id));
+        let _caller = scope.as_ref().map(PluginCaller::set);
         let _entered = callers::enter(caller.clone());
         let response = match request {
             Ok(Request {
@@ -696,7 +767,7 @@ fn handle(
             Ok(request) => {
                 let shutdown = request.method == Method::Shutdown;
                 let if_idle = request.method == Method::ShutdownIfIdle;
-                let response = daemon.call(request);
+                let response = daemon.call_connected(request, Some(&writer));
                 if shutdown || (if_idle && response.error.is_none()) {
                     daemon.graceful_shutdown();
                     writeln!(writer, "{}", serde_json::to_string(&response)?)?;
@@ -720,14 +791,45 @@ fn handle(
         if let (Some(method), Some(error)) = (&refusable, &response.error) {
             daemon.note_refusal(&caller, method, error);
         }
-        let bytes = serde_json::to_vec(&response)?;
+        let mut bytes = serde_json::to_vec(&response)?;
+        let output = if generation.is_some() && response.error.is_none() {
+            Some(program_writer(daemon, &writer, "a program snapshot")?)
+        } else {
+            None
+        };
+        let _write = if let (Some(output), Some((generation, covered))) = (&output, generation) {
+            // Off does not advance the generation, but can change the
+            // scene a snapshot names while its picture is being read.
+            let Some(write) = output
+                .begin(generation)
+                .filter(|_| daemon.cover.on() == covered)
+            else {
+                let error = Response::err(
+                    response.id,
+                    failed(anyhow::anyhow!(
+                        "Cover changed during capture; ask again for a program frame"
+                    )),
+                );
+                audit.response(&error);
+                writeln!(writer, "{}", serde_json::to_string(&error)?)?;
+                continue;
+            };
+            Some(write)
+        } else {
+            None
+        };
         if pairing_reply && response.error.is_none() {
             audit.value(serde_json::json!({"pairing":"opened"}));
         } else {
             audit.response_bytes(&response, bytes.len());
         }
-        writer.write_all(&bytes)?;
-        writer.write_all(b"\n")?;
+        if output.is_some() {
+            bytes.push(b'\n');
+            write_program(&mut writer, &bytes)?;
+        } else {
+            writer.write_all(&bytes)?;
+            writer.write_all(b"\n")?;
+        }
     }
 }
 
@@ -767,6 +869,46 @@ fn stream_audio(
         }
     };
     let _ = writer.shutdown(std::net::Shutdown::Both);
+    result
+}
+
+/// Keep the guard until TLS has drained its plaintext and encrypted
+/// queues. Normal TLS shutdown deliberately preserves accepted bytes;
+/// a stalled program writer needs to discard them instead.
+fn program_writer(
+    daemon: &Daemon,
+    writer: &UnixStream,
+    name: &'static str,
+) -> std::io::Result<isocast_engine::cover::CoverOutput> {
+    let cut = writer.try_clone()?;
+    Ok(daemon.cover.gate.output(
+        name,
+        Some(Box::new(move || match &cut {
+            UnixStream::Tls(stream) => stream.abort(),
+            UnixStream::Local(stream) => {
+                // Named-pipe shutdown cancels both directions, then joins
+                // outstanding OS operations. Never do that on the panic key.
+                #[cfg(windows)]
+                if let Ok(pipe) = stream.try_clone() {
+                    let _ = thread::Builder::new()
+                        .spawn(move || pipe.shutdown(std::net::Shutdown::Both));
+                }
+                #[cfg(not(windows))]
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        })),
+    ))
+}
+
+/// An ordinary close drains accepted TLS bytes, even after a short
+/// write. On a media error discard that queue before releasing the guard.
+fn write_program(writer: &mut UnixStream, bytes: &[u8]) -> std::io::Result<()> {
+    let result = writer.write_all(bytes).and_then(|()| writer.flush());
+    if result.is_err()
+        && let UnixStream::Tls(stream) = writer
+    {
+        stream.abort();
+    }
     result
 }
 
@@ -821,11 +963,29 @@ fn stream_frames(
     });
     // A client that stops reading without leaving is let go.
     writer.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let output = feed
+        .is_program()
+        .then(|| program_writer(daemon, &writer, "a program preview"))
+        .transpose()?;
     let mut kept = std::time::Instant::now();
     let result = loop {
         match feed.records.recv_timeout(Duration::from_millis(250)) {
-            Ok(record) => {
-                if let Err(err) = writer.write_all(&record) {
+            Ok((generation, record)) => {
+                if let Some(output) = &output {
+                    if let Some(write) = output.begin(generation) {
+                        if let Err(err) = write_program(&mut writer, &record) {
+                            break Err(err);
+                        }
+                        // The record type follows the four-byte length.
+                        if matches!(
+                            record[4],
+                            isocast_protocol::api::frames::KEY_FRAME
+                                | isocast_protocol::api::frames::FRAME
+                        ) {
+                            write.shown();
+                        }
+                    }
+                } else if let Err(err) = writer.write_all(&record) {
                     break Err(err);
                 }
             }
@@ -896,6 +1056,10 @@ fn stream_shared_frames(
         }
     });
     writer.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let output = feed
+        .program
+        .then(|| program_writer(daemon, &writer, "a program projector"))
+        .transpose()?;
     // The ring offered and not yet fetched.
     let mut offered: Option<Token> = None;
     let mut kept = std::time::Instant::now();
@@ -933,18 +1097,37 @@ fn stream_shared_frames(
                 }))
             }
             Ok(SharedEvent::Frame {
+                cover,
                 generation,
                 slot,
                 time,
                 revision,
                 layout_generation,
-            }) => Some(shared::Event::Frame(shared::Frame {
-                generation,
-                slot,
-                time: time.as_nanos().max(0) as u64,
-                revision,
-                layout_generation,
-            })),
+                zoomed,
+            }) => {
+                let event = shared::Event::Frame(shared::Frame {
+                    generation,
+                    slot,
+                    time: time.as_nanos().max(0) as u64,
+                    revision,
+                    layout_generation,
+                    zoomed,
+                });
+                if let Some(output) = &output {
+                    if let Some(write) = output.begin(cover) {
+                        if let Err(err) = send(&mut writer, &event) {
+                            break Err(err);
+                        }
+                        write.shown();
+                    } else {
+                        // The client never saw this slot and cannot release it.
+                        feed.control().release(generation, slot);
+                    }
+                    None
+                } else {
+                    Some(event)
+                }
+            }
             Ok(SharedEvent::End(why)) => {
                 let _ = send(&mut writer, &shared::Event::End(why));
                 break Ok(());
@@ -1134,6 +1317,7 @@ struct Daemon {
     live_save: Mutex<Option<(u64, Arc<Setup>, store::Target)>>,
     live_saved: Condvar,
     history: history::History,
+    show_log: show_log::ShowLog,
     /// Connections watching events.
     watchers: Mutex<Vec<Watcher>>,
     /// isocastd's processor use, for `status`.
@@ -1142,10 +1326,21 @@ struct Daemon {
     plugins: plugins::Registry,
     /// The data store bound text shows (`data_*`).
     data: data::Data,
+    chat: chat::Chat,
+    /// Whether viewers see the cover (`cover`), for every engine it starts.
+    cover: cover::Runtime,
+    /// What is on air, kept for the engine after a crash.
+    on_air: on_air::Runtime,
+    /// Which screens are zoomed to the mouse (`mouse_zoom`), likewise.
+    zoom: zoom::Runtime,
     /// Held while a recording picks its project folder and while a project
     /// is renamed, so a rename never races a recording into it.
     projects: Mutex<()>,
     hotkeys: hotkeys::HotkeyRuntime,
+    /// Live audio alert detector (talking while muted, dead mic, silent program).
+    mic_watch: mic_watch::MicWatch,
+    /// Actions waiting for their moment (`cue_*`).
+    cues: cues::Cues,
     shutting_down: AtomicBool,
     /// Serialize process shutdown with idle engine teardown, including
     /// native workers no longer reachable through `state.engine`.
@@ -1252,6 +1447,8 @@ struct State {
     /// The id the next session gets, and the id of the last that ended.
     next_session: u64,
     ended_session: u64,
+    /// Advances when the first recording or stream of a show starts.
+    output_run: u64,
     /// The live setup; revision 0 until one is applied.
     setup: Option<Setup>,
     revision: u64,
@@ -1276,6 +1473,9 @@ struct State {
     /// final status), by destination id, the main one first; the vertical
     /// canvas's after, as `vertical:<id>` (see `streams::slot`).
     streams: Vec<(String, streams::Output)>,
+    /// A stop cue targets a canvas's entire batch, not an individual
+    /// destination. A new start on that canvas changes the batch.
+    stream_starts: BTreeMap<CanvasId, u64>,
     /// `stream_start` calls getting the engine ready for streams that
     /// aren't in `streams` yet; the engine mustn't idle out under them.
     streams_starting: u32,
@@ -1283,6 +1483,8 @@ struct State {
     stream_reported: streams::ReportedMap,
     /// Temporary push-key overrides, never persisted.
     hotkey_holds: HashMap<String, (String, bool)>,
+    /// Apps hidden in a source that went while someone was watching.
+    hidden_while_watched: Vec<isocast_protocol::HiddenApp>,
 }
 
 impl State {
@@ -1363,8 +1565,8 @@ fn recovery_check(
         .find(|e| e.fault_kind != VideoFaultKind::RolloverAckWait);
     let mut detail = match last {
         Some(e) => format!(
-            "{which} take: {} incident(s); scope={}, owner_id={:?}, state={}, fault_kind={}; slots [{}, {}) at {} fps ({} unavailable): {}",
-            recovery.incident_count,
+            "{which} take: {}; scope={}, owner_id={:?}, state={}, fault_kind={}; slots [{}, {}) at {} fps ({} unavailable): {}",
+            counted(recovery.incident_count, "incident"),
             json!(e.scope),
             e.owner_id,
             json!(e.state),
@@ -1501,12 +1703,17 @@ trait LiveEngine: Send + Sync {
     fn update(&self, setup: &Setup, revision: u64) -> Result<(), String>;
     fn info(&self) -> EngineInfo;
     fn levels(&self) -> Vec<isocast_protocol::api::AudioLevel>;
+    fn take_extra_program_peaks(&self) -> Vec<(CanvasId, Option<f64>)> {
+        Vec::new()
+    }
     fn silent_sources(&self) -> std::collections::HashSet<String>;
     fn reconcile_gen(&self) -> u64;
     fn wait_sources(&self, ids: &[String], min_gen: u64, timeout: Duration) -> bool;
     fn wait_levels(&self, timeout: Duration);
     fn program_failure(&self) -> Option<String>;
     fn canvas_stopped(&self, canvas: CanvasId) -> Option<String>;
+    /// Since when the program has shown source `id`, if it does.
+    fn on_air_since(&self, id: &str) -> Option<Time>;
     fn control(&self) -> Arc<SessionControl>;
     fn set_preview(&self, scene: Option<String>);
     /// Close source `id` and reopen it as the setup has it; false if a
@@ -1597,6 +1804,10 @@ trait LiveEngine: Send + Sync {
     ) -> Result<Option<(u32, f64)>, String>;
     /// The scene on air on `canvas`.
     fn canvas_scene(&self, canvas: CanvasId) -> Option<String>;
+    /// The cover resolved by this canvas. No resolved scene means black.
+    fn cover_scene(&self, _canvas: CanvasId) -> Option<Arc<str>> {
+        None
+    }
     /// Stage `scene` (or none) in `canvas`'s preview.
     fn set_canvas_preview(&self, canvas: CanvasId, scene: Option<String>) -> Result<(), String>;
     /// Where layout put every item on `canvas`, once the scenes are
@@ -1617,6 +1828,9 @@ trait LiveEngine: Send + Sync {
         stream: Option<&StreamSettings>,
         on_change: isocast_engine::replay::OnChange,
     ) -> Result<isocast_engine::replay::ReplayBuffer>;
+    /// Wait for a covered frame of everything running (see
+    /// [`isocast_engine::record::Engine::wait_covered`]).
+    fn wait_covered(&self, limit: Duration) -> isocast_engine::cover::CoverShown;
     fn stop(&self);
 }
 
@@ -1631,6 +1845,10 @@ impl<P: Platform<SharedSurface = Surface>> LiveEngine for LiveEngineOf<P> {
 
     fn levels(&self) -> Vec<isocast_protocol::api::AudioLevel> {
         LiveEngineOf::levels(self)
+    }
+
+    fn take_extra_program_peaks(&self) -> Vec<(CanvasId, Option<f64>)> {
+        LiveEngineOf::take_extra_program_peaks(self)
     }
 
     fn silent_sources(&self) -> std::collections::HashSet<String> {
@@ -1655,6 +1873,10 @@ impl<P: Platform<SharedSurface = Surface>> LiveEngine for LiveEngineOf<P> {
 
     fn canvas_stopped(&self, canvas: CanvasId) -> Option<String> {
         LiveEngineOf::canvas_stopped(self, canvas)
+    }
+
+    fn on_air_since(&self, id: &str) -> Option<Time> {
+        LiveEngineOf::on_air_since(self, id)
     }
 
     fn control(&self) -> Arc<SessionControl> {
@@ -1790,6 +2012,10 @@ impl<P: Platform<SharedSurface = Surface>> LiveEngine for LiveEngineOf<P> {
         LiveEngineOf::canvas_scene(self, canvas)
     }
 
+    fn cover_scene(&self, canvas: CanvasId) -> Option<Arc<str>> {
+        LiveEngineOf::cover_scene(self, canvas)
+    }
+
     fn set_canvas_preview(&self, canvas: CanvasId, scene: Option<String>) -> Result<(), String> {
         LiveEngineOf::set_canvas_preview(self, canvas, scene)
     }
@@ -1800,6 +2026,10 @@ impl<P: Platform<SharedSurface = Surface>> LiveEngine for LiveEngineOf<P> {
 
     fn setup_refusal(&self, setup: &Setup) -> Option<Issue> {
         LiveEngineOf::setup_refusal(self, setup)
+    }
+
+    fn wait_covered(&self, limit: Duration) -> isocast_engine::cover::CoverShown {
+        LiveEngineOf::wait_covered(self, limit)
     }
 
     fn stop(&self) {
@@ -1903,6 +2133,7 @@ impl Daemon {
     /// Finished media can leave blocked metadata in its durable final sidecar.
     fn graceful_shutdown(&self) {
         let _shutdown = self.begin_shutdown();
+        self.stop_cues();
         #[cfg(windows)]
         if let Some(control) = self.state.read().control() {
             control.shutdown_metadata();
@@ -1939,7 +2170,9 @@ impl Daemon {
         }
         self.clear_all_live_streams();
         self.stop_engine();
+        self.on_air.stop();
         self.flush_live_save();
+        self.show_log.stop();
         self.history.stop();
         self.data.flush();
         // After the recording's end went out: OBS clients hear ExitStarted
@@ -1955,6 +2188,7 @@ impl Daemon {
     /// idle engine teardown already under way. Hold the guard to the end.
     fn begin_shutdown(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.shutting_down.store(true, Ordering::SeqCst);
+        self.chat.stop();
         self.shutdown_lock.lock()
     }
 
@@ -1981,6 +2215,7 @@ impl Daemon {
 
     /// What a shutdown would interrupt, with how to end it.
     fn busy(&self) -> Option<String> {
+        let cues = self.cues_waiting();
         let state = self.state.read();
         if state.session.is_some() {
             return Some(
@@ -1989,13 +2224,13 @@ impl Daemon {
         }
         if state.streaming_on(CanvasId::Main) {
             return Some(
-                "streaming; stop it first (`isocast stream stop`, or MCP's stop_stream)".into(),
+                "streaming; stop it first (`isocast stream stop`, or call `stream_stop`)".into(),
             );
         }
         if let Some(canvas) = state.streaming_canvas() {
             return Some(format!(
                 "streaming the {canvas} canvas; stop it first (`isocast stream stop --canvas \
-                 {canvas}`, or MCP's stop_stream with canvas \"{canvas}\")"
+                 {canvas}`, or call `stream_stop` with canvas \"{canvas}\")"
             ));
         }
         if state.camera.active() {
@@ -2012,10 +2247,25 @@ impl Daemon {
         if state.tuning {
             return Some("benchmarking the encoders (`tune`); wait for it to finish".into());
         }
+        if cues != 0 {
+            return Some(format!(
+                "{cues} cue{} waiting to fire; an engine that stops forgets them, so cancel them \
+                 first (`isocast cue cancel --all`, or MCP's cue_cancel with all)",
+                if cues == 1 { " is" } else { "s are" }
+            ));
+        }
         None
     }
 
-    fn call(self: &Arc<Self>, mut request: Request) -> Response {
+    fn call(self: &Arc<Self>, request: Request) -> Response {
+        self.call_connected(request, None)
+    }
+
+    fn call_connected(
+        self: &Arc<Self>,
+        mut request: Request,
+        connection: Option<&UnixStream>,
+    ) -> Response {
         let id = request.id;
         if let Err(error) = history::check_labels(request.by.as_deref(), None) {
             return Response::err(Some(id), error);
@@ -2192,6 +2442,10 @@ impl Daemon {
             Method::InitSetup(params) => self.init_setup(*params).and_then(to_json),
             Method::TemplateList => to_json(isocast_protocol::template::templates()),
             Method::TemplateApply(params) => self.template_apply(*params).and_then(to_json),
+            Method::CueSet(params) => self.cue_set(*params).and_then(to_json),
+            Method::CueList => to_json(self.cue_list()),
+            Method::CueCancel(params) => self.cue_cancel(params).and_then(to_json),
+            Method::CueHold(params) => self.cue_hold(params).and_then(to_json),
             Method::Doctor(params) => check_folder(params.folder.as_deref()).and_then(|()| {
                 #[cfg(target_os = "linux")]
                 let live = params.setup.is_none();
@@ -2325,7 +2579,22 @@ impl Daemon {
                 report.checks.extend(self.plugins.doctor_check());
                 to_json(report)
             }),
-            Method::Marker { label } => self.marker(label).and_then(to_json),
+            Method::Marker {
+                label,
+                back_seconds,
+            } => self.marker(label, back_seconds).and_then(to_json),
+            Method::ShowList(params) => self
+                .show_log
+                .list(params.unwrap_or_default())
+                .and_then(to_json),
+            Method::ShowGet(params) => self
+                .show_log
+                .get(self, params.unwrap_or_default())
+                .and_then(to_json),
+            Method::ShowChapters(params) => self
+                .show_log
+                .chapters(params.unwrap_or_default())
+                .and_then(to_json),
             Method::RefreshBrowser { source } => self.refresh_browser(source).and_then(to_json),
             Method::SwitchScene {
                 scene,
@@ -2334,6 +2603,8 @@ impl Daemon {
             } => self
                 .switch_scene(scene, transition, canvas)
                 .and_then(to_json),
+            Method::Cover(params) => self.cover(params).and_then(to_json),
+            Method::MouseZoom(params) => self.mouse_zoom(params).and_then(to_json),
             Method::Preview { scene, canvas } => self.preview(scene, canvas).and_then(to_json),
             Method::ClearPreview => to_json(self.clear_preview()),
             Method::Take { transition, canvas } => self.take(transition, canvas).and_then(to_json),
@@ -2364,6 +2635,8 @@ impl Daemon {
             Method::CanvasAdd(params) => self.canvas_add(*params).and_then(to_json),
             Method::CanvasSet(params) => self.canvas_set(*params).and_then(to_json),
             Method::CanvasRemove { canvas } => self.canvas_remove(canvas).and_then(to_json),
+            Method::HideApp(params) => self.hide_app(params).and_then(to_json),
+            Method::UnhideApp(params) => self.unhide_app(params).and_then(to_json),
             Method::VirtualCameraStart => self.virtual_camera_start().and_then(to_json),
             Method::VirtualCameraStop => to_json(self.virtual_camera_stop()),
             Method::VirtualCameraStatus => to_json(self.virtual_camera_status()),
@@ -2412,6 +2685,7 @@ impl Daemon {
             Method::PluginAdd(params) => self.plugins.add(*params).and_then(to_json),
             Method::PluginRemove(target) => self.plugin_remove(&target).and_then(to_json),
             Method::PluginSetEnabled(params) => self.plugins.set_enabled(params).and_then(to_json),
+            Method::ChatRead(params) => self.chat_read(params.unwrap_or_default(), connection).and_then(to_json),
             Method::DataGet(params) => self
                 .data
                 .store
@@ -2488,12 +2762,15 @@ impl Daemon {
             *self.overview_devices_cache.lock() = None;
         }
         if matches!(event, Event::SetupChanged { .. }) {
+            self.configure_chat();
             self.refresh_hotkeys();
             // `recording.folder` may name a new recordings folder.
             self.plugins.refresh_sandboxes();
             debug::sync(self, "setup changed");
         }
         diagnostics::event(&event);
+        self.show_log.on_event(&event);
+        self.on_air.on_event(&event);
         // A display went away: full-screen projectors on it close (after
         // this event goes out).
         let display_gone = match &event {
@@ -2513,7 +2790,12 @@ impl Daemon {
                 ..
             }
         );
+        let mic_watch_event = (!matches!(event, Event::AudioAlert { .. } | Event::Levels { .. }))
+            .then(|| event.clone());
         self.send_event(event);
+        if let Some(event) = mic_watch_event {
+            self.mic_watch_on_event(&event);
+        }
         if let Some((id, name)) = display_gone {
             self.projectors_display_gone(&id, &name);
         }
@@ -2664,6 +2946,7 @@ impl Daemon {
                 // The setup this machine starts with records where it was
                 // set to here.
                 self.note_local_recording_folder(&setup.recording.folder);
+                self.cover.follow(&setup);
                 // An unlinked vertical canvas starts from the main canvas's
                 // scene and preview (no engine or watchers yet).
                 let _ = sync_canvases(&mut state, &[], true);
@@ -2785,6 +3068,7 @@ impl Daemon {
         }
         if let Some(restore) = &mut restore {
             restore.protect_mutes(&state, &mut params.change);
+            restore.keep_hidden(&state, &mut params.change);
         }
         let old_for_shaders = state.setup.clone();
         let mut check_shader =
@@ -2820,9 +3104,9 @@ impl Daemon {
             });
         }
         let dry_run = restore.as_ref().is_some_and(|r| r.dry_run);
-        let protected = restore.as_ref().is_some_and(|r| !r.kept_muted.is_empty());
+        let protected = restore.as_ref().is_some_and(|r| !r.kept.is_empty());
         if let Some(restore) = &restore {
-            plan.notes.extend(restore.kept_muted.iter().cloned());
+            plan.notes.extend(restore.kept.iter().cloned());
         }
         let edit = history::Edit {
             by: params.by,
@@ -2853,6 +3137,7 @@ impl Daemon {
             }
             return Ok((
                 Applied {
+                    problems: Vec::new(),
                     version,
                     revision,
                     changes: Vec::new(),
@@ -2896,6 +3181,7 @@ impl Daemon {
             }
             return Ok((
                 Applied {
+                    problems: Vec::new(),
                     version: None,
                     revision: state.revision,
                     changes: plan.changes,
@@ -2904,6 +3190,7 @@ impl Daemon {
                 plan.setup.map(Arc::new),
             ));
         }
+        self.claim_cue(&state)?;
         // A network caller moving a destination clears its key before
         // anything else changes; refused (engine untouched) if it can't.
         let cleared = self.clear_moved_keys(state.setup.as_ref(), plan.setup.as_ref())?;
@@ -2918,11 +3205,13 @@ impl Daemon {
                 })?;
         }
         let removes_window = removes_a_window(state.setup.as_ref(), plan.setup.as_ref());
+        state.remember_hidden();
         state.setup = plan.setup;
         // A local caller's recordings folder is one set on this machine: a
         // folder root for network callers (decision 26). Nobody else's is.
         if let Some(setup) = &state.setup {
             self.note_local_recording_folder(&setup.recording.folder);
+            self.cover.follow(setup);
         }
         state.prune_hotkey_holds();
         state.revision += 1;
@@ -2946,6 +3235,7 @@ impl Daemon {
             self.live_saved.notify_all();
         }
         let mut on_air = None;
+        let mut staged = None;
         if !state
             .scene_ids()
             .contains(&state.scene.clone().unwrap_or_default())
@@ -2964,12 +3254,20 @@ impl Daemon {
             .as_ref()
             .is_some_and(|preview| !state.scene_ids().contains(preview))
         {
-            state.preview = None;
+            // Studio Mode goes on, as it does in another collection: without a
+            // preview the next scene chosen would go straight on air.
+            state.preview = state.scene.clone();
             if let Some(engine) = &state.engine {
-                engine.set_preview(None);
+                engine.set_preview(state.preview.clone());
             }
+            staged = Some(match state.preview.clone() {
+                Some(scene) => Event::PreviewChanged { scene },
+                None => Event::PreviewCleared,
+            });
         }
         let vertical_events = sync_canvases(&mut state, &vertical_before, false);
+        self.show_log.record_setup(&state, self.cover.on());
+        let problems = self.cue_problems(&state, state.setup.as_ref());
         let revision = state.revision;
         drop(state);
         if removes_window {
@@ -2995,7 +3293,7 @@ impl Daemon {
                 transition: None,
             });
         }
-        for event in vertical_events {
+        for event in staged.into_iter().chain(vertical_events) {
             self.publish(event);
         }
         if !deferred {
@@ -3006,6 +3304,7 @@ impl Daemon {
         }
         Ok((
             Applied {
+                problems,
                 version,
                 revision,
                 changes: plan.changes,
@@ -3213,10 +3512,19 @@ impl Daemon {
 
     fn snapshot(&self, params: SnapshotParams) -> Result<Snapshot, RpcError> {
         let state = self.state.read();
+        self.claim_cue(&state)?;
         // While the live engine runs, frames come from it.
         let setup = state.setup.clone();
         let control = state.control();
-        let on_air = state.scene.clone();
+        // The program as viewers see it.
+        let covered = self.cover.on();
+        let on_air = if covered {
+            setup
+                .as_ref()
+                .and_then(|setup| setup.cover_scene().map(|scene| scene.id.clone()))
+        } else {
+            state.scene.clone()
+        };
         let preview = state.preview.clone();
         drop(state);
         let whose = "the live";
@@ -3290,6 +3598,13 @@ impl Daemon {
                     (None, false) => on_air,
                 };
                 let Some(id) = id else {
+                    if covered && !params.preview {
+                        return Err(failed(anyhow::anyhow!(
+                            "the program is covered and black (cover.scene isn't set), so there \
+                             is nothing to draw; give a scene: {}",
+                            ids_or_none(setup.scenes.iter().map(|s| &s.id))
+                        )));
+                    }
                     return Err(failed(anyhow::anyhow!(
                         "no scene {}; give one of: {}",
                         if params.preview {
@@ -3300,9 +3615,27 @@ impl Daemon {
                         ids_or_none(setup.scenes.iter().map(|s| &s.id))
                     )));
                 };
-                let Some(found) = setup.scenes.iter().find(|s| s.id == id) else {
+                // As another canvas arranges it (`vertical-scene:ID`).
+                let (canvas, scene) = CanvasId::from_scene_target(&id)
+                    .map_or((CanvasId::Main, id.clone()), |(canvas, scene)| {
+                        (canvas, scene.to_string())
+                    });
+                let Some(setup) = setup.for_canvas(canvas).map(Arc::new) else {
                     return Err(failed(anyhow::anyhow!(
-                        "no scene {id:?} in {whose} setup; scenes: {}",
+                        "no canvas \"{canvas}\" in {whose} setup; canvases: {}",
+                        ids_or_none(
+                            setup
+                                .canvas_ids()
+                                .iter()
+                                .map(CanvasId::to_string)
+                                .collect::<Vec<_>>()
+                                .iter()
+                        )
+                    )));
+                };
+                let Some(found) = setup.scenes.iter().find(|s| s.id == scene) else {
+                    return Err(failed(anyhow::anyhow!(
+                        "no scene {scene:?} in {whose} setup; scenes: {}",
                         ids_or_none(setup.scenes.iter().map(|s| &s.id))
                     )));
                 };
@@ -3337,8 +3670,9 @@ impl Daemon {
             code: RpcError::WRONG_STATE,
             message,
         };
-        let (control, stop, id, epoch) = {
+        let (control, stop, id, at, generation) = {
             let state = self.state.read();
+            self.claim_cue(&state)?;
             if !paused
                 && state.setup.as_ref().is_some_and(|s| s.records_a_program())
                 && let Some(reason) = state.engine.as_ref().and_then(|e| e.program_failure())
@@ -3363,11 +3697,16 @@ impl Daemon {
             let epoch = control
                 .recording_epoch()
                 .expect("announced recording clock");
-            (control, session.stop.clone(), session.id, epoch)
+            // All pause, resume and stop requests enter through this guard.
+            // Queue the accepted cut in that order, before either the wait
+            // for its effective time or the fallible manifest checkpoint.
+            let (at, generation) = control.set_paused(paused, now(), epoch).map_err(wrong)?;
+            let cut = control.pause_status(at).expect("announced recording clock");
+            self.show_log
+                .record_take_pause(at, session.token.clone(), generation, paused, &cut);
+            (control, session.stop.clone(), session.id, at, generation)
         };
-        // Never hold the daemon state while waiting for the recording clock.
-        // Stop/status and unrelated outputs must remain independently usable.
-        let (at, generation) = control.set_paused(paused, now(), epoch).map_err(wrong)?;
+        // Stop/status and unrelated outputs remain usable during both waits.
         thread::sleep(at.saturating_since(now()));
         let deadline = std::time::Instant::now() + START_TIMEOUT;
         while !control
@@ -3419,6 +3758,7 @@ impl Daemon {
             message: message.into(),
         };
         let state = self.state.read();
+        self.claim_cue(&state)?;
         let (Some(session), Some(control)) = (&state.session, state.control()) else {
             return Err(refused(RpcError::WRONG_STATE, "not recording"));
         };
@@ -3575,38 +3915,111 @@ impl Daemon {
         Ok(Refreshed { source })
     }
 
-    fn marker(&self, label: String) -> Result<Marked, RpcError> {
+    fn start_show_log(self: &Arc<Self>) {
         let state = self.state.read();
-        let (Some(session), Some(control)) = (&state.session, state.control()) else {
+        let dir = state.file.root().join("shows");
+        let ctx = show_log::ShowContext::capture(&state, self.cover.on());
+        drop(state);
+        self.show_log.start(dir, ctx, Arc::downgrade(self));
+    }
+
+    fn marker(&self, label: String, back_seconds: Option<f64>) -> Result<Marked, RpcError> {
+        let label = show_log::clean_label(&label);
+        if let Some(back) = back_seconds
+            && (!back.is_finite() || back < 0.0)
+        {
             return Err(RpcError {
-                code: RpcError::WRONG_STATE,
-                message: "markers need a recording in progress".into(),
+                code: RpcError::INVALID_PARAMS,
+                message: "back_seconds: must be a non-negative finite number of seconds".into(),
             });
-        };
-        let project = session.project.as_ref().map(|p| p.id.clone());
-        let (take, time_seconds) = match control.marker(now(), label.clone()) {
-            Ok(placed) => placed.unwrap_or((1, 0.0)),
-            Err((take, time_seconds)) => {
+        }
+        let back = Duration::from_secs_f64(back_seconds.unwrap_or(0.0).min(86_400.0 * 365.0));
+        let state = self.state.read();
+        self.claim_cue(&state)?;
+        let streaming = state.streaming();
+        if let (Some(session), Some(control)) = (&state.session, state.control())
+            && session.files.lock().is_some()
+        {
+            let project = session.project.as_ref().map(|p| p.id.clone());
+            match control.marker_now(now, back, label.clone()) {
+                Ok(marker) => {
+                    let take = marker.take;
+                    let time_seconds = marker.seconds;
+                    // Enqueue before releasing this session to Stop. No wait for
+                    // the log or access to the filesystem under daemon state.
+                    let receipt = self.show_log.record_marker(
+                        marker.placed,
+                        marker.target,
+                        label.clone(),
+                        back_seconds,
+                        Some((take, time_seconds)),
+                    );
+                    drop(state);
+                    // The marker is already in the take even if the log is full.
+                    let show = receipt.placement().ok().flatten().map(|(id, _)| id);
+                    self.publish(Event::Marker {
+                        label: label.clone(),
+                        take: Some(take),
+                        time_seconds,
+                        project,
+                        show: show.clone(),
+                    });
+                    return Ok(Marked {
+                        label,
+                        note: (take > 1 && marker.target > marker.placed - back).then(||
+                            format!("The earlier take was already closed. Marked the start of take {take}.")
+                        ),
+                        take: Some(take),
+                        time_seconds,
+                        show,
+                    });
+                }
+                Err(MarkerRefused::Ended(take, time_seconds)) if !streaming => {
+                    return Err(RpcError {
+                        code: RpcError::WRONG_STATE,
+                        message: format!(
+                            "the recording ended at {time_seconds:.2} s (take {take}) and is \
+                             finishing its files; markers need a recording or stream in progress"
+                        ),
+                    });
+                }
+                Err(_) => {}
+            }
+        }
+        if streaming {
+            let placed_at = now();
+            let receipt = self.show_log.record_marker(
+                placed_at,
+                placed_at - back,
+                label.clone(),
+                back_seconds,
+                None,
+            );
+            drop(state);
+            let Some((show_id, time_seconds)) = receipt.placement()? else {
                 return Err(RpcError {
                     code: RpcError::WRONG_STATE,
-                    message: format!(
-                        "the recording ended at {time_seconds:.2} s (take {take}) and is \
-                         finishing its files; markers need a recording in progress"
-                    ),
+                    message: "the stream is still connecting; wait until it is live before adding markers".into(),
                 });
-            }
-        };
-        drop(state);
-        self.publish(Event::Marker {
-            label: label.clone(),
-            take,
-            time_seconds,
-            project,
-        });
-        Ok(Marked {
-            label,
-            take,
-            time_seconds,
+            };
+            self.publish(Event::Marker {
+                label: label.clone(),
+                take: None,
+                time_seconds,
+                project: None,
+                show: Some(show_id.clone()),
+            });
+            return Ok(Marked {
+                label,
+                note: None,
+                take: None,
+                time_seconds,
+                show: Some(show_id),
+            });
+        }
+        Err(RpcError {
+            code: RpcError::WRONG_STATE,
+            message: "markers need a recording or stream in progress".into(),
         })
     }
 
@@ -3616,8 +4029,22 @@ impl Daemon {
         transition: Option<Transition>,
         canvas: CanvasId,
     ) -> Result<Switched, RpcError> {
+        self.switch_scene_if(scene, transition, canvas, |_| Ok(()))
+    }
+
+    /// [`Self::switch_scene`], unless `check` refuses: it looks with the
+    /// state held, so nothing changes between the look and the switch (a
+    /// cue's conditions).
+    fn switch_scene_if(
+        &self,
+        scene: String,
+        transition: Option<Transition>,
+        canvas: CanvasId,
+        check: impl FnOnce(&State) -> Result<(), RpcError>,
+    ) -> Result<Switched, RpcError> {
         let state = self.state.lock();
-        check_scene(&state, &scene)?;
+        check(&state)?;
+        check_scene(state.setup.as_ref(), &scene)?;
         if canvas.is_main() {
             self.go_on_air(state, scene, transition, false)
         } else {
@@ -3649,7 +4076,13 @@ impl Daemon {
                 .collect();
             return Err(failed(anyhow::anyhow!("{}", issues.join("; "))));
         }
-        let mut transition = transition;
+        // Covered, a switch only chooses what comes back: at once.
+        let covered = self.cover.on();
+        let mut transition = if covered {
+            Transition::default()
+        } else {
+            transition
+        };
         if let Some(control) = state.control() {
             control
                 .prepare(&mut transition)
@@ -3704,13 +4137,15 @@ impl Daemon {
             time_seconds,
             transition,
             canvas,
+            covered,
         })
     }
 
     /// Stage `scene` in `canvas`'s preview, for `take`.
     pub(crate) fn preview(&self, scene: String, canvas: CanvasId) -> Result<Switched, RpcError> {
         let mut state = self.state.lock();
-        check_scene(&state, &scene)?;
+        self.claim_cue(&state)?;
+        check_scene(state.setup.as_ref(), &scene)?;
         if !canvas.is_main() {
             independent_canvas(&state, canvas, "stage a preview on")?;
             if let Some(engine) = &state.engine {
@@ -3732,6 +4167,7 @@ impl Daemon {
                 time_seconds: None,
                 transition: None,
                 canvas,
+                covered: self.cover.on(),
             });
         }
         state.preview = Some(scene.clone());
@@ -3750,6 +4186,7 @@ impl Daemon {
             time_seconds: None,
             transition: None,
             canvas: CanvasId::Main,
+            covered: self.cover.on(),
         })
     }
 
@@ -3769,6 +4206,7 @@ impl Daemon {
             time_seconds: None,
             transition: None,
             canvas: CanvasId::Main,
+            covered: self.cover.on(),
         }
     }
 
@@ -3798,6 +4236,7 @@ impl Daemon {
             time_seconds: None,
             transition: None,
             canvas,
+            covered: self.cover.on(),
         })
     }
 
@@ -3805,6 +4244,7 @@ impl Daemon {
     /// to preview.
     fn take(&self, transition: Option<Transition>, canvas: CanvasId) -> Result<Switched, RpcError> {
         let state = self.state.lock();
+        self.claim_cue(&state)?;
         if !canvas.is_main() {
             independent_canvas(&state, canvas, "take a preview on")?;
             let Some(scene) = chosen_canvas_preview(&state, canvas) else {
@@ -3854,7 +4294,13 @@ impl Daemon {
                 .collect();
             return Err(failed(anyhow::anyhow!("{}", issues.join("; "))));
         }
-        let mut transition = transition;
+        // Covered, a switch only chooses what comes back: at once.
+        let covered = self.cover.on();
+        let mut transition = if covered {
+            Transition::default()
+        } else {
+            transition
+        };
         let control = state.control();
         if let Some(control) = &control {
             control
@@ -3868,14 +4314,23 @@ impl Daemon {
             }
         }
         state.scene = Some(scene.clone());
+        let switched_at = now();
+        let scene_name = state.setup.as_ref().and_then(|s| {
+            s.scenes
+                .iter()
+                .find(|sc| sc.id == scene)
+                .and_then(|sc| sc.name.clone())
+        });
         let placed = control.and_then(|control| {
-            let placed = control.switch_scene(now(), scene.clone(), transition.clone());
+            let placed = control.switch_scene(switched_at, scene.clone(), transition.clone());
             // Placed on the recording's timeline only while recording, and
             // not once it has ended (while its files finish).
             let placed = placed.ok()?.unwrap_or((1, 0.0));
             state.session.as_ref().map(|_| placed)
         });
         let preview = state.preview.clone();
+        self.show_log
+            .record_scene_switch(switched_at, &scene, scene_name, CanvasId::Main, placed);
         drop(state);
         let (take, time_seconds) = placed.unzip();
         let transition = (!transition.is_cut()).then_some(transition);
@@ -3897,6 +4352,7 @@ impl Daemon {
             time_seconds,
             transition,
             canvas: CanvasId::Main,
+            covered,
         })
     }
 
@@ -3971,6 +4427,7 @@ impl Daemon {
             vertical_preview: canvas_preview(&state, CanvasId::Vertical),
             vertical_streams: streams::canvas_statuses(&state, CanvasId::Vertical),
             cpu_percent: self.cpu.lock().read(),
+            chat: self.chat.status(),
             data: Some(self.data.status()),
             diagnostics: Some({
                 let mut health = isocast_diagnostics::health();
@@ -3995,9 +4452,14 @@ impl Daemon {
             daemon: Some(daemon_build()),
             vertical_replay: state.replay.vertical_status(state.setup.as_ref()),
             canvases: canvas_statuses(&state),
+            audio_alerts: self.mic_watch.active_alerts(),
+            cues: None,
+            cover: Some(self.cover.status()),
+            zoomed: self.zoomed(state.setup.as_ref()),
         };
         // Measured without the lock (a slow disk can't hold up the rest).
         drop(state);
+        status.cues = self.cues_status();
         status.windows_gpu = native().windows_gpu_route(false);
         if let Some(camera) = &mut status.virtual_camera {
             virtual_camera::availability(camera);
@@ -4332,6 +4794,8 @@ impl Daemon {
                 message: "`tune` is benchmarking the encoders; start once it has finished".into(),
             });
         }
+        self.claim_cue(&state)?;
+        state.output_run = state.cue_show();
         state.next_session += 1;
         let token = callers::session_token(state.next_session);
         let session = Session {
@@ -4386,6 +4850,7 @@ impl Daemon {
                         folder: None,
                         session: Some(token.clone()),
                         by: stopped_by.lock().clone().flatten(),
+                        by_itself: false,
                     },
                 );
                 return Err(err);
@@ -4424,6 +4889,7 @@ impl Daemon {
                         folder: None,
                         session: Some(token.clone()),
                         by: stopped_by.lock().clone().flatten(),
+                        by_itself: false,
                     },
                 );
                 return Err(err);
@@ -4446,7 +4912,21 @@ impl Daemon {
         let session = token.clone();
         thread::spawn(move || {
             let (stop, files, live, take) = options;
+            let on_split = |number: u32, at: Time, manifest: &Path| {
+                daemon.show_log.record_take_start(
+                    at,
+                    number,
+                    token.clone(),
+                    project.id.clone(),
+                    manifest,
+                );
+            };
             let on_start = |paths: &[PathBuf], manifest: &Path, opened: &[String]| {
+                on_split(
+                    1,
+                    engine.control().take_start(1).unwrap_or_else(now),
+                    manifest,
+                );
                 take.store(1, Ordering::SeqCst);
                 *files.lock() = Some(paths.to_vec());
                 let _ = started_tx.send(Ok((paths.to_vec(), opened.to_vec())));
@@ -4482,6 +4962,13 @@ impl Daemon {
                 });
             };
             let on_take = |number: u32, path: &Path, manifest: &SessionManifest| {
+                let control = engine.control();
+                let end = control
+                    .take_start(number + 1)
+                    .or_else(|| control.recording_end());
+                daemon
+                    .show_log
+                    .record_take_end(end.unwrap_or_else(now), number, manifest);
                 let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
                 daemon.publish(Event::TakeFinished {
                     take: number,
@@ -4498,12 +4985,14 @@ impl Daemon {
                     errors: manifest.errors.clone(),
                 });
             };
+            let asked_to_stop = stop.clone();
             let options = RecordOptions {
                 check_recording_only: daemon.clone(),
                 folder: Some(project.folder.clone()),
                 duration,
                 stop,
                 on_start: Some(&on_start),
+                on_split: Some(&on_split),
                 on_status: Some(&on_status),
                 on_take: Some(&on_take),
                 control: None,
@@ -4522,6 +5011,15 @@ impl Daemon {
                 folder: project.folder.exists().then(|| project.folder.clone()),
                 session: Some(token.clone()),
                 by: stopped_by.lock().clone().flatten(),
+                by_itself: !asked_to_stop.load(Ordering::SeqCst)
+                    && match (&ended, duration) {
+                        (Ok(report), Some(planned)) => {
+                            report.duration_seconds + 1. < planned.as_secs_f64()
+                        }
+                        // One that failed to start is the caller's to tell.
+                        (Err(_), _) => files.lock().is_some(),
+                        (Ok(_), None) => true,
+                    },
             };
             let error = ended.as_ref().err().cloned();
             daemon.ended(id, ended, stopped);
@@ -4912,7 +5410,11 @@ impl Daemon {
             state.scene = scenes.first().cloned();
         }
         let scene = state.scene.clone();
-        let control = Arc::new(SessionControl::with_data(self.data.store.clone()));
+        let control = Arc::new(
+            SessionControl::with_data(self.data.store.clone())
+                .with_cover(self.cover.gate.clone())
+                .with_zooms(self.zoom.zooms.clone()),
+        );
         if let Some(scene) = &scene {
             let _ = control.switch_scene(now(), scene.clone(), Transition::default());
         }
@@ -4922,7 +5424,10 @@ impl Daemon {
                 return;
             };
             daemon.publish(match event {
-                EngineEvent::Levels(levels) => Event::Levels { levels },
+                EngineEvent::Levels { levels, mic_frames } => {
+                    daemon.mic_watch_on_levels(&levels, &mic_frames);
+                    Event::Levels { levels }
+                }
                 EngineEvent::Source(status) => Event::SourceChanged { status },
                 EngineEvent::Warning(message) => Event::Warning { message },
                 EngineEvent::WorkerFailed {
@@ -5116,7 +5621,7 @@ impl Daemon {
                 }
             }
         }
-        let feed = feed.ok_or_else(|| RpcError {
+        let feed = feed.ok_or(RpcError {
             code: RpcError::FAILED,
             message: last_error,
         })?;
@@ -5239,9 +5744,15 @@ impl Daemon {
     }
 
     /// Check every second for a live engine nothing needs. Never returns.
-    fn stop_idle_engine(&self) {
+    fn stop_idle_engine(self: &Arc<Self>) {
+        let mut checkpoint = std::time::Instant::now();
         loop {
             thread::sleep(Duration::from_secs(1));
+            if checkpoint.elapsed() >= Duration::from_secs(5) {
+                self.show_log.heartbeat();
+                checkpoint = std::time::Instant::now();
+            }
+            self.tick_chat(false);
             self.warn_stream_drops();
             self.warn_replay_drops();
             self.stop_idle_engine_now();
@@ -5254,6 +5765,7 @@ impl Daemon {
     /// asking again while it finishes answers the same way.
     fn request_stop(&self, only: Option<&str>) -> Result<StopAccepted, RpcError> {
         let state = self.state.read();
+        self.claim_cue(&state)?;
         let session = running_session(&state, only)?;
         let files = session.files.lock().clone().unwrap_or_default();
         session.stop.store(true, Ordering::SeqCst);
@@ -5318,6 +5830,14 @@ impl Daemon {
         // Whoever waits for this session (a blocking `stop`) gets its own
         // outcome.
         if let Some(session) = state.session.as_ref().filter(|s| s.id == id) {
+            if session.files.lock().is_some() {
+                let end = state
+                    .control()
+                    .and_then(|c| c.recording_end())
+                    .unwrap_or_else(now);
+                self.show_log
+                    .record_recording_stopped(end, session.token.clone());
+            }
             let (outcome, finished) = &*session.done;
             *outcome.lock() = Some(ended.clone());
             finished.notify_all();
@@ -5348,7 +5868,10 @@ impl Daemon {
         // status see the new state; shutdown cannot exit before it was announced.
         // Unlike publish, send_event only queues bytes, with no state callbacks.
         self.send_event(stopped);
+        let alerts = self.mic_watch.sync_with_state(&state, &self.cover.gate);
         self.ended.notify_all();
+        drop(state);
+        self.emit_audio_alerts(alerts);
     }
 }
 
@@ -5567,7 +6090,7 @@ fn check_folder(folder: Option<&Path>) -> Result<(), RpcError> {
 thread_local! {
     /// The plugin whose request this thread is answering (`handle`), if
     /// any.
-    static PLUGIN_CALLER: std::cell::RefCell<Option<String>> =
+    static PLUGIN_CALLER: std::cell::RefCell<Option<Arc<plugins::Scope>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -5577,14 +6100,18 @@ thread_local! {
 struct PluginCaller;
 
 impl PluginCaller {
-    fn set(id: &str) -> Self {
-        PLUGIN_CALLER.with(|caller| *caller.borrow_mut() = Some(id.to_string()));
+    fn set(scope: &Arc<plugins::Scope>) -> Self {
+        PLUGIN_CALLER.set(Some(scope.clone()));
         Self
+    }
+
+    fn scope() -> Option<Arc<plugins::Scope>> {
+        PLUGIN_CALLER.with_borrow(Clone::clone)
     }
 
     /// The plugin whose request this thread is answering, if any.
     fn current() -> Option<String> {
-        PLUGIN_CALLER.with(|caller| caller.borrow().clone())
+        PLUGIN_CALLER.with_borrow(|scope| scope.as_ref().map(|scope| scope.id.clone()))
     }
 }
 
@@ -5789,7 +6316,7 @@ fn sync_canvases(state: &mut State, before: &[(CanvasId, bool)], reset: bool) ->
 ///   collection): it starts from the main canvas's current scene and
 ///   preview, never from choices it had before;
 /// - staying unlinked: its choices stay, unless the setup lost their scenes
-///   (then the main scene, and no preview).
+///   (then the main scene, and in preview the one it has on air).
 ///
 /// Called with the state held, as the main canvas's scene and preview are
 /// updated; returns the events to publish once it is released.
@@ -5865,7 +6392,11 @@ fn sync_canvas(
                 .get(&canvas)
                 .is_some_and(|scene| !ids.contains(scene));
             if fresh || preview_gone {
-                let preview = if fresh { state.preview.clone() } else { None };
+                let preview = if fresh {
+                    state.preview.clone()
+                } else {
+                    state.canvas_scenes.get(&canvas).cloned()
+                };
                 match &preview {
                     Some(scene) => state.canvas_previews.insert(canvas, scene.clone()),
                     None => state.canvas_previews.remove(&canvas),
@@ -5929,6 +6460,11 @@ fn independent_canvas<'a>(
     let Some(setup) = state.setup.as_ref() else {
         return Err(state.no_setup(&format!("no {canvas} canvas to {what}")));
     };
+    check_independent_canvas(setup, canvas, what)?;
+    Ok(setup)
+}
+
+fn check_independent_canvas(setup: &Setup, canvas: CanvasId, what: &str) -> Result<(), RpcError> {
     let Some(extra) = setup.extra_canvas(canvas) else {
         return Err(RpcError {
             code: RpcError::WRONG_STATE,
@@ -5950,7 +6486,36 @@ fn independent_canvas<'a>(
             ),
         });
     }
-    Ok(setup)
+    Ok(())
+}
+
+impl State {
+    /// Switches, including Studio Mode takes, choose what comes back after Cover.
+    fn return_scene(&self, canvas: CanvasId) -> Option<String> {
+        if canvas.is_main() {
+            self.scene.clone()
+        } else {
+            canvas_scene(self, canvas)
+        }
+    }
+
+    /// What viewers see. Black has no scene, even if a return is selected.
+    fn visible_scene<'a>(
+        &self,
+        setup: &'a Setup,
+        canvas: CanvasId,
+        covered: bool,
+    ) -> Option<&'a isocast_protocol::Scene> {
+        if covered {
+            let Some(engine) = &self.engine else {
+                return setup.cover_scene();
+            };
+            let id = engine.cover_scene(canvas)?;
+            return setup.scenes.iter().find(|s| s.id == id.as_ref());
+        }
+        let id = self.return_scene(canvas)?;
+        setup.scenes.iter().find(|s| s.id == id)
+    }
 }
 
 /// What status says is on air on extra canvas `canvas`: the engine's,
@@ -6055,6 +6620,8 @@ fn plan_with_identities(
                     notes.push("hotkeys omitted: kept the current profile's bindings; use hotkeys_set to change or clear them".into());
                 }
             }
+            // An app's undo sends the whole setup from before, too.
+            notes.extend(hidden_apps::keep(state, &mut setup));
             (to_json(setup)?, Vec::new())
         }
         Change::Patch(_) if state.setup.is_none() => {
@@ -6155,7 +6722,11 @@ fn plan_with_identities(
                     changes = diff(&current, &to_json(&setup)?);
                 }
             }
+            if hidden_apps::carry(state, &mut setup, &mut notes) {
+                changes = diff(&current, &to_json(&setup)?);
+            }
             let mut problems = setup.validate_apply(state.setup.as_ref());
+            hidden_apps::check(state, &setup, new_items, &mut problems, &mut notes);
             canvases::check_scene_removal(state, &setup, &mut problems, &mut notes);
             if let Some(message) = relative_folder(&setup.recording.folder) {
                 problems.push(Issue {
@@ -6289,7 +6860,7 @@ fn plan_with_identities(
         notes.push(
             "a stream is running: it keeps its current [stream] settings until it stops; the \
              changes take effect at the next start (`isocast stream stop`, then `isocast stream \
-             start`, or MCP's stop_stream and start_stream)"
+             start`, or call `stream_stop` and `stream_start`)"
                 .into(),
         );
     }
@@ -6771,9 +7342,9 @@ fn tune(setup: &Setup, folder: Option<&Path>, memory: &Path) -> Result<Tuning> {
 }
 
 /// Refuse a scene id the setup (the recording's, while recording) lacks.
-fn check_scene(state: &State, scene: &str) -> Result<(), RpcError> {
-    let scenes = state.scene_ids();
-    if scenes.iter().any(|s| s == scene) {
+fn check_scene(setup: Option<&Setup>, scene: &str) -> Result<(), RpcError> {
+    let scenes = setup.map_or(&[][..], |s| s.scenes.as_slice());
+    if scenes.iter().any(|s| s.id == scene) {
         return Ok(());
     }
     Err(RpcError {
@@ -6781,7 +7352,8 @@ fn check_scene(state: &State, scene: &str) -> Result<(), RpcError> {
         message: if scenes.is_empty() {
             "the setup has no scenes".into()
         } else {
-            format!("no scene {scene:?}; scenes: {}", scenes.join(", "))
+            let ids = scenes.iter().map(|s| s.id.as_str()).collect::<Vec<_>>();
+            format!("no scene {scene:?}; scenes: {}", ids.join(", "))
         },
     })
 }
@@ -6857,6 +7429,9 @@ fn source_png(
     let frame = match recording.and_then(|control| control.newest_frame::<platform::Frame>(id)) {
         Some(frame) => NativePlatform::retain_frame(&frame, isocast_engine::FrameUse::Auxiliary)
             .context("snapshot: auxiliary frame budget exhausted")?,
+        None if id == PROGRAM => {
+            bail!("no current program frame is available; try again after the next frame")
+        }
         None => isocast_engine::snapshot::take_frame(native(), setup, id, data)?,
     };
     let filters = setup.source(id).map_or(&[][..], |s| &s.filters[..]);
@@ -7075,8 +7650,9 @@ fn import_obs(params: ImportObsParams) -> Result<Imported, RpcError> {
     match SLOW_CONTENT.load(std::sync::atomic::Ordering::SeqCst) {
         0 => {}
         n => imported.notes.push(format!(
-            "{n} file(s) took too long to read, so their sizes were guessed; macOS may be asking \
-             for permission to read their folder (like Downloads): allow it and import again"
+            "{} took too long to read, so sizes were guessed; macOS may be asking for permission \
+             to read their folder (like Downloads): allow it and import again",
+            counted(n, "file")
         )),
     }
     if let Err(err) = devices {
@@ -7139,6 +7715,7 @@ impl PickTarget {
             PickTarget::Display(display) => ScreenTarget::Display {
                 display,
                 source: id,
+                hidden: &[],
             },
             PickTarget::Window { source, app, title } => ScreenTarget::Window {
                 app,
@@ -7248,7 +7825,7 @@ fn refused(err: isocast_engine::data::Refused) -> RpcError {
 }
 
 fn to_json(value: impl serde::Serialize) -> Result<serde_json::Value, RpcError> {
-    serde_json::to_value(value).map_err(|err| failed(err.into()))
+    isocast_protocol::to_json(value).map_err(|err| failed(err.into()))
 }
 
 #[cfg(test)]
@@ -7298,6 +7875,45 @@ mod tests {
         assert!(daemon.state.try_read().is_none()); // no new live demand before freeze
         drop(guard);
         assert!(daemon.state.try_read().is_some());
+    }
+
+    #[test]
+    fn removing_the_scene_in_preview_leaves_studio_mode_on() {
+        let root =
+            std::env::temp_dir().join(format!("isocast-studio-{}", callers::session_token(0)));
+        let daemon = Arc::new(Daemon::default());
+        let scene = |id: &str| serde_json::json!({ "id": id, "name": id, "items": [] });
+        let mut setup = serde_json::to_value(Setup::quick(&["tone".into()]).unwrap()).unwrap();
+        setup["scenes"] = serde_json::json!([scene("one"), scene("two"), scene("three")]);
+        setup["vertical"] = serde_json::json!({ "follow_main": false });
+        setup["recording"]["folder"] = root.to_str().into();
+        {
+            let mut state = daemon.state.lock();
+            state.file = store::Store::new(root.join("setup.toml"));
+            state.setup = Some(serde_json::from_value(setup).unwrap());
+            state.scene = Some("one".into());
+            state.preview = Some("two".into());
+            state.canvas_scenes = [(CanvasId::Vertical, "three".into())].into();
+            state.canvas_previews = [(CanvasId::Vertical, "two".into())].into();
+        }
+        let revision = daemon.state.read().revision;
+        let patch = serde_json::json!({ "scenes": [{ "id": "two", "remove": true }] });
+        daemon
+            .apply(ApplyParams {
+                message: None,
+                by: None,
+                revision,
+                change: Change::Patch(patch),
+                live: false,
+            })
+            .unwrap();
+        // With nothing in preview, the next scene chosen would go on air.
+        let state = daemon.state.read();
+        assert_eq!(state.preview.as_deref(), Some("one"));
+        let vertical = state.canvas_previews.get(&CanvasId::Vertical);
+        assert_eq!(vertical.map(String::as_str), Some("three"));
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -7566,6 +8182,9 @@ mod tests {
         fn canvas_stopped(&self, _canvas: CanvasId) -> Option<String> {
             unreachable!()
         }
+        fn on_air_since(&self, _id: &str) -> Option<Time> {
+            unreachable!()
+        }
         fn control(&self) -> Arc<SessionControl> {
             unreachable!()
         }
@@ -7680,6 +8299,9 @@ mod tests {
             _stream: Option<&StreamSettings>,
             _on_change: isocast_engine::replay::OnChange,
         ) -> Result<isocast_engine::replay::ReplayBuffer> {
+            unreachable!()
+        }
+        fn wait_covered(&self, _limit: Duration) -> isocast_engine::cover::CoverShown {
             unreachable!()
         }
         fn stop(&self) {

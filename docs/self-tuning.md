@@ -8,7 +8,7 @@ variants. The deadline may skip diagnostic cells: the profile records each
 one and its reason. Live H.264 is diagnostic, not a fitted resource-pool model.
 Automatic runs belong only to the default daemon: setting `ISOCAST_SOCKET`
 or `ISOCAST_SETUP` disables them unless `ISOCAST_CALIBRATION=on` opts in.
-The snapshot, visual/layout, e2e, benchmark, stress, soak and motion harnesses
+The snapshot, e2e, benchmark, stress, soak and motion harnesses
 explicitly set `ISOCAST_CALIBRATION=off`; calibration must never silently
 compete with a different daemon's recording. Explicit `machine calibrate`
 still works, and intentionally exercises shared hardware.
@@ -89,7 +89,8 @@ cancelled/failed runs never overwrite a useful profile. No profile is sent.
 `machine_calibrate` and `machine_profile` on the one method table serve CLI
 `isocast machine calibrate|show|cancel`, MCP and the app. Calibration returns
 promptly with state; status reports progress, age, coverage and fallback
-reason. Settings shows the same summary and offers recalibration/cancel.
+reason. Settings › Advanced › Machine Profile shows the same summary and
+offers recalibration/cancel.
 
 Capacity estimates, their suggestions and ISO admission must use the same
 model. Prefer qualified measured service costs for covered workloads;

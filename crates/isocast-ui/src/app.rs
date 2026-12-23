@@ -651,6 +651,15 @@ impl App {
             | Event::RemoteRevoked { .. }
             | Event::RemoteDisabled
             | Event::RemoteHeartbeat => {}
+            // Features added upstream after this fork's Slint UI: alerts,
+            // cues, cover, mouse zoom and chat are presented by the Rune app.
+            Event::AudioAlert { .. }
+            | Event::CueFired { .. }
+            | Event::CueSkipped { .. }
+            | Event::CuesChanged { .. }
+            | Event::CoverChanged { .. }
+            | Event::MouseZoomChanged { .. }
+            | Event::ChatChanged { .. } => {}
         }
         for area in self.areas() {
             area.event(self, &event);

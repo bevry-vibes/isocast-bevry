@@ -1,6 +1,6 @@
 # Shared frames: monitors without copying
 
-A native client on the same machine (the Slint app) shows the daemon's
+A native client on the same machine (the desktop app) shows the daemon's
 pictures (the program, studio mode's preview, a source) without the
 pixels ever being copied, encoded or decoded: `isocastd`'s GPU draws each
 frame into a surface in GPU memory that the client's GPU then samples in
@@ -17,7 +17,7 @@ client                                   isocastd
   │ ◀── {"ring":{generation,width,height,slots,token}}
   │ ── Mach request (token) to `service` ──▶
   │ ◀── Mach reply: one IOSurface send right per slot
-  │ ◀── {"frame":{generation,slot,time,revision}}   (per frame)
+  │ ◀── {"frame":{generation,slot,time,revision,zoomed}}   (per frame)
   │ ── {"release":{generation,slot}} ──────▶ (when its GPU is done)
   │ ── {"fps":30} / {"size":{max_width,max_height}} ─▶ (any time)
 ```
@@ -51,7 +51,10 @@ client                                   isocastd
 - **Revisions.** Program and preview frames carry the setup revision they
   were drawn from, as the H.264 stream's revision records do, so the app
   draws its selection box at the layout the picture shows: box and picture
-  move in the same frame.
+  move in the same frame. Where a source is zoomed to the mouse, `zoomed`
+  says which part of it each item shows in that frame, so the handles of a
+  mask on it move with the picture too. Stills (`frame`) don't say, so there
+  such a mask is edited once the source is zoomed out.
 - **Demand.** Asking for frames keeps the program (or preview) drawn at
   the viewer's rate, through the same viewer-rate mechanism as `frames`
   (`slot_of` → `want_program`), and keeps the live engine running.
@@ -163,39 +166,38 @@ loop {
   `io_surface()` for the raw `IOSurfaceRef`); `texture(&device)` wraps it
   for wgpu 30 (Metal) in place, cached per slot and device.
 - When the window is hidden (occluded or minimized), close the stream, stop
-  releasing, or ask for 1 fps (what `isocast-ui` does) so the daemon
+  releasing, or ask for 1 fps, so the daemon
   hardly draws for it.
 
-## In the Slint app (`isocast-ui`)
+## In the app (`isocast-rune`)
 
-`crates/isocast-ui/src/frames.rs` receives on a thread and hands each
-frame to the window's thread (`slint::invoke_from_event_loop`);
-`preview.rs` shows it with the selection box at the layout of the frame's
-`revision` (layouts are kept per revision from `get` and from the app's
-own live applies; a frame from a revision the app hasn't read yet waits,
-at most 150 ms, for its layout). Two ways to put it on screen:
+`crates/isocast-rune/src/preview.rs` has one subscription per picture on
+show. Its thread receives frames, changes the rate and size, and hands the
+window only the newest one with its setup `revision`.
 
-- **macOS (default): Core Animation layers** (`layers.rs`). The surface
-  itself is the `contents` of a `CALayer` under Slint's Metal layer, and
-  the box (outline and handles) is layers over it; picture and box change
-  in one `CATransaction`, so they reach the screen together. Slint's
-  window background is transparent over the preview (the `NSWindow` is
-  kept opaque), so whatever Slint draws over the preview (a dialog, a
-  popup) still covers it, and Slint redraws only when the interface
-  changes rather than for every video frame. This is what keeps the app
-  at about 1.5% of a core at 60 fps (Slint redrawing the whole window per
-  frame costs about 9%).
-- **Portable (`--preview image`)**: `slint::Image::try_from(texture)`
-  (`Rgba8Unorm`, `TEXTURE_BINDING | RENDER_ATTACHMENT`, which these
-  textures have), with the box drawn by Slint, set in the same event. On
-  Windows the counterpart of the layers is a DirectComposition visual
-  under a transparent (premultiplied) Slint swap chain; not built yet.
-
-Either way a frame is kept until the next-but-one arrives (the window
-server or the GPU may still be reading the one just replaced), so with the
-default ring of 4 the daemon always has two free slots. Values are the
-canvas's Rec. 709 RGB shown as they are; the layers don't colour-manage
-them yet (the web app's video path does), see the notes.
+- **macOS**: Rune draws the IOSurface itself (`NativeSurface`), in its place
+  among its own drawing, so dialogs and guides cover it. A new picture redraws
+  its slot, not the window. The slot is released once the GPU is done with the
+  picture that replaces it.
+- **macOS, on layers** (off; `"preview_video_layer": true` in
+  `isocast-ui.json`, or `RUNE_VIDEO_LAYER=1`): Core Animation shows the
+  IOSurface on a layer under the window's own, through a hole Rune cuts in the
+  window's pixels. A new picture draws nothing, but it is a commit of its own
+  for the window server, on top of the frames the window draws for anything
+  else. So it costs less only while nothing else moves, and with a live
+  microphone the meters always do. The slot is released once the window server
+  no longer reads the surface (`IOSurfaceIsInUse`), which can take two more
+  pictures, so the app asks for a ring of five. Rune draws the picture itself
+  while it moves, during a resize, in a capture and under a blur.
+- **Windows**: `compositor.rs` and `compositor/gpu.rs` draw the shared
+  texture in its place among Rune's own drawing, so dialogs and guides cover
+  it. A new picture redraws its slot, not the window.
+- **Linux**: the pixels are read from the shared frame on the receiving
+  thread. The frame is let go only after the window has drawn its
+  replacement, or a blank.
+- **Fallback**: after three failed tries, or at once with an engine that
+  has no `shared_frames`, `frame` stills, or PNG snapshots from a Windows
+  engine. Another computer's engine is always shown this way.
 
 ## Checking it
 
@@ -315,7 +317,7 @@ Publication follows the producer's GPU completion. Before opening a stream,
 wgpu clients call `isocast_client::shared::register_gpu(&device, &queue)`
 with the renderer's actual DX12 queue. Keep each `SharedFrame` alive until
 no future render can use its image. Its drop signals that queue (including
-Slint/Skia's native submissions); a bounded background worker acknowledges
+the app's native submissions); a bounded background worker acknowledges
 the slot only after the fence completes. A failed wait closes the viewer
 and requires a client restart, never an early release. The production path
 has no CPU pixel readback; CLI `--check` is deliberately a diagnostic readback.

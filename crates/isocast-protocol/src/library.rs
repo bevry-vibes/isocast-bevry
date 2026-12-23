@@ -118,6 +118,12 @@ pub struct Collection {
         skip_serializing_if = "crate::virtual_camera::VirtualCameraSettings::is_default"
     )]
     pub virtual_camera: crate::virtual_camera::VirtualCameraSettings,
+    /// What viewers see and hear while the program is covered.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cover::CoverSettings::is_default"
+    )]
+    pub cover: crate::cover::CoverSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -222,6 +228,8 @@ pub struct Profile {
     /// Keychain).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<StreamSettings>,
+    #[serde(default, skip_serializing_if = "crate::chat::Settings::is_empty")]
+    pub chat: crate::chat::Settings,
     /// How the vertical canvas is put out, when the scene collection has
     /// one: its frame rate, recording and stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -358,6 +366,7 @@ impl Setup {
     pub fn from_parts(collection: Collection, profile: Profile) -> Setup {
         let Collection {
             virtual_camera,
+            cover,
             version,
             name,
             canvas: CollectionCanvas { width, height },
@@ -414,6 +423,7 @@ impl Setup {
             canvases: mut profile_canvases,
             hotkeys,
             developer,
+            chat,
             governor,
         } = profile;
         // The collection decides whether there is a vertical canvas; the
@@ -456,6 +466,7 @@ impl Setup {
             .collect();
         Setup {
             virtual_camera,
+            cover,
             version,
             name,
             canvas: Canvas { width, height, fps },
@@ -493,6 +504,7 @@ impl Setup {
             canvases,
             hotkeys,
             developer,
+            chat,
             governor,
         }
     }
@@ -503,6 +515,7 @@ impl Setup {
     pub fn into_parts(self, profile_name: &str) -> (Collection, Profile) {
         let Setup {
             virtual_camera,
+            cover,
             version,
             name,
             canvas: Canvas { width, height, fps },
@@ -543,6 +556,7 @@ impl Setup {
             canvases,
             hotkeys,
             developer,
+            chat,
             governor,
         } = self;
         let split = |VerticalCanvas {
@@ -585,6 +599,7 @@ impl Setup {
             .collect();
         let collection = Collection {
             virtual_camera,
+            cover,
             version,
             name,
             canvas: CollectionCanvas { width, height },
@@ -635,6 +650,7 @@ impl Setup {
             canvases: profile_canvases,
             hotkeys,
             developer,
+            chat,
             governor,
         };
         (collection, profile)
@@ -644,6 +660,7 @@ impl Setup {
 /// The setup fields a profile holds; everything else (but `version`) is
 /// the scene collection's.
 const PROFILE_FIELDS: &[&str] = &[
+    "chat",
     "governor",
     "hotkeys",
     "canvas.fps",
@@ -727,6 +744,7 @@ impl Collection {
             vertical: None,
             canvases: Default::default(),
             virtual_camera: Default::default(),
+            cover: Default::default(),
         }
     }
 }
@@ -762,6 +780,7 @@ impl Profile {
             canvases: Default::default(),
             hotkeys: Default::default(),
             developer: Default::default(),
+            chat: Default::default(),
             governor: Default::default(),
         }
     }

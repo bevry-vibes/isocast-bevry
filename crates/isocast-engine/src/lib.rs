@@ -11,6 +11,7 @@ pub mod capacity;
 mod chat;
 pub(crate) mod compiled;
 mod content;
+pub mod cover;
 pub mod critical;
 pub mod data;
 pub mod device_match;
@@ -23,6 +24,7 @@ pub mod governor;
 pub mod gpu;
 pub mod hotkeys;
 pub mod layout;
+pub mod look;
 pub mod machine_profile;
 mod mask;
 pub mod matte;
@@ -49,13 +51,14 @@ pub mod tune;
 pub mod vision;
 pub mod wasm;
 mod ycbcr;
+pub mod zoom;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use isocast_protocol::api::Machine;
 use isocast_protocol::devices::{Devices, PermissionKind, PermissionsReport};
-use isocast_protocol::{Canvas, Container, Encoder, SourceKind};
+use isocast_protocol::{Canvas, Container, Encoder, HiddenApp, SourceKind};
 
 pub use device_match::DeviceIdentity;
 pub use time::{BrowserAudioStamper, BrowserAudioTiming, Time};
@@ -280,6 +283,12 @@ pub trait Platform: Clone + Send + Sync + 'static {
     /// and detailed camera format tables). Defaults to [`Self::devices`].
     fn overview_devices(&self) -> anyhow::Result<Devices> {
         self.devices()
+    }
+
+    /// The name of `display` (a display source's), if it is connected but
+    /// asleep: such a display isn't listed, and comes back by itself.
+    fn display_asleep(&self, _display: &str) -> Option<String> {
+        None
     }
 
     /// The screen recording, camera and microphone permissions, with the
@@ -678,6 +687,44 @@ pub trait Platform: Clone + Send + Sync + 'static {
         self.capture_screen(target, fps, ten_bit, cursor, sink.video)
     }
 
+    /// Ask an existing screen capture for a fresh sample after uncover.
+    /// Return immediately; deliver through the original sink, with the
+    /// capture time. Platforms without a pull API wait for the next frame.
+    fn request_screen_frame(&self, _capture: &Self::Capture) {}
+
+    /// What tells where the mouse pointer is over the screen `capture`
+    /// shows, for zooming to it. `None` where the platform can't say (the
+    /// default) or `capture` doesn't show a whole screen.
+    fn screen_pointer(&self, _capture: &Self::Capture) -> Option<zoom::PointerReader> {
+        None
+    }
+
+    /// Whether display captures can leave apps out (`hidden_apps`).
+    fn hides_apps(&self) -> bool {
+        false
+    }
+
+    /// Change which apps a running display capture leaves out, without
+    /// restarting it. Returns at once: from then on it delivers no picture
+    /// that may show one of them, and holds its last until it can.
+    fn hide_apps(&self, _capture: &Self::Capture, _apps: &[HiddenApp]) {}
+
+    /// Why a running capture holds its last picture, if it does.
+    fn capture_note(&self, _capture: &Self::Capture) -> Option<String> {
+        None
+    }
+
+    /// The app `query` names, to hide it: a bundle id, a name or a path.
+    fn find_app(&self, _query: &str) -> anyhow::Result<HiddenApp> {
+        anyhow::bail!(HIDING_NEEDS_A_MAC)
+    }
+
+    /// A backend may need an estimated timestamp for ISO timing when a
+    /// producer omits its own. That estimate cannot establish freshness.
+    fn screen_time_confirmed(_frame: &Self::Frame) -> bool {
+        true
+    }
+
     /// The capture is still open but intentionally holding its last frame
     /// until the source becomes available again (e.g. a minimized window).
     fn capture_paused(_capture: &Self::Capture) -> bool {
@@ -1007,11 +1054,26 @@ impl std::fmt::Display for NotChosen {
 
 impl std::error::Error for NotChosen {}
 
+/// Why `hidden_apps` is refused where [`Platform::hides_apps`] is false.
+pub const HIDING_NEEDS_A_MAC: &str = isocast_protocol::platform_text::select_linux(
+    "apps can't be left out of a screen here",
+    "Windows can't leave apps out of a screen it captures, so hidden_apps works on a Mac only; \
+     capture one window instead, or use Cover",
+    "a Linux desktop shares a screen as it looks, so hidden_apps works on a Mac only; capture one \
+     window instead, or use Cover",
+);
+
 /// What a screen capture shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenTarget<'a> {
     /// A display: "main", or a name or id.
-    Display { display: &'a str, source: &'a str },
+    Display {
+        display: &'a str,
+        source: &'a str,
+        /// Apps to leave out, from the first picture on. Only where
+        /// [`Platform::hides_apps`].
+        hidden: &'a [HiddenApp],
+    },
     /// One window of an app, optionally by part of its title.
     Window {
         app: &'a str,
@@ -1217,6 +1279,13 @@ pub trait FileWriter: Send {
     /// they were dropped.
     fn append_audio(&mut self, track: usize, samples: &[f32], pts: Time) -> anyhow::Result<bool>;
 
+    /// Look for the file on disk, about once a second: someone may have
+    /// deleted or moved it. A deleted one is put back with all it holds. With
+    /// `finishing` this waits until it is, and an error means it is lost.
+    fn keep(&mut self, _finishing: bool) -> anyhow::Result<Option<Kept>> {
+        Ok(None)
+    }
+
     /// End the timeline at `end` and finish the file: how many pictures
     /// were repeated to cover missing tail frames (stored frames that must
     /// not reduce the count of dropped original pictures), and what the
@@ -1254,6 +1323,15 @@ pub trait FileWriter: Send {
     fn lost_frames(&mut self) -> u64 {
         0
     }
+}
+
+/// What became of a file while it was recorded (see [`FileWriter::keep`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    /// What to tell the person recording.
+    pub message: String,
+    /// Where it is again, if it had to be put back.
+    pub back: Option<std::path::PathBuf>,
 }
 
 /// What finishing a file established (see [`FileWriter::finish`]).

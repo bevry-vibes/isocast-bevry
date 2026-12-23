@@ -166,9 +166,9 @@ own `[vertical.stream]` destinations, with keys of its own: their
 Keychain accounts start `canvas:vertical:<id>:` (for example
 `canvas:vertical:main:twitch`), so a vertical key never replaces the main
 canvas's. The CLI and MCP take `--canvas vertical` / `canvas: "vertical"`
-on every stream and key command. In the app, Settings › Stream has a
-**Streams of: Main Canvas / Vertical Canvas** choice (shown once there is
-a vertical canvas) and the same service, server, key and destination
+on every stream and key command. In the app, Settings › Stream starts
+with a **Canvas** choice, Main or Vertical (shown once there is a vertical
+canvas), and the same service, server, key and destination
 steps for each. Start Streaming starts the vertical canvas's streams too
 when they are set up with keys (else it says what's missing, with a way
 to Settings), and stops them with the main one's; the canvas monitor's
@@ -210,7 +210,7 @@ else the main picture letterboxed. Destinations of one canvas with the
 same format share one encoder. The CLI has `isocast canvas list|add|set|
 remove`, and every stream command takes `--canvas ID`; MCP has
 `canvas_add`, `canvas_set`, `canvas_remove` and `canvas` on the stream
-tools; Settings › Video › Canvases and Stream › Streams of do the same.
+tools; Settings › Video › Extra Canvases and Stream › Canvas do the same.
 Keys are each canvas's own (`canvas:<id>:<destination>:<account>`).
 obs-websocket's `GetCanvasList` lists every canvas. Aitum Vertical
 Canvas's vendor requests (`aitum-vertical-canvas`) answer in the plugin's
@@ -266,11 +266,163 @@ the options; the methods are `template_list` and `template_apply`.
   placeholder; other missing devices are left out. The result lists both under
   `missing`.
 - Scenes are laid out for the canvas's own size, and again for the vertical
-  and other canvases there are. Upright layouts keep clear of where phone apps
-  draw their own buttons.
+  and other canvases there are. Vertical layouts keep clear of where phone apps
+  draw their own bars, captions and chat, and leave the chat out: the apps show
+  theirs.
+- `--accent`, your channel's colour, fills Starting soon, Be right back, Ending
+  and the name plate. Without it they are near-black.
 - The microphone and desktop audio are heard only in Live and Camera
   (`audio.follow_scene`), so a break never broadcasts the room.
-- The countdown starts each time Starting soon goes on air.
+- The countdown starts each time Starting soon goes on air. To go to Live by
+  itself when it ends: `isocast cue set --when-countdown-ends countdown
+  --switch live` ([cues](cues.md)).
+
+## Cover: hide everything at once
+
+When something private is on screen, **Cover** in the app's Controls dock
+hides it from every viewer and mutes the microphones; **Uncover** puts it
+back. Settings › Cover has the scene viewers see, the mute and the hotkey.
+From the CLI:
+
+```sh
+isocast cover on --reason ".env opened"
+isocast cover off
+isocast cover status
+```
+
+`cover on` cuts every canvas to the cover, whatever is on air and in Studio
+Mode too: its streams, its recording's program file, program projectors and
+the virtual camera (even one showing a source or a scene directly). It ends
+any transition and mutes the microphones. Running outputs usually show the
+cover within two or three frames. The reply also tells you if the engine
+could save the change for a restart. `cover off` shows each canvas's scene
+again and lifts the mute; the setup never changes. The method is `cover`,
+the MCP tool `cover`, and the hotkey actions `cover.on`, `cover.off` and
+`cover.toggle`.
+
+When you uncover a scene with a screen, window or application, viewers keep
+seeing the cover (or black) until each of those sources supplies a picture
+captured since you uncovered. A virtual camera showing a screen directly
+waits too. The microphone mute lifts immediately. Any microphone audio still
+queued from before the mute is discarded, even if you change its sync offset.
+
+On macOS, Isocast requests a fresh picture of the same target so even a
+motionless screen can return. On X11 it wakes the capture thread for another
+read. Windows and PipeWire wait for the next frame from the system. If the
+system sends no updates, the cover can stay up until something changes on
+screen. PipeWire frames without a reliable capture time can't release the
+cover. A timeout never brings back an old picture.
+
+```toml
+[cover]
+scene = "brb"   # what viewers see; leave it out for black
+mute = true     # mute the microphones too (default)
+```
+
+A cover scene can't show a screen, window or application source, not even
+hidden, or through a nested scene or a mask: the setup is refused. Music in
+the program plays on if the cover scene shows its source, or if it isn't tied
+to a scene.
+
+While it is covered:
+
+- `switch_scene`, `take` and changes to the setup choose what comes back, and
+  never uncover. A switch's reply says `covered: true`.
+- `status.scene` is the scene that comes back; `status.cover` says what viewers
+  see, since when and why. A `cover_changed` event follows each change.
+  Each has a `cover.revision` that increases for the life of the daemon.
+  Ignore older revisions on other connections. If another change wins
+  while a call waits, its reply reports the latest state and a warning.
+- Repeating On with `cover.mute` newly enabled mutes microphones, returns
+  `changed: true` and sends `cover_changed`. The reason and start time stay
+  the same. Turning the preference off never unmutes an active cover.
+- It stays on until someone turns it off, even if the engine crashes or
+  restarts. Outputs and the recovery file share a one-second deadline.
+  `shown_after_ms` measures only the outputs. A restart protection warning
+  means the last change may not survive a crash. Once storage responds,
+  confirm the state you want with `isocast cover on` or `isocast cover off`.
+  The toggle hotkey would reverse it.
+- A take's manifest lists the covered spans in `covers`.
+
+What it can't do:
+
+- **Recall what was sent.** Pictures and sound still waiting to be sent, usually
+  the last quarter of a second, never are; viewers keep the last picture they
+  got for that moment. What the service already has, it has.
+- **Hide it from your own files.** ISO files keep recording the screen and the
+  microphones, and the replay buffer still holds the seconds before.
+- **Hide your own previews** of a source, a scene or the staged preview, or a
+  projector showing one of those.
+- **Mute other sound.** Desktop and application audio stay in the mix, unless
+  they follow a scene.
+
+## Hide apps from a screen
+
+On a Mac, a screen source can leave apps out, like Messages or a password
+manager. You still see them; preview, program, streams, recordings and the
+screen's own ISO file don't. In the app it's **Hide apps** in the source's
+Properties. From the CLI:
+
+```sh
+isocast app hide Messages              # in every screen source, or --source ID
+isocast app hide com.example.notes     # it needn't be running, or installed
+isocast app list
+isocast app show Messages
+```
+
+```toml
+[[sources]]
+id = "screen"
+kind = "display"
+hidden_apps = [{ id = "com.apple.MobileSMS", name = "Messages" }]
+```
+
+The bundle id decides; the name is for you. Ids that go on from it count too,
+so Chrome's web apps go with Chrome, and so does what runs from inside the
+app. The methods are `hide_app` and `unhide_app`.
+
+**When a hidden app opens.** macOS leaves out running apps, with every window
+they open later, but not one that starts afterwards. So each picture is held
+back until Isocast has seen what is running. If a hidden app has just started,
+the source keeps its last picture until macOS has confirmed a capture without
+that app: about half a second for a small app. If that can't be done, the
+source stays on its last picture, tries again and says so; it never falls back
+to the whole screen. Changing the list works the same way and never restarts a
+recording. If you hide an app that is on the screen and it can't be left out
+within two seconds, the source goes black instead, until it can.
+
+**While you record, stream or use the virtual camera**, anyone may add an app,
+agents too. Only a person takes one off, in Properties or with `isocast app
+show`: a patch that would is refused, undo and restore keep the app hidden,
+and a screen source added meanwhile starts with it hidden.
+
+What still shows:
+
+- **Its notification banners**, which are Notification Center's. Hide that too.
+- **Its icon in the Dock**, a minimized window's thumbnail there, and its name
+  in the menu bar while it is in front.
+- **Its menu bar icon** on macOS 26 and later, where Control Center draws them.
+- **Anything it put elsewhere**: a link in a browser, a file on the desktop.
+  A password manager's pop-up in a browser is the browser's window, so hiding
+  the password manager doesn't hide it. Use Cover for a secret in an app you
+  didn't hide.
+- **The app on another screen source.** Each one hides its own list.
+
+Its menus, sheets, pop-ups and Open and Save dialogs are its own windows and
+go with it. **Its sound isn't changed**: system audio still has it unless
+`exclude` on that source leaves it out, and an application audio source of it
+goes on.
+
+A window or application source of the same app shows it as before. While you're
+on air only you can add one, in the app or with `isocast`; agents and plugins
+have to have the app shown first. Windows and
+Linux can't leave an app out of a screen, so they refuse the setting. A setup
+from a Mac opens there with its list kept and a warning on the source that
+those apps would show.
+
+An app that opens, draws and quits again within a tenth of a second could be
+missed. Checking takes about 1 ms for each picture while something is hidden,
+and nothing otherwise.
 
 ## Twitch chat
 

@@ -67,7 +67,7 @@ itself, a window per engine, and agents allowed. He can overrule the rest.
 
 1. **Standalone by default, like OBS.** Out of the box Isocast is one app
    with its own engine, and nothing about remote control shows anywhere.
-   Settings → **Remote** has two independent switches, both off:
+   Settings → **Remote Engines** has two independent switches, both off:
    - **"Control other computers":** adds the engine picker and lets you
      pair with and manage other engines.
    - **"Let other computers control this one":** starts the listener,
@@ -165,7 +165,8 @@ itself, a window per engine, and agents allowed. He can overrule the rest.
      LAN.
 9. **Pairing: a one-time code with SPAKE2, opened only on the engine.**
    - **Opening the window:** only a local caller opens it (Settings →
-     Remote → "Pair a computer", or `isocast remote pair --show` over SSH).
+     Remote Engines → "Pair a Computer…", or `isocast remote pair --show`
+     over SSH).
      An unsolicited connection never shows anything on the engine's
      screen.
    - **The code:** 6 digits from the OS random generator, valid 2 minutes.
@@ -243,8 +244,8 @@ itself, a window per engine, and agents allowed. He can overrule the rest.
         folders, replay, screenshots, take exports (NLE project files),
         reports, text, image, media, slideshow and browser files, OBS
         import paths;
-      - the roots are set only on the machine itself (Settings → Remote →
-        "Folders other computers can use"). By default: Movies/Videos,
+      - the roots are set only on the machine itself (Settings → Remote
+        Engines → "Folders Other Computers Can Use"). By default: Movies/Videos,
         Pictures, Music, Desktop, Downloads, the configured recording
         folders, and fonts (read-only);
       - changing `recording.folder` never widens the roots.
@@ -447,7 +448,7 @@ Tier 1.
 
 ### R2. The app on a remote engine (control, no live pictures yet)
 
-- **Settings → Remote:** the two switches, "Pair a computer" (shows the
+- **Settings → Remote Engines:** the two switches, "Pair a computer" (shows the
   code), the paired engines and clients, revoking, and the internet warning.
   These controls are hidden from remote windows (decision 4).
 - **Engine picker and pairing:**
@@ -481,7 +482,12 @@ Tier 1.
     Foundation on Windows) into the preview.
   - JPEG stills are only the fallback when decoding isn't available.
   - R3 adds the rest: every monitor, adaptive bitrate, under 100 ms.
-  - Built (2026-10-22, `crates/isocast-ui/src/video/`): a `Source` of H.264
+  - **Not in the app today.** What follows was the Slint app's and went with
+    it (its last version is in git history). `isocast-rune` shows another
+    computer's engine through stills (`frame`, or PNG snapshots from
+    Windows), without sound. The engine's
+    side (`frames`, `whep_offer`) stays.
+  - Built (2026-10-22, the Slint app's `src/video/`): a `Source` of H.264
     access units (today `FramesSource`, the `frames` stream on the window's
     own TLS connection), a `Decoder` (VideoToolbox; Media Foundation with
     DXVA) and the monitors' image path. The server protocol's WHEP video
@@ -615,7 +621,7 @@ frame, and fuzzing finds nothing.
 - `isocast-remote`, the protocol, pairing, file pickers and the picture and
   sound formats are portable; `os` is an enum with `linux`.
 - **The Linux app** needs VAAPI or software decode behind the same decoder
-  trait, a file dialog and packaging; the Slint app is otherwise portable.
+  trait, a file dialog and packaging; the app is otherwise portable.
 - **The Linux engine** needs the platform backend: PipeWire screen capture
   through the portal, V4L2 cameras, PipeWire audio, VAAPI/NVENC encoding,
   and Avahi for discovery.

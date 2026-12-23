@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::schema::{self, Field, FieldType};
 use super::{Options, State, Tab, choice, devices, filters, form, input, line, section};
-use crate::{App, engine, kit, model};
+use crate::{App, engine, kit, model, zoom};
 
 pub(super) fn text(value: &Value) -> String {
     match value {
@@ -178,6 +178,10 @@ pub(super) fn properties(s: &App) -> El {
     ));
     body = devices::append(s, body);
     body = append(s, body, &p.source, &p.fields);
+    let screen = s.session.setup.as_deref().and_then(|x| x.source(&s.arg));
+    if screen.is_some_and(zoom::able) {
+        body = mouse_zoom(s, body);
+    }
     if p.video
         && let Some(setup) = s.session.setup.as_deref()
     {
@@ -197,8 +201,8 @@ pub(super) fn properties(s: &App) -> El {
                 options.push((json!(10), "10-bit".into()));
             }
             body = body.child(section("Recording")).child(line(
-                "ISO colour depth",
-                choice(s, "depth", "ISO colour depth", depth, options, |s, v| {
+                "ISO color depth",
+                choice(s, "depth", "ISO color depth", depth, options, |s, v| {
                     let value = if v.is_null() {
                         Value::Null
                     } else {
@@ -212,10 +216,71 @@ pub(super) fn properties(s: &App) -> El {
     body
 }
 
+fn mouse_zoom(s: &App, body: El) -> El {
+    let now = zoom::settings(&s.properties.source);
+    let toggle = |path: &'static str, label: &str, on: bool| {
+        let key = format!("{}{path}", s.properties.scope());
+        let toggle = kit::toggle(key, label, on, move |s| {
+            write(&mut s.properties, path, json!(!on));
+        });
+        line("", toggle)
+    };
+    body.child(section("Zoom to Mouse"))
+        .child(line(
+            "Zoom",
+            choice(
+                s,
+                "mouse_zoom.amount",
+                "Zoom",
+                &json!(now.amount),
+                zoom::amounts(now.amount),
+                |s, amount| write(&mut s.properties, "mouse_zoom.amount", amount),
+            ),
+        ))
+        .child(toggle("mouse_zoom.follow", "Follow the mouse", now.follow))
+        .child(toggle("mouse_zoom.clicks", "Show clicks", now.clicks))
+}
+
+/// A cue rather than a setting: the engine does it once and forgets it.
+fn after_countdown(s: &App) -> El {
+    let label = "When it ends, switch to";
+    let now = crate::cues::after_countdown(s, &s.arg);
+    let current = s.properties.cue.clone().unwrap_or_else(|| now.clone());
+    let mut options: Options = vec![(Value::Null, "Nothing".into())];
+    if let Some(setup) = s.session.setup.as_deref() {
+        options.extend(
+            setup
+                .scenes
+                .iter()
+                .map(|sc| (json!(sc.id), model::scene_name(sc).to_owned())),
+        );
+    }
+    let mut control = col().gap(4.).child(choice(
+        s,
+        "cue",
+        label,
+        &current,
+        options,
+        move |s, scene| {
+            s.properties.cue = (scene != now).then_some(scene);
+        },
+    ));
+    if !current.is_null() {
+        control.push_child(kit::muted("Happens once."));
+    }
+    line(label, control)
+}
+
 fn visible(s: &App, obj: &Value, key: &str) -> bool {
     if matches!(
         key,
-        "id" | "enabled" | "name" | "filters" | "audio_filters" | "audio" | "encoder"
+        "id" | "enabled"
+            | "name"
+            | "filters"
+            | "audio_filters"
+            | "audio"
+            | "encoder"
+            | "mouse_zoom"
     ) {
         return false;
     }
@@ -238,6 +303,9 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
 pub(super) fn append(s: &App, mut body: El, value: &Value, fields: &[Field]) -> El {
     for f in fields.iter().filter(|f| visible(s, value, &f.name)) {
         body = field(s, body, value, f, &f.name);
+        if f.name == "countdown_seconds" && !value[&f.name].is_null() {
+            body = body.child(after_countdown(s));
+        }
     }
     body
 }

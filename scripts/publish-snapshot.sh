@@ -43,7 +43,10 @@ else
     message="${1:-Update from $(git -C "$here" rev-parse --short "$ref") ($(date +%Y-%m-%d))}"
     staging="$work/tree"
     mkdir "$staging"
-    git -C "$here" archive "$ref" | tar -x -C "$staging"
+    # Not a pipe: tar can stop reading before git writes the last padding, which kills git (exit 141).
+    git -C "$here" archive -o "$work/tree.tar" "$ref"
+    tar -xf "$work/tree.tar" -C "$staging"
+    rm "$work/tree.tar"
 fi
 
 # 2. Refuse secrets and AI attribution.
@@ -107,7 +110,9 @@ if [ ! -d "$public/.git" ]; then
     git -C "$public" init -q -b main
     git -C "$public" remote add origin "https://github.com/$repo.git"
 fi
-rsync -a --delete --exclude .git "$staging"/ "$public"/
+# By content: an edit that keeps the size and falls in the same second as the
+# last snapshot looks unchanged to rsync's quick check.
+rsync -a --checksum --delete --exclude .git "$staging"/ "$public"/
 git -C "$public" add -A
 if git -C "$public" diff --cached --quiet; then
     echo "publish: nothing changed since the last snapshot"

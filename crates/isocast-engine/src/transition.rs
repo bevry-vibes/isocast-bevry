@@ -413,7 +413,9 @@ impl Transitions {
                 "shift"
             }
             TransitionKind::Slide(slide) => {
-                let t = slide.easing.apply(p);
+                // A spring or Bézier may overshoot. Beyond either edge
+                // neither canvas covers the exposed strip.
+                let t = slide.easing.apply(p).clamp(0.0, 1.0);
                 let way = direction(slide.direction);
                 // Both move: the old one out, the next one in behind it.
                 params[0] = [
@@ -646,7 +648,7 @@ impl Transitions {
         gpu.queue.submit([encoder.finish()])
     }
 
-    fn encode_blit(
+    pub(crate) fn encode_blit(
         &self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
@@ -772,7 +774,7 @@ fn direction(direction: Direction) -> [f32; 2] {
 
 /// The `shift` pass's parameters for a swipe `p` of the way through.
 fn swipe_params(swipe: &Swipe, p: f32) -> [[f32; 4]; PARAMS] {
-    let t = swipe.easing.apply(p);
+    let t = swipe.easing.apply(p).clamp(0.0, 1.0);
     let way = direction(swipe.direction);
     let mut params = [[0.0; 4]; PARAMS];
     if swipe.swipe_in {
@@ -871,6 +873,7 @@ pub fn keyframe_transition_layers<'a>(
         shadow: None,
         shift: [0.0; 2],
         clip: None,
+        zoom: None,
     };
     let mut before_layer = make(before);
     let mut after_layer = make(after);
@@ -1037,6 +1040,8 @@ pub(crate) struct MovePose {
     pub radius: [f32; 4],
     pub shadow: Option<LayerShadow>,
     clip: Option<ClipPose>,
+    /// How it is zoomed to the mouse: focus, amount and pull.
+    zoom: Option<[f32; 4]>,
 }
 
 /// Time derivative of [`MovePose`] in units per second, carried across
@@ -1058,6 +1063,7 @@ pub(crate) struct MoveVelocity {
     pub shadow_blur: f32,
     pub shadow_color: [f32; 4],
     clip: ClipVelocity,
+    zoom: [f32; 4],
 }
 
 impl MoveVelocity {
@@ -1084,6 +1090,7 @@ impl MoveVelocity {
             across: 0.0,
             radius: [0.0; 4],
         },
+        zoom: [0.0; 4],
     };
 }
 
@@ -1104,6 +1111,9 @@ impl MovePose {
             radius: layer.radius,
             shadow: layer.shadow,
             clip: layer.clip.map(ClipPose::of),
+            zoom: layer
+                .zoom
+                .map(|zoom| [zoom.focus[0], zoom.focus[1], zoom.amount, zoom.pull]),
         }
     }
 
@@ -1135,6 +1145,12 @@ impl MovePose {
                 color: s.color.map(|v| v.clamp(0.0, 1.0)),
             }),
             clip: self.clip.map(ClipPose::to_layer_clip),
+            zoom: self.zoom.map(|[x, y, amount, pull]| crate::zoom::Zoom {
+                focus: [x, y],
+                amount: amount.max(1.0),
+                pull,
+                ring: to.zoom.and_then(|zoom| zoom.ring),
+            }),
             ..to
         }
     }
@@ -1299,6 +1315,17 @@ fn eval_pose(
         }
         (a, b) => b.or(a),
     };
+    // A scene that isn't zoomed is one that is, enlarged once.
+    let mut vzoom = [0.0; 4];
+    let zoom = from.zoom.or(to.zoom).map(|any| {
+        let none = [any[0], any[1], 1.0, 0.0];
+        let (a, b) = (from.zoom.unwrap_or(none), to.zoom.unwrap_or(none));
+        std::array::from_fn(|i| {
+            let (value, velocity) = s(a[i], vel0.zoom[i], b[i]);
+            vzoom[i] = velocity;
+            value
+        })
+    });
     let pose = MovePose {
         center: [cx, cy],
         size: [sw, sh],
@@ -1312,6 +1339,7 @@ fn eval_pose(
         radius,
         shadow,
         clip,
+        zoom,
     };
     let vel = MoveVelocity {
         center: [vcx, vcy],
@@ -1329,6 +1357,7 @@ fn eval_pose(
         shadow_blur: vsh_blur,
         shadow_color: vsh_col,
         clip: vclip,
+        zoom: vzoom,
     };
     (pose, vel)
 }
@@ -1981,6 +2010,7 @@ mod tests {
             shadow: None,
             shift: [0.0; 2],
             clip: None,
+            zoom: None,
         }
     }
 

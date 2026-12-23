@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use isocast_protocol::Filter;
 use isocast_protocol::ScaleFilter;
+use isocast_protocol::zoom::ZoomedItem;
 
 use super::frame_stream::{MAX_FPS, Pace, Source, stamp_at};
 use crate::filter::Filters;
@@ -49,6 +50,8 @@ pub enum SharedEvent<S> {
     /// A frame the GPU has finished drawing into `slot` of ring
     /// `generation`, which stays the viewer's until it releases it.
     Frame {
+        /// Cover generation sampled before choosing the input picture. The ring id stays independent.
+        cover: u64,
         generation: u64,
         slot: u32,
         time: Time,
@@ -56,6 +59,8 @@ pub enum SharedEvent<S> {
         revision: Option<u64>,
         /// And the layout generation it was drawn at.
         layout_generation: Option<u64>,
+        /// And what the items zoomed to the mouse show in it.
+        zoomed: Vec<ZoomedItem>,
     },
     /// The stream stopped, and why.
     End(String),
@@ -64,6 +69,7 @@ pub enum SharedEvent<S> {
 /// One viewer's stream: its events until dropped, which stops it.
 pub struct SharedFeed<S> {
     pub events: Receiver<SharedEvent<S>>,
+    pub program: bool,
     control: SharedControl,
 }
 
@@ -171,6 +177,7 @@ impl SharedControl {
 
 /// What a stream is asked to show.
 pub(crate) struct Request {
+    pub(crate) cover: Option<Arc<crate::cover::Cover>>,
     pub(crate) target: String,
     pub(crate) max_size: (Option<u32>, Option<u32>),
     pub(crate) fps: u32,
@@ -194,6 +201,7 @@ pub(crate) fn watch<P: Platform>(
     filters: Option<LiveFilters>,
 ) -> SharedFeed<P::SharedSurface> {
     let (tx, events) = channel();
+    let program = request.cover.is_some();
     let control = SharedControl(Arc::new(Control {
         fps: AtomicU32::new(request.fps.clamp(1, MAX_FPS)),
         closed: AtomicBool::new(false),
@@ -263,7 +271,11 @@ pub(crate) fn watch<P: Platform>(
         },
     )
     .expect("could not start a shared frame thread");
-    SharedFeed { events, control }
+    SharedFeed {
+        events,
+        control,
+        program,
+    }
 }
 
 /// The ring a viewer's frames are drawn into.
@@ -274,12 +286,33 @@ struct Ring<S> {
     /// Per slot, where a frame is read back to on platforms whose surfaces
     /// are in memory (Linux); empty elsewhere.
     readback: Vec<wgpu::Buffer>,
-    /// Slots the viewer holds.
-    held: Vec<bool>,
+    /// Cover generation of every slot still held by the GPU or viewer.
+    held: Vec<Option<u64>>,
     /// No frame was drawn into it yet.
     fresh: bool,
     /// How its frames are made was logged (in memory: copied or drawn).
     said: bool,
+}
+
+/// A viewer can still be displaying a frame from before a resize.
+/// Only its release of that slot retires the old picture. This runs on
+/// the viewer worker, outside the pending lock, never in a GPU callback.
+fn held<S>(current: &Ring<S>, retired: Option<&Ring<S>>) -> Option<u64> {
+    current
+        .held
+        .iter()
+        .chain(retired.into_iter().flat_map(|ring| &ring.held))
+        .flatten()
+        .copied()
+        .min()
+}
+
+fn delivery_rate(requested: u32, allowed: u32, cut: bool) -> Option<u32> {
+    if cut {
+        Some(requested)
+    } else {
+        (allowed != 0).then_some(allowed)
+    }
 }
 
 /// A frame read back into a slot's buffer (in memory, Linux), waiting for
@@ -363,6 +396,11 @@ fn run<P: Platform>(
     let mut retired: Option<Ring<P::SharedSurface>> = None;
     let mut generation = control.0.pending.lock().generation;
     let mut pace = Pace::default();
+    let mut drawn_cover = 0;
+    let leases = request
+        .cover
+        .as_ref()
+        .map(|gate| gate.output("a program projector", None));
     // The filters drawn last, and what draws them (made on first use).
     let mut drawn_filters: Vec<Filter> = Vec::new();
     let mut filtering: Option<Filters> = None;
@@ -383,18 +421,22 @@ fn run<P: Platform>(
             continue;
         }
         let pending = control.take();
+        let returned = !pending.released.is_empty();
         for (released, slot) in pending.released {
             for ring in ring.iter_mut().chain(retired.iter_mut()) {
                 if released == ring.generation
                     && let Some(held) = ring.held.get_mut(slot as usize)
                 {
-                    *held = false;
+                    *held = None;
                 }
             }
         }
+        if returned && let (Some(leases), Some(ring)) = (&leases, &ring) {
+            leases.holding(held(ring, retired.as_ref()));
+        }
         if retired
             .as_ref()
-            .is_some_and(|ring| ring.held.iter().all(|held| !held))
+            .is_some_and(|ring| ring.held.iter().all(Option::is_none))
         {
             retired = None;
             if let Some(ring) = &mut ring {
@@ -414,7 +456,7 @@ fn run<P: Platform>(
         // isn't asked for meanwhile, so an idle program stops drawing.
         if ring
             .as_ref()
-            .is_some_and(|ring| ring.held.iter().all(|held| *held))
+            .is_some_and(|ring| ring.held.iter().all(Option::is_some))
         {
             control.wait(WAIT, front);
             continue;
@@ -431,13 +473,27 @@ fn run<P: Platform>(
                 }
             }
         }
-        let fps = crate::governor::monitor_fps(control.0.fps.load(Ordering::Relaxed));
-        if fps == 0 {
+        let cover = request.cover.as_ref().map_or(0, |gate| gate.times());
+        let cut = cover != drawn_cover && request.cover.as_ref().is_some_and(|gate| gate.is_on());
+        let requested = control.0.fps.load(Ordering::Relaxed);
+        let Some(fps) = delivery_rate(requested, crate::governor::monitor_fps(requested), cut)
+        else {
             control.wait(WAIT, front);
             continue;
-        }
+        };
         let size_limit = crate::governor::monitor_size(*max_size);
-        let Source { slot, grid, drawn } = source(fps, size_limit)?;
+        // Even on a suspended software renderer, deliver one safe frame.
+        // Ignore the viewer's old timing grid until it has been submitted.
+        let Source {
+            slot,
+            mut grid,
+            drawn,
+            zoomed,
+        } = source(fps, size_limit)?;
+        if cut {
+            pace = Pace::default();
+            grid = None;
+        }
         let again = || ring.as_ref().is_none_or(|ring| ring.fresh);
         // While a map is pending, don't sleep inside Pace on the source:
         // keep drawing due ticks if the GPU falls behind, otherwise let
@@ -512,7 +568,7 @@ fn run<P: Platform>(
                 size,
                 surfaces,
                 readback,
-                held: vec![false; slots],
+                held: vec![None; slots],
                 fresh: true,
                 said: false,
             });
@@ -522,7 +578,7 @@ fn run<P: Platform>(
         let index = ring
             .held
             .iter()
-            .position(|held| !held)
+            .position(Option::is_none)
             .expect("a slot is free");
         let mut layer = Layer::full(&picture, size.0, size.1);
         layer.scale_filter = if size.0 < input.0 {
@@ -572,12 +628,22 @@ fn run<P: Platform>(
             );
         }
         let stamp = drawn.and_then(|drawn| stamp_at(&drawn, at));
+        drawn_cover = cover;
+        ring.held[index] = Some(cover);
+        ring.fresh = false;
+        if let Some(leases) = &leases {
+            leases.holding(held(ring, retired.as_ref()));
+        }
         let event = SharedEvent::Frame {
+            cover,
             generation: ring.generation,
             slot: index as u32,
             time: at,
             revision: stamp.map(|stamp| stamp.revision),
             layout_generation: stamp.map(|stamp| stamp.generation),
+            zoomed: zoomed
+                .and_then(|zoomed| stamp_at(&zoomed, at))
+                .unwrap_or_default(),
         };
         if let Some(buffer) = ring.readback.get(index).cloned() {
             // In memory (Linux): copy the picture into the slot's readback
@@ -606,8 +672,6 @@ fn run<P: Platform>(
                 },
             );
             let _done = in_flight.submit(gpu, encoder.finish());
-            ring.held[index] = true;
-            ring.fresh = false;
             // The callback runs on whichever thread polls or submits next
             // (wgpu fires mapping callbacks from any submit): it only says
             // so; this thread writes the memory and announces the frame.
@@ -638,8 +702,6 @@ fn run<P: Platform>(
             continue;
         }
         let done = in_flight.submit(gpu, encoder.finish());
-        ring.held[index] = true;
-        ring.fresh = false;
         let tx = tx.clone();
         let control = control.clone();
         let surface = ring.surfaces[index].0.clone();
@@ -684,6 +746,40 @@ mod tests {
     use super::fitted;
 
     #[test]
+    fn suspended_projector_gets_one_refresh_and_retires_the_previous_picture() {
+        use super::*;
+        use crate::cover::{Cover, CoverShown};
+        use std::time::Instant;
+        let gate = Arc::new(Cover::default());
+        let viewer = gate.output("projector", None);
+        let ring = |generation, cover| Ring::<()> {
+            generation,
+            held: vec![Some(cover), None],
+            size: (1, 1),
+            surfaces: vec![],
+            readback: vec![],
+            fresh: false,
+            said: false,
+        };
+        let mut retired = ring(1, 0);
+        let mut sent = 0;
+        assert_eq!(delivery_rate(30, 0, gate.times() != sent), None);
+        gate.on(Time::from_nanos(1), true);
+        assert_eq!(delivery_rate(30, 0, gate.times() != sent), Some(30));
+        sent = gate.times();
+        let current = ring(2, sent);
+        assert_eq!(delivery_rate(30, 0, gate.times() != sent), None);
+        let late = |old: &Ring<()>| {
+            viewer.holding(held(&current, Some(old)));
+            let mut shown = CoverShown::default();
+            gate.wait_outputs(Instant::now(), &mut shown);
+            shown.late
+        };
+        assert_eq!(late(&retired), ["projector"]);
+        retired.held[0] = None;
+        assert!(late(&retired).is_empty());
+    }
+    #[test]
     fn pictures_fit_their_box_keeping_their_shape() {
         assert_eq!(fitted((3840, 2160), (Some(1600), None)), (1600, 900));
         assert_eq!(fitted((3840, 2160), (Some(1600), Some(600))), (1067, 600));
@@ -691,5 +787,98 @@ mod tests {
         assert_eq!(fitted((1920, 1080), (None, None)), (1920, 1080));
         assert_eq!(fitted((1206, 2622), (None, Some(500))), (230, 500));
         assert_eq!(fitted((100, 1), (Some(10), None)), (10, 1));
+    }
+
+    #[test]
+    fn still_slot_serves_late_and_resized_subscribers_and_delivers_cover_immediately() {
+        use super::super::frame_stream::{Drawn, Pace, Stamp, drawn, stamp_at};
+        use crate::Time;
+        use crate::cover::Cover;
+        use crate::source::{FrameSlot, Timeline};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        // Stub platform: unit frame, monotonic clock.
+        #[derive(Clone, Default)]
+        struct Stub;
+        // Exercise FrameSlot + Pace + Drawn directly (exact contract shared_frames uses).
+        let timeline = Arc::new(Timeline::default());
+        let cover = Arc::new(Cover::default());
+        let slot: FrameSlot<u32> = FrameSlot::program(timeline, &cover);
+        let drawn_log = Drawn::default();
+        let t1 = Time::from_nanos(1_000_000_000);
+        let stamp1 = Stamp {
+            revision: 7,
+            generation: 2,
+        };
+        // First drawn frame on a still scene: pushed once to program_rgb.
+        drawn(&drawn_log, t1, stamp1);
+        slot.push_program(101, t1, cover.times());
+
+        // Subsequent unchanged ticks update Drawn without re-pushing the monitor slot.
+        for i in 1..=200 {
+            let t = Time::from_nanos(1_000_000_000 + i * 16_666_667);
+            drawn(&drawn_log, t, stamp1);
+        }
+        // Stamp for the still frame's original tick is never evicted.
+        assert_eq!(stamp_at(&drawn_log, t1), Some(stamp1));
+
+        // First subscriber receives the still frame immediately, then stays idle on wait_from.
+        let mut pace1 = Pace::default();
+        let period = Duration::from_secs(1) / 60;
+        let first = slot.wait_from(Time::from_nanos(i64::MIN), Duration::ZERO);
+        assert_eq!(first, Some((101, t1)));
+        let from_next = t1 + period * 3 / 4;
+        assert_eq!(
+            slot.wait_from(from_next, Duration::from_millis(5)),
+            None,
+            "still slot must not re-deliver unchanged picture"
+        );
+        let _ = &mut pace1;
+
+        // A late subscriber (from = i64::MIN) gets the current still picture at once.
+        let late = slot.wait_from(Time::from_nanos(i64::MIN), Duration::ZERO);
+        assert_eq!(late, Some((101, t1)));
+        assert_eq!(stamp_at(&drawn_log, late.unwrap().1), Some(stamp1));
+
+        // A resized subscriber (`ring.fresh == true` -> `again() == true`) reads newest_timed at once.
+        assert_eq!(slot.newest_timed(), Some((101, t1)));
+
+        // Turning Cover ON invalidates current() immediately until the covered frame is pushed.
+        let t_cover = Time::from_nanos(5_000_000_000);
+        cover.on(t_cover, true);
+        assert!(
+            !slot.current(),
+            "uncovered picture must not be served after Cover on"
+        );
+        assert_eq!(slot.newest_timed(), None);
+
+        // Compositor draws the covered frame (reused = false) and pushes it to program_rgb.
+        let stamp_cover = Stamp {
+            revision: 7,
+            generation: 3,
+        };
+        drawn(&drawn_log, t_cover, stamp_cover);
+        slot.push_program(202, t_cover, cover.times());
+        assert!(slot.current());
+        assert_eq!(
+            slot.wait_from(from_next, Duration::ZERO),
+            Some((202, t_cover)),
+            "covered picture must reach a still preview immediately"
+        );
+        assert_eq!(stamp_at(&drawn_log, t_cover), Some(stamp_cover));
+
+        // Turning Cover OFF keeps showing the covered picture safely until the
+        // compositor draws the uncovered frame (follow_cover resets shown -> reused=false)
+        // and pushes it, waking the still preview immediately.
+        let t_uncover = Time::from_nanos(6_000_000_000);
+        cover.off(t_uncover);
+        assert!(slot.current());
+        slot.push_program(303, t_uncover, cover.times());
+        assert_eq!(
+            slot.wait_from(t_cover + period * 3 / 4, Duration::ZERO),
+            Some((303, t_uncover))
+        );
+        let _ = Stub;
     }
 }

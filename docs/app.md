@@ -1,9 +1,56 @@
+# The desktop app
+
+The app is `crates/isocast-rune`, on Rune. This page has what its code
+doesn't say by itself, then the web app it once was.
+
+## Search
+
+⌘K (Ctrl+K off the Mac), View → Search… and the magnifier beside Settings in
+the Controls dock open a field over the window (`src/palette.rs`). It finds
+every menu entry, scene, source, transition, waiting cue, profile, scene
+collection, projector, output and setting.
+
+- **Each area lists its own.** An `actions(&App, &mut Vec<Item>)` beside the
+  area's buttons names what can be done, over the functions those buttons
+  call, so their confirmations and refusals come along. Menu entries come
+  from the one table in `src/desktop/menus.rs`, settings from
+  `settings::entries`. To make something findable, add an `Item` there, with
+  the words people know it by in `also`.
+- **An item is one intent, never a toggle.** Mute Mic and Unmute Mic are two
+  items. The one that is already so is dimmed, says so ("Muted"), does nothing
+  and comes after every row that can be done. When it is what was typed,
+  nothing is chosen, so Enter doesn't take the next best. An item runs against
+  the state at that moment, looked up by its id.
+- **The chosen row is an item, not a place.** It stays chosen when an agent or
+  another key changes the list, and when it goes away nothing is chosen.
+  With nothing typed nothing is chosen either.
+- **With nothing typed**: what was used lately, Cover, scenes, then the rest.
+  `running` items (stop, pause, marker) are never among the first five.
+- **One press is one action.** Another Return or click within 0.4 s, and a
+  held Return, go nowhere: not to what Search was over, nor to what it opened.
+- **A bare name never shows or hides anything.** Return takes such a row
+  (`by_verb`) by itself only when its verb was typed: "show notes".
+- **`careful` items** go on air or end something. One vague word ("stream",
+  "start", "rec") never puts them first, and Enter doesn't take one that is
+  the only answer; their name, or another name of theirs ("go live"), does.
+- **Matching** (`src/palette/find.rs`): word starts, initials ("sr"), the ends
+  of compounds ("rate" in Bitrate), other words, then where it lives. Slips
+  count only when nothing was typed right. A scene or source whose own name
+  starts like that, or has those initials ("brb"), comes first (`about`).
+  Of equal answers, what is done during a show (`live`) comes before
+  Properties, and those before settings.
+- **Speed.** Nothing waits for the engine. While Search is open the docks,
+  transport and monitors behind it are drawn again only when they change.
+
+It doesn't open over a sheet, a question or in a projector. In Settings ⌘K
+goes to the search there. What was used lately (8 at most) is
+`recent_actions` in this computer's `isocast-ui.json`, and goes nowhere else.
+
 # The web app (retired)
 
-Since N.3 (2026-10-13), Isocast.app is the Slint app, `crates/isocast-ui`
-(docs/design.md, src/areas/mod.rs). This page describes the web app it
-replaced. Its crate stays in the workspace, outside the default build,
-until Ryan has used the Slint app for the alpha week; build it with
+Since N.3 (2026-10-13) the app is native: a Slint one first, now
+`crates/isocast-rune`. The rest of this page describes the web app they
+replaced. Its crate stays in the workspace, outside the default build; build it with
 `ISOCAST_APP_TARGET=isocast-app scripts/app-dev.sh`.
 
 `crates/isocast-app` was the desktop app: a native macOS window whose whole
@@ -85,8 +132,8 @@ the CLI and MCP can't: every change goes through the daemon's methods
   JPEG bytes from the `frame` long poll, one request at a time, at most 30
   a second (204 when nothing new came), or PNG snapshots from daemons
   without `frame`. `/_schema.json` is the setup's JSON Schema, from which
-  source and filter settings forms are drawn. The native Slint app
-  (PLAN N) shows pictures without copying instead: `shared_frames`, GPU
+  source and filter settings forms are drawn. The native app
+  shows pictures without copying instead: `shared_frames`, GPU
   surfaces shared with the daemon (docs/shared-frames.md).
 
 ## Interface

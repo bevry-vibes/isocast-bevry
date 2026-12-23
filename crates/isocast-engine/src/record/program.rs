@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
+use isocast_protocol::zoom::ZoomedItem;
 use isocast_protocol::{Crop, Filter, ItemTransition, MatteLayout, Stinger, TransitionKind};
 
 use super::scenes::{MaskUse, ProgramScenes};
@@ -27,6 +28,7 @@ use crate::scene::ItemLook;
 use crate::temporal::{GpuRingFrame, TemporalItemState, TemporalRings};
 use crate::transition::{self, Overlay, Transitions, stinger_id};
 use crate::ycbcr::ToYCbCr;
+use crate::zoom::Zooming;
 use crate::{EncoderFrameFormat, FramePool, Platform, Time};
 
 /// What a frame is drawn for: the program, or studio mode's preview.
@@ -102,6 +104,10 @@ pub(super) struct Compositor<P: Platform> {
     items: HashMap<NodeId, ItemChange>,
     /// Their looks at the frame being drawn.
     looks: Vec<(NodeId, ItemLook)>,
+    /// The sources zoomed to the mouse in the frame being drawn, and as of
+    /// when: the pointer goes with the pictures it is in.
+    zooming: Vec<Zooming>,
+    zoomed_at: Time,
     /// What is on air, as the program last published it.
     on_air: OnAirKey,
     /// Draws in the last frame drawn.
@@ -142,6 +148,10 @@ pub(super) struct Compositor<P: Platform> {
     temporal_rings: TemporalRings,
     /// Per-(feed, item) temporal playback cursors and frozen frames.
     temporal_items: HashMap<(Feed, NodeId), TemporalItemState<GpuRingFrame>>,
+    /// The scene id a covered program without a cover scene is "on": none's.
+    black: Arc<str>,
+    /// MAX on the safe scene, otherwise the earliest admissible screen capture.
+    cover_until: Time,
 }
 
 /// Frozen outgoing layer frames captured on tick 0 of a `move` transition
@@ -173,6 +183,10 @@ struct SourceFrame<F> {
 /// What a feed drew last.
 struct Shown<F> {
     frame: Option<PendingFrame<(F, Option<F>)>>,
+    /// The RGB picture before conversion, for an interrupted transition.
+    picture: Option<wgpu::Texture>,
+    /// A blend is never a reusable still of its destination.
+    changing: bool,
     rgb: bool,
     version: u64,
     scene: Option<usize>,
@@ -184,6 +198,8 @@ impl<F> Default for Shown<F> {
     fn default() -> Self {
         Self {
             frame: None,
+            picture: None,
+            changing: false,
             rgb: false,
             version: 0,
             scene: None,
@@ -376,6 +392,8 @@ impl<P: Platform> Compositor<P> {
             overlays: None,
             items: HashMap::new(),
             looks: Vec::new(),
+            zooming: Vec::new(),
+            zoomed_at: Time::from_nanos(0),
             on_air: OnAirKey::default(),
             draws: 0,
             count: 0,
@@ -394,6 +412,8 @@ impl<P: Platform> Compositor<P> {
             frozen_move: None,
             temporal_rings: TemporalRings::new(),
             temporal_items: HashMap::new(),
+            black: "".into(),
+            cover_until: Time::from_nanos(i64::MIN),
         })
     }
 
@@ -445,6 +465,11 @@ impl<P: Platform> Compositor<P> {
         let compiled = scenes.compiled.clone();
         if compiled.canvas != self.canvas {
             return false;
+        }
+        if self.cover_until == Time::MAX {
+            // The new cover may reuse a scene id and filter position from
+            // a live scene, including one just drawn for Studio preview.
+            self.forget_pictures();
         }
         self.filters
             .adopt_scenes(&compiled.scenes, Some(scenes.scene_assets.clone()));
@@ -639,9 +664,95 @@ impl<P: Platform> Compositor<P> {
         }
     }
 
+    /// What a covered program shows: the setup's cover scene, whole and at
+    /// once, or black. Items on their way out of it end here: they may show
+    /// what an edit just took out of the scene.
+    pub(super) fn covered(&mut self) -> OnAir {
+        self.items.clear();
+        if let Some(list) = &mut self.list {
+            list.end_exits();
+        }
+        OnAir {
+            scene: self
+                .inputs
+                .as_ref()
+                .map_or_else(|| self.black.clone(), |inputs| inputs.cover.clone()),
+            from: None,
+        }
+    }
+
+    /// Also notice a complete On/Off between two draws, and an engine
+    /// starting after Off. Never carry a filtered picture across a cut.
+    pub(super) fn follow_cover(&mut self, cover: &crate::cover::Cover, tick: Time) -> bool {
+        let until = cover.until();
+        let covered = tick < until;
+        let boundary = if covered { Time::MAX } else { until };
+        if boundary != self.cover_until {
+            self.cover_until = boundary;
+            self.forget_pictures();
+        }
+        covered
+    }
+
+    /// Hold the whole cover, including for a scene sent directly to a
+    /// camera. Check the same inputs (including masks) and presentation
+    /// window as the draw, so there is no intervening empty screen layer.
+    fn waiting_for_screen(&self, limit: Time) -> bool {
+        self.cover_until != Time::MAX
+            && self.cover_until.as_nanos() != i64::MIN
+            && self.inputs.as_ref().is_some_and(|inputs| {
+                self.needed.iter().any(|&index| {
+                    let index = index as usize;
+                    // After a fresh draw, a busy producer must never flash
+                    // the cover back on. The renderer has its own copy.
+                    self.frames[index]
+                        .as_ref()
+                        .is_none_or(|f| f.at < self.cover_until)
+                        && match &inputs.slots[index] {
+                            Some(slot) => slot.waiting_for_screen(self.cover_until, limit),
+                            None => inputs.configured_screens[index],
+                        }
+                })
+            })
+    }
+
+    fn forget_pictures(&mut self) {
+        self.clear_inputs(false);
+        for shown in &mut self.shown {
+            shown.frame = None;
+            shown.picture = None;
+        }
+        self.filters.forget_pictures();
+        self.filters.retain_masks(|_| false);
+        self.temporal_rings.clear();
+        self.temporal_items.clear();
+        self.ghost_frames.clear();
+        self.items.clear();
+        if let Some(list) = &mut self.list {
+            list.end_exits();
+            for index in 0..list.compiled().temporal.len() {
+                list.set_temporal_picture(index as u32, None);
+            }
+        }
+        self.transitions.clear_feedback();
+        self.move_tracker.clear();
+        self.freeze_gate.clear();
+        self.frozen_move = None;
+    }
+
     /// The scene `id` (the first scene if `None`), as an index.
     fn scene(&self, id: Option<&str>) -> Option<usize> {
         self.list.as_ref()?.compiled().scene_index(id)
+    }
+
+    /// What the items zoomed to the mouse show in the frame of `on_air` just
+    /// drawn.
+    pub(super) fn zoomed(&self, on_air: Option<&OnAir>) -> Vec<ZoomedItem> {
+        let scene = self.scene(on_air.map(|on_air| &*on_air.scene));
+        match (&self.list, scene) {
+            (Some(list), Some(scene)) => list.zoomed_items(scene),
+            _ => Vec::new(),
+        }
     }
 
     /// Forget what `feed` drew last (it isn't wanted any more), so its
@@ -649,6 +760,7 @@ impl<P: Platform> Compositor<P> {
     /// on air again.
     pub(super) fn forget(&mut self, feed: Feed) {
         self.shown[feed as usize].frame = None;
+        self.shown[feed as usize].picture = None;
         if feed == Feed::Preview {
             self.starts[Feed::Preview as usize].clear();
         }
@@ -704,9 +816,29 @@ impl<P: Platform> Compositor<P> {
     fn animate(&mut self, feed: Feed, scene: usize, at: Time) -> bool {
         let on_air = self.start(feed, scene, at);
         let epoch = self.epoch;
-        self.list
-            .as_mut()
-            .is_some_and(|list| list.animate(scene, at, on_air, epoch))
+        self.list.as_mut().is_some_and(|list| {
+            list.zoom(scene, self.zoomed_at, &self.zooming);
+            list.animate(scene, at, on_air, epoch)
+        })
+    }
+
+    /// Note which sources are zoomed to the mouse at `at`, in any scene:
+    /// one atomic load for each screen when none is.
+    fn gather_zooms(&mut self, at: Time) {
+        self.zoomed_at = at;
+        self.zooming.clear();
+        let Some(inputs) = &self.inputs else {
+            return;
+        };
+        for (index, slot) in inputs.slots.iter().enumerate() {
+            if let Some(zoom) = slot.as_ref().and_then(|slot| slot.zoom.get())
+                && zoom.live(at)
+            {
+                let filters = &inputs.filters[index];
+                let map = |size| crate::filter::placed_by(filters, size);
+                self.zooming.push(zoom.frame(index as u32, at, map));
+            }
+        }
     }
 
     /// When `feed` started showing scene `scene` (an index); `at` if it
@@ -748,13 +880,22 @@ impl<P: Platform> Compositor<P> {
             }
         }
         self.input_refused = false;
-        let changing = on_air.and_then(|on_air| on_air.from.as_ref());
-        let scene = self.scene(on_air.map(|on_air| &*on_air.scene));
-        let from = changing.and_then(|changing| self.scene(Some(&changing.scene)));
+        let mut changing = on_air.and_then(|on_air| on_air.from.as_ref());
+        let mut scene = self.scene(on_air.map(|on_air| &*on_air.scene));
+        let mut from = changing.and_then(|changing| self.scene(Some(&changing.scene)));
         if feed == Feed::Preview {
             self.note_starts(feed, [on_air.map(|on_air| &on_air.scene), None], tick);
         }
         self.gather(scene, from);
+        // Keep the returning sources active while drawing the cover.
+        // The recording clock and the camera keep their normal cadence.
+        if self.waiting_for_screen(limit) {
+            let cover = self.covered();
+            scene = self.scene(Some(&cover.scene));
+            from = None;
+            changing = None;
+            self.gather(scene, from);
+        }
         // Hidden auxiliary inputs have no replacement attempts of their own;
         // retaining them here could starve another, still-visible scene.
         let mut cleared = false;
@@ -774,6 +915,7 @@ impl<P: Platform> Compositor<P> {
                 shown.seen.clear();
             }
         }
+        self.gather_zooms(limit);
         let moving = self.update_frames(feed, scene, from, tick, limit)?
             || scene.is_some_and(|index| {
                 self.list
@@ -799,6 +941,7 @@ impl<P: Platform> Compositor<P> {
         let shown = &self.shown[feed as usize];
         if let Some(frame) = &shown.frame
             && changing.is_none()
+            && !shown.changing
             && self.stinger.is_none()
             && !moving
             && !animating
@@ -888,6 +1031,8 @@ impl<P: Platform> Compositor<P> {
         let canvas = PendingFrame::new((canvas, rgb), done);
         let shown = &mut self.shown[feed as usize];
         shown.frame = Some(canvas.clone());
+        shown.picture = Some(self.picture.clone());
+        shown.changing = changing.is_some();
         shown.rgb = monitor;
         shown.version = version;
         shown.generation = generation;
@@ -993,7 +1138,7 @@ impl<P: Platform> Compositor<P> {
             let index = source as usize;
             let newest = inputs.slots[index]
                 .as_ref()
-                .and_then(|slot| slot.peek_until_timed(limit));
+                .and_then(|slot| slot.viewer_frame(Some(limit), self.cover_until));
             let filters = &inputs.filters[index];
             let id = &*compiled.sources[index];
             // Its masks' pictures: their sources came before it in
@@ -1009,6 +1154,7 @@ impl<P: Platform> Compositor<P> {
                         }
                         self.mask_scenes.push(scene);
                         let scene = scene as usize;
+                        list.zoom(scene, self.zoomed_at, &self.zooming);
                         list.animate(scene, tick, self.epoch, self.epoch);
                         let mut encoder =
                             self.gpu.device.create_command_encoder(&Default::default());
@@ -1039,9 +1185,9 @@ impl<P: Platform> Compositor<P> {
                 }
             }
             match newest {
-                None if inputs.slots[index]
-                    .as_ref()
-                    .is_some_and(|slot| slot.screen_edge.get().is_some()) =>
+                None if inputs.slots[index].as_ref().is_some_and(|slot| {
+                    slot.screen_edge.get().is_some() || slot.inactive_screen()
+                }) =>
                 {
                     if self.frames[index].take().is_some() {
                         self.remade[index] = true;
@@ -1257,7 +1403,7 @@ impl<P: Platform> Compositor<P> {
                 .all
                 .iter()
                 .find(|(slot_id, _)| slot_id.as_str() == &*id)
-                && let Some((frame, at)) = slot.peek_until_timed(limit)
+                && let Some((frame, at)) = slot.viewer_frame(Some(limit), self.cover_until)
                 && self
                     .ghost_frames
                     .get(&id)
@@ -1555,11 +1701,33 @@ impl<P: Platform> Compositor<P> {
             self.frozen_move = None;
         }
         let [(before, before_view), (after, after_view)] = self.scratch()?.clone();
-        let render_before = self.freeze_gate.should_render_before(
+        // If several switches arrive between ticks, the previous target
+        // may never have been shown. Capture the last composite once as the
+        // outgoing canvas. Move retargets its own layers above.
+        let mut render_before = self.freeze_gate.should_render_before(
             feed as u8,
             changing.began,
-            changing.transition.freeze_before,
+            changing.transition.freeze_before || changing.interrupted,
         );
+        let shown = &self.shown[feed as usize];
+        if render_before
+            && changing.interrupted
+            && let (Some(picture), Some(frame)) = (&shown.picture, &shown.frame)
+            && self
+                .inputs
+                .as_ref()
+                .is_some_and(|s| s.version == shown.version)
+        {
+            let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+            self.transitions
+                .encode_blit(&self.gpu, &mut encoder, picture, &before);
+            // A cached import does not retain its pooled surface.
+            let held = frame.clone();
+            let commands = encoder.finish();
+            commands.on_submitted_work_done(move || drop(held));
+            self.gpu.queue.submit([commands]);
+            render_before = false;
+        }
         for (idx, (scene, view)) in [(from, &before_view), (scene, &after_view)]
             .into_iter()
             .enumerate()
@@ -1781,6 +1949,7 @@ impl<P: Platform> Compositor<P> {
             .collect();
         let mut nested = Vec::new();
         for (scene, start) in [from, to].into_iter().zip(starts) {
+            list.zoom(scene, self.zoomed_at, &self.zooming);
             list.animate(scene, tick, start, epoch);
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             list.upload(&mut encoder);
@@ -1866,6 +2035,8 @@ impl<P: Platform> Compositor<P> {
         // Animated items move as their animations have them.
         list.animate_layers(from, before.iter_mut().map(|entry| &mut entry.layer));
         list.animate_layers(to, after.iter_mut().map(|entry| &mut entry.layer));
+        list.zoom_layers(from, before.iter_mut().map(|entry| &mut entry.layer));
+        list.zoom_layers(to, after.iter_mut().map(|entry| &mut entry.layer));
         // When `freeze_before` is set, capture each outgoing layer's frame
         // into an owned texture on tick 0 so outgoing video stays frozen while
         // incoming layers run live.

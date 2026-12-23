@@ -29,8 +29,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use isocast_engine::{
-    AudioEncoder, FileWriter, Finished, LiveAudioSpec, RepairedFile, SAMPLE_RATE, Time, WriterSpec,
+    AudioEncoder, FileWriter, Finished, Kept, LiveAudioSpec, RepairedFile, SAMPLE_RATE, Time,
+    WriterSpec,
 };
+use isocast_mux::file::kept::Keeper;
 use isocast_protocol::Codec;
 use objc2::rc::autoreleasepool;
 
@@ -124,6 +126,7 @@ pub struct CrashSafeWriter {
     video: VideoSession,
     audio: Vec<AudioTrack>,
     path: PathBuf,
+    keeper: Keeper,
     spec: WriterSpec,
     config: Config,
     /// Video media timescale; frame times are exact multiples of it.
@@ -216,6 +219,7 @@ impl CrashSafeWriter {
             video,
             audio,
             path: spec.path.clone(),
+            keeper: Keeper::new(&spec.path),
             spec: spec.clone(),
             config: Config::from_env(),
             timescale,
@@ -568,6 +572,13 @@ impl CrashSafeWriter {
         Some(Duration::from_secs_f64(video.min(audio).max(0.0)))
     }
 
+    fn clear_pressure(&mut self) {
+        self.submission_stalled = false;
+        if let Some(priority) = &mut self.priority {
+            priority.clear();
+        }
+    }
+
     /// Put everything received so far on the disk: the queued pictures go
     /// to the encoder (waiting briefly for its slots), the encoder gives
     /// up everything in flight, the held picture is released, and the
@@ -583,6 +594,9 @@ impl CrashSafeWriter {
             thread::sleep(Duration::from_millis(1));
         }
         let encoded = self.video.complete()?;
+        // Every submitted picture has drained out of VideoToolbox; clear
+        // submission_stalled so a pause or split handoff does not pin pressure.
+        self.clear_pressure();
         self.collect(encoded)?;
         self.release_held();
         self.flush()?;
@@ -724,12 +738,34 @@ impl FileWriter for CrashSafeWriter {
         Ok(())
     }
 
+    fn poll_device(&mut self) -> Result<()> {
+        let fps = self.spec.video.fps;
+        if !self.priority.as_ref().is_some_and(|p| p.stale(fps)) {
+            return Ok(());
+        }
+        if self.failed.is_none()
+            && self.start.is_some()
+            && !self.pending_video.is_empty()
+            && let Err(err) = autoreleasepool(|_| self.drain_ready(false))
+        {
+            self.clear_pressure();
+            return Err(err);
+        }
+        if self.pending_video.len() <= 2 && self.video.in_flight() <= 2 {
+            self.submission_stalled = false;
+            if let Some(priority) = &mut self.priority {
+                priority.release_if_stale(fps, true);
+            }
+        }
+        Ok(())
+    }
+
     fn append_video(&mut self, frame: &PixelBuffer, pts: Time) -> Result<bool> {
-        autoreleasepool(|_| self.append_frame(frame, pts))
+        autoreleasepool(|_| self.append_frame(frame, pts)).inspect_err(|_| self.clear_pressure())
     }
 
     fn skip_video(&mut self, _pts: Time) -> Result<()> {
-        autoreleasepool(|_| self.drain_ready(false))
+        autoreleasepool(|_| self.drain_ready(false)).inspect_err(|_| self.clear_pressure())
     }
 
     fn queue_depth(&self) -> usize {
@@ -742,13 +778,29 @@ impl FileWriter for CrashSafeWriter {
 
     fn append_audio(&mut self, track: usize, samples: &[f32], pts: Time) -> Result<bool> {
         autoreleasepool(|_| self.append_samples(track, samples, pts))
+            .inspect_err(|_| self.clear_pressure())
     }
 
     fn finish(self, end: Time) -> Result<Finished> {
         autoreleasepool(|_| self.finish_at(end))
     }
 
+    fn keep(&mut self, finishing: bool) -> Result<Option<Kept>> {
+        let Some(file) = &mut self.file else {
+            return Ok(None);
+        };
+        let kept = file.keep(&mut self.keeper, finishing)?;
+        if let Some(back) = kept.as_ref().and_then(|kept| kept.back.as_ref()) {
+            self.path.clone_from(back);
+        }
+        Ok(kept.map(|kept| Kept {
+            message: kept.message,
+            back: kept.back,
+        }))
+    }
+
     fn cancel(mut self) {
+        self.clear_pressure();
         self.file.take();
         let _ = std::fs::remove_file(&self.path);
     }
@@ -758,7 +810,7 @@ impl FileWriter for CrashSafeWriter {
     }
 
     fn commit(&mut self) -> Result<Option<Duration>> {
-        autoreleasepool(|_| self.commit_now())
+        autoreleasepool(|_| self.commit_now()).inspect_err(|_| self.clear_pressure())
     }
 
     fn lost_frames(&mut self) -> u64 {

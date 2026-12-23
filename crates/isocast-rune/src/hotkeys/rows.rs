@@ -83,6 +83,13 @@ pub(super) fn rows(setup: Option<&Setup>, catalogue: &Catalogue, current: &Hotke
             id,
         });
     };
+    for (action, label) in [
+        ("cover.toggle", "Cover or uncover"),
+        ("cover.on", "Cover"),
+        ("cover.off", "Uncover"),
+    ] {
+        add("Cover", action, json!({}), label.into());
+    }
     for group in ["Recording", "Streaming", "Replay Buffer"] {
         for action in catalogue.actions.iter().filter(|a| a.group == group) {
             let args = if action.id == "recording.marker" {
@@ -131,6 +138,14 @@ pub(super) fn rows(setup: Option<&Setup>, catalogue: &Catalogue, current: &Hotke
                     format!("{verb} “{}”", model::source_name(source)),
                 );
             }
+        }
+        for source in setup.sources.iter().filter(|s| crate::zoom::able(s)) {
+            add(
+                "Sources",
+                "source.zoom_to_mouse",
+                json!({"source":source.id}),
+                format!("Zoom to mouse in “{}”", model::source_name(source)),
+            );
         }
         for scene in &setup.scenes {
             let mut items: Vec<_> = scene.items.iter().rev().collect();

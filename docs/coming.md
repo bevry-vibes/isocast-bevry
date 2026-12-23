@@ -27,7 +27,11 @@ be on the API, the CLI and MCP, as well as in the app.
   [plugins](plugins.md).
 - Later: SRT and WHIP streaming, NDI, Syphon, Audio Unit plugins.
 
-In 0.0.12: tools that let AI agents run a show, setup history with undo,
+In 0.0.16: zoom to the mouse, masks edited on the picture, and a lighter app.
+In 0.0.15: hiding apps from a screen, and recordings that carry on when one
+source's file stops. In 0.0.14: Search, searchable Settings, a window at the display's full rate and
+the scene design guide. In 0.0.13: Cover, cues, live sound alerts and past shows with chapters. In
+0.0.12: tools that let AI agents run a show, setup history with undo,
 the stream starter, Twitch chat and VOD audio. In 0.0.11: the new desktop,
 the Windows preview and Diagnostics. In 0.0.10: Isocast on Linux (Ubuntu 24.04 and Debian 12) with window
 sources, flips and previews that give way to the program. In 0.0.9: per-take NLE export replaces the in-app editor; remote control

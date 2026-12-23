@@ -1,23 +1,29 @@
 //! Shared previews occupy ordinary slots in Rune's painter stream, including
 //! inside isolated layers. The canvas owns fitting and paints its guides above us.
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 mod gpu;
 
 /// The caller has already sized the monitor to the picture's aspect ratio.
-pub fn picture(mark: u32) -> rune::El {
-    rune::effect(mark).w_full().h_full()
+/// `fresh` draws this slot again for each new picture: the window around it
+/// stays as it is, and building that 60 times a second took most of a frame
+/// with a few hundred sources.
+pub fn picture(mark: u32, fresh: &rune::LiveRev) -> rune::El {
+    rune::effect(mark)
+        .w_full()
+        .h_full()
+        .shape_with_live(fresh, |_, _, shape| shape)
 }
 
 #[derive(Default)]
 pub struct VideoCompositor {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(windows)]
     video: gpu::Video,
 }
 
 impl rune::Compositor<crate::App> for VideoCompositor {
     fn render(&mut self, frame: &mut rune::Frame<'_, crate::App>) {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(windows)]
         if self.video.render(frame) {
             return;
         }
@@ -25,18 +31,18 @@ impl rune::Compositor<crate::App> for VideoCompositor {
     }
 
     fn draws_own(&self) -> bool {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(windows)]
         {
             self.video.visible()
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(windows))]
         {
             false
         }
     }
 
     fn release_gpu(&mut self) {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(windows)]
         self.video.release();
     }
 

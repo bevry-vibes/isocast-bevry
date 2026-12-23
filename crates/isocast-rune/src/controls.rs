@@ -18,10 +18,11 @@ use rune::{Color, El, ScrollSpec, col, row};
 use serde::de::DeserializeOwned;
 
 use crate::daemon::{self, CallError};
+use crate::palette::Item;
 use crate::{App, kit};
 
 pub use readouts::{bar, status};
-pub use transition::transitions;
+pub use transition::{actions as transition_actions, transitions};
 
 #[derive(Default)]
 pub struct State {
@@ -34,6 +35,8 @@ pub struct State {
     starting_record: bool,
     starting_stream: bool,
     streams_left: usize,
+    /// Which press the stream calls on their way are for.
+    stream_press: u64,
     starting_replay: bool,
     starting_camera: bool,
     installing_camera: bool,
@@ -84,7 +87,7 @@ fn live(s: &App) -> Option<&LiveStatus> {
     s.session.status.as_ref()?.live.as_ref()
 }
 
-fn recording(s: &App) -> bool {
+pub(crate) fn recording(s: &App) -> bool {
     s.session
         .status
         .as_ref()
@@ -121,7 +124,7 @@ fn record_label(s: &App) -> &'static str {
 
 /// Shared by the dock, transport and keyboard shortcuts.
 pub fn record(s: &mut App) {
-    if !can_record(s) {
+    if s.pressed_twice("record") || !can_record(s) {
         return;
     }
     let Some(status) = s.session.status.as_mut() else {
@@ -229,7 +232,7 @@ fn can_split(s: &App) -> bool {
 }
 
 fn pause(s: &mut App) {
-    if !can_pause(s) {
+    if s.pressed_twice("pause") || !can_pause(s) {
         return;
     }
     let resume = live(s).is_some_and(|x| x.paused);
@@ -288,21 +291,29 @@ fn marker(s: &mut App, named: bool) {
     let draft = s.controls.marker.clone();
     let epoch = s.session.record_epoch;
     s.controls.busy_marker = true;
-    request::<Marked>(s, Method::Marker { label }, move |s, result| {
-        s.controls.busy_marker = false;
-        match result {
-            Ok(m) => {
-                if named && epoch == s.session.record_epoch && s.controls.marker == draft {
-                    s.controls.marker.clear();
+    request::<Marked>(
+        s,
+        Method::Marker {
+            label,
+            back_seconds: None,
+        },
+        move |s, result| {
+            s.controls.busy_marker = false;
+            match result {
+                Ok(m) => {
+                    if named && epoch == s.session.record_epoch && s.controls.marker == draft {
+                        s.controls.marker.clear();
+                    }
+                    let detail = match m.take {
+                        Some(take) => format!("Take {take} at {:.1} s", m.time_seconds),
+                        None => format!("{:.1} s", m.time_seconds),
+                    };
+                    s.toast(format!("Marked “{}” · {detail}", m.label));
                 }
-                s.toast(format!(
-                    "Marked “{}” · Take {} at {:.1} s",
-                    m.label, m.take, m.time_seconds
-                ));
+                Err(e) => failed(s, "Couldn’t add the marker", e),
             }
-            Err(e) => failed(s, "Couldn’t add the marker", e),
-        }
-    });
+        },
+    );
 }
 
 fn split(s: &mut App) {
@@ -314,8 +325,8 @@ fn split(s: &mut App) {
         s.controls.busy_split = false;
         match result {
             Ok(started) => s.toast(format!(
-                "Split into a new take · {} new files",
-                started.files.len()
+                "Split into a new take · {}",
+                isocast_protocol::counted(started.files.len(), "new file")
             )),
             Err(e) => failed(s, "Couldn’t split the recording", e),
         }
@@ -342,7 +353,7 @@ pub(crate) fn live_on_twitch(s: &App) -> impl Iterator<Item = &StreamStatus> {
         .filter(|x| x.service == StreamService::Twitch && x.state == StreamState::Live)
 }
 
-fn stream_on(s: &App) -> bool {
+pub(crate) fn stream_on(s: &App) -> bool {
     s.session
         .stream
         .as_ref()
@@ -350,15 +361,48 @@ fn stream_on(s: &App) -> bool {
         || extra_streams(s).any(|(_, streams)| streams.iter().any(StreamStatus::is_active))
 }
 
+/// The canvases whose program is being streamed or recorded.
+pub(crate) fn programs(s: &App) -> Vec<CanvasId> {
+    let streamed = |canvas: CanvasId| {
+        std::iter::once((CanvasId::Main, s.session.streams.as_slice()))
+            .chain(extra_streams(s))
+            .any(|(of, streams)| of == canvas && streams.iter().any(StreamStatus::is_active))
+    };
+    // The setup may already say otherwise, for the next take.
+    let recorded = |canvas: CanvasId| {
+        let name = canvas.program();
+        live(s).is_some_and(|live| live.files.iter().any(|file| file.source == name))
+    };
+    let canvases = s.session.setup.as_deref().map(|setup| setup.canvas_ids());
+    canvases
+        .into_iter()
+        .flatten()
+        .filter(|canvas| streamed(*canvas) || recorded(*canvas))
+        .collect()
+}
+
 fn can_stream(s: &App) -> bool {
     s.connected()
         && s.session.status.is_some()
-        && !s.session.busy_stream
-        && !s.session.busy_canvas_stream
+        && (seen_early(s) || !s.session.busy_stream && !s.session.busy_canvas_stream)
         && (s.session.setup.is_some() || stream_on(s))
 }
 
+/// Viewers see the program although going live isn't finished: another
+/// service is still being reached. It can be stopped already.
+fn seen_early(s: &App) -> bool {
+    let live = |x: &StreamStatus| x.state == StreamState::Live;
+    s.session.busy_stream
+        && s.controls.starting_stream
+        && (s.session.streams.iter().any(live)
+            || s.session.stream.as_ref().is_some_and(live)
+            || extra_streams(s).any(|(_, streams)| streams.iter().any(live)))
+}
+
 fn stream_label(s: &App) -> &'static str {
+    if seen_early(s) {
+        return "Stop Streaming";
+    }
     if s.session.busy_stream || s.session.busy_canvas_stream {
         return if s.controls.starting_stream {
             "Connecting…"
@@ -375,23 +419,23 @@ fn stream_label(s: &App) -> &'static str {
 }
 
 pub fn stream(s: &mut App) {
-    if !can_stream(s) {
+    if s.pressed_twice("stream") || !can_stream(s) {
         return;
     }
     let start = !stream_on(s);
     let main = s.session.stream.as_ref();
     if start {
         let missing = if s.session.setup.as_ref().is_none_or(|x| x.stream.is_none()) {
-            Some("Choose a destination in Settings › Stream.")
+            Some(("stream/destinations", "Choose where to stream first."))
         } else if main.is_some_and(|x| x.key_problem.is_some()) {
-            Some("The engine can’t read the stream key. Check Settings › Stream.")
+            Some(("stream/key", "The engine can’t read the stream key."))
         } else if main.is_some_and(|x| !x.key_set) {
-            Some("Add a stream key in Settings › Stream.")
+            Some(("stream/key", "Add a stream key first."))
         } else {
             None
         };
-        if let Some(message) = missing {
-            crate::settings::open(s);
+        if let Some((setting, message)) = missing {
+            crate::settings::open_at(s, setting);
             s.toast(message);
             return;
         }
@@ -440,6 +484,8 @@ pub fn stream(s: &mut App) {
     }
     s.controls.starting_stream = start;
     s.controls.streams_left = canvases.len();
+    s.controls.stream_press += 1;
+    let press = s.controls.stream_press;
     s.session.busy_stream = true;
     s.session.busy_canvas_stream = canvases.iter().any(|id| !id.is_main());
     for id in canvases {
@@ -454,6 +500,10 @@ pub fn stream(s: &mut App) {
         };
         let before = destinations(s, id).to_vec();
         request::<Streaming>(s, method, move |s, result| {
+            // Stopped before it had finished starting.
+            if press != s.controls.stream_press {
+                return;
+            }
             if start && let Ok(reply) = &result {
                 started_notes(s, &reply.notes);
             }
@@ -525,7 +575,7 @@ fn replay_on(s: &App) -> bool {
 }
 
 fn replay(s: &mut App) {
-    if !ready(s) || s.session.busy_replay || s.session.saving_replay {
+    if s.pressed_twice("replay") || !ready(s) || s.session.busy_replay || s.session.saving_replay {
         return;
     }
     let start = !replay_on(s);
@@ -577,7 +627,10 @@ fn save_replay(s: &mut App) {
                         message.push_str(" · Buffer wasn’t full");
                     }
                     if saved.dropped_frames > 0 {
-                        message.push_str(&format!(" · {} frames missed", saved.dropped_frames));
+                        message.push_str(&format!(
+                            " · {} missed",
+                            isocast_protocol::counted(saved.dropped_frames, "frame")
+                        ));
                     }
                     s.toast(message);
                 }
@@ -588,6 +641,151 @@ fn save_replay(s: &mut App) {
     );
 }
 
+/// What this dock does, for Search. A start and a stop are two things:
+/// neither ever does the other.
+pub(crate) fn actions(s: &App, out: &mut Vec<Item>) {
+    const HERE: &str = "Controls";
+    let live = stream_on(s);
+    out.push(
+        Item::new("output/stream/run/on", "Start Streaming", HERE, stream)
+            .also(&["go live", "start stream", "broadcast", "begin streaming"])
+            .bound(&["streaming.start", "streaming.toggle"])
+            .careful()
+            .unless(live, "Live")
+            .when(can_stream(s)),
+    );
+    out.push(
+        Item::new("output/stream/run/off", "Stop Streaming", HERE, stream)
+            .also(&["go offline", "end stream", "stop broadcast"])
+            .bound(&["streaming.stop", "streaming.toggle"])
+            .careful()
+            .running()
+            .unless(!live, "Not live")
+            .when(can_stream(s)),
+    );
+
+    let status = s.session.status.as_ref();
+    let idle = status.is_none_or(|x| x.state == EngineState::Idle);
+    let rolling = recording(s);
+    let stop = if idle || rolling {
+        "Stop Recording"
+    } else {
+        "Cancel Start"
+    };
+    out.push(
+        Item::new("output/record/run/on", "Start Recording", HERE, record)
+            .also(&["rec", "begin recording"])
+            .bound(&["recording.start", "recording.toggle"])
+            .unless(!idle, if rolling { "Recording" } else { "Starting" })
+            .when(can_record(s)),
+    );
+    out.push(
+        Item::new("output/record/run/off", stop, HERE, record)
+            .also(&["end recording", "stop recording", "finish recording"])
+            .bound(&["recording.stop", "recording.toggle"])
+            .careful()
+            .running()
+            .unless(idle, "Not recording")
+            .when(can_record(s)),
+    );
+    let paused = live_paused(s);
+    out.push(
+        Item::new("output/record/pause/on", "Pause Recording", HERE, pause)
+            .bound(&["recording.pause", "recording.pause_toggle"])
+            .careful()
+            .running()
+            .unless(paused, "Paused")
+            .when(can_pause(s)),
+    );
+    out.push(
+        Item::new("output/record/pause/off", "Resume Recording", HERE, pause)
+            .also(&["unpause recording", "continue recording"])
+            .bound(&["recording.resume", "recording.pause_toggle"])
+            .running()
+            .unless(!paused, "Not paused")
+            .when(can_pause(s)),
+    );
+    out.push(
+        Item::new(
+            "output/record/split/do",
+            "Split into a New Take",
+            HERE,
+            split,
+        )
+        .also(&["split recording file", "next take"])
+        .bound(&["recording.split"])
+        .running()
+        .when(can_split(s)),
+    );
+    out.push(
+        Item::new("output/record/marker/do", "Add Marker", HERE, |s| {
+            marker(s, false)
+        })
+        .also(&["chapter marker", "bookmark", "flag", "timestamp"])
+        .bound(&["recording.marker"])
+        .running()
+        .when(can_mark(s)),
+    );
+
+    let kept = replay_on(s);
+    let free = ready(s) && !s.session.busy_replay && !s.session.saving_replay;
+    out.push(
+        Item::new("output/replay/save/do", "Save Replay", HERE, save_replay)
+            .also(&["instant replay", "save clip", "clip that"])
+            .bound(&["replay.save"])
+            .when(free && kept),
+    );
+    out.push(
+        Item::new("output/replay/run/on", "Start Replay Buffer", HERE, replay)
+            .also(&["instant replay"])
+            .bound(&["replay.start", "replay.toggle"])
+            .unless(kept, "Running")
+            .when(free),
+    );
+    out.push(
+        Item::new("output/replay/run/off", "Stop Replay Buffer", HERE, replay)
+            .bound(&["replay.stop", "replay.toggle"])
+            .careful()
+            .running()
+            .unless(!kept, "Not running")
+            .when(free),
+    );
+    camera::actions(s, HERE, out);
+
+    out.push(
+        Item::new(
+            "output/record/details/open",
+            "Recording Details…",
+            HERE,
+            readouts::recording_info,
+        )
+        .also(&["dropped frames", "disk space", "named marker"]),
+    );
+    out.push(
+        Item::new(
+            "output/stream/details/open",
+            "Stream Details…",
+            HERE,
+            readouts::stream_info,
+        )
+        .also(&["dropped frames", "bitrate", "stream health"]),
+    );
+}
+
+pub(crate) fn exit_action(out: &mut Vec<Item>) {
+    let item = Item::new("app/window/exit/do", "Exit Isocast", "Controls", exit);
+    out.push(item.also(&["exit", "quit", "close"]).careful());
+}
+
+fn live_paused(s: &App) -> bool {
+    live(s).is_some_and(|x| x.paused)
+}
+
+fn exit(s: &mut App) {
+    if s.can_leave() {
+        s.exit = true;
+    }
+}
 fn enabled(button: El, on: bool) -> El {
     if on {
         button
@@ -595,6 +793,8 @@ fn enabled(button: El, on: bool) -> El {
         button.disabled(true).opacity(0.4).inert()
     }
 }
+
+pub(crate) use camera::open as camera_settings;
 
 pub(crate) fn warning() -> Color {
     Color::srgb(0xff8f3f)
@@ -648,8 +848,6 @@ fn record_row(s: &App) -> El {
             .fill(Color::srgb(0xc7332c))
             .hover_fill(Color::srgb(0xda3d34))
             .press_fill(Color::srgb(0xb62e28));
-    } else {
-        button = button.border(1., kit::danger_color().alpha(0.45));
     }
     if !active {
         return enabled(button, can_record(s));
@@ -813,15 +1011,17 @@ pub fn dock(s: &App) -> El {
             .h(26.)
             .fill(kit::panel()),
         )
-        .child(kit::icon("controls-quit", "log-out", "Exit Isocast", |s| {
-            if s.can_leave() {
-                s.exit = true;
-            }
-        }));
-    kit::dock("Controls", body, footer).on_layout(|s: &mut App, [_, _, w, h]| {
-        s.controls.dock_width = w;
-        s.controls.dock_height = h;
-    })
+        .child(
+            kit::icon("controls-search", "search", "Search", crate::palette::open)
+                .help(format!("Search ({})", crate::hotkeys::app_keys("k"))),
+        )
+        .child(kit::icon("controls-quit", "log-out", "Exit Isocast", exit));
+    kit::dock_with("Controls", crate::cover::heading(s), body, footer).on_layout(
+        |s: &mut App, [_, _, w, h]| {
+            s.controls.dock_width = w;
+            s.controls.dock_height = h;
+        },
+    )
 }
 
 fn close_button() -> El {
@@ -839,7 +1039,7 @@ fn sheet(s: &App, title: &str, width: f32, body: El, footer: El) -> El {
     kit::sheet(title, width, viewport, footer)
 }
 
-fn form_row(label: &str, field: El) -> El {
+pub(crate) fn form_row(label: &str, field: El) -> El {
     row()
         .w_full()
         .items_center()
@@ -850,7 +1050,7 @@ fn form_row(label: &str, field: El) -> El {
 
 // Keep pickers usable on platforms without native pop-up menus as well as
 // in the keyboard-driven UI. At most one list is expanded in the sheet.
-fn picker(
+pub(crate) fn picker(
     s: &App,
     key: &'static str,
     label: &'static str,

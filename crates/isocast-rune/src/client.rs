@@ -3,30 +3,46 @@
 
 mod edits;
 mod scenes;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc, Mutex,
+    mpsc::{self, Receiver, Sender},
+};
 use std::time::Duration;
 
-use isocast_protocol::api::{EngineState, Event, Live, Method, Report, RpcError, Status};
+use isocast_protocol::api::{
+    AudioLevel, EngineState, Event, Live, Method, Report, RpcError, Status,
+};
 use isocast_protocol::devices::Devices;
 use isocast_protocol::hotkeys::Hotkeys;
 use isocast_protocol::library::LibraryAction;
+use isocast_protocol::mic_watch::AudioAlert;
 use isocast_protocol::stream::{StreamState, StreamStatus};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::daemon::{self, CallError, Link, Request, Update};
 use crate::session::Session;
-use crate::{App, clock, diagnostics, engine, history, library, model, projectors};
+use crate::{
+    App, alerts, clock, cover, cues, diagnostics, engine, history, library, model, projectors,
+};
 
 type Reply = Box<dyn FnOnce(&mut App, Result<Value, CallError>)>;
 type EditDone = Box<dyn FnOnce(&mut App, bool)>;
 
-#[derive(Default)]
 pub struct ClientState {
     requests: Option<Sender<Request>>,
+    /// A second connection, never behind a slow call.
+    urgent: Option<Sender<Request>>,
     updates: Option<Receiver<Update>>,
+    /// Latest audio levels batch from the watcher thread: bounded to one
+    /// packet and delivered without waking an unseen window.
+    levels: Option<Arc<Mutex<Option<Vec<AudioLevel>>>>>,
+    visible: Arc<AtomicBool>,
     next_id: u64,
     replies: HashMap<u64, Reply>,
     // One per ordinary patch, in application order. Only live steps can
@@ -41,6 +57,38 @@ pub struct ClientState {
     reload_at: Option<f64>,
     last_edit_at: Option<f64>,
     edit_at: Option<f64>,
+    /// What was running when the connection went, until the engine says what
+    /// runs now.
+    running: Running,
+}
+
+#[derive(Default)]
+struct Running {
+    stream: bool,
+    recording: bool,
+}
+
+impl Default for ClientState {
+    fn default() -> Self {
+        Self {
+            requests: None,
+            urgent: None,
+            updates: None,
+            levels: None,
+            visible: Arc::new(AtomicBool::new(true)),
+            next_id: 0,
+            replies: HashMap::new(),
+            completions: VecDeque::new(),
+            library: (None, None),
+            reading_setup: false,
+            status_at: None,
+            clocks_at: None,
+            reload_at: None,
+            last_edit_at: None,
+            edit_at: None,
+            running: Running::default(),
+        }
+    }
 }
 
 impl ClientState {
@@ -57,6 +105,7 @@ impl ClientState {
         let (requests, asked) = mpsc::channel();
         let (tell, updates) = mpsc::channel();
         let state = Self {
+            urgent: Some(requests.clone()),
             requests: Some(requests),
             updates: Some(updates),
             ..Self::default()
@@ -65,15 +114,44 @@ impl ClientState {
     }
 }
 
+pub fn set_visible(s: &App, visible: bool) {
+    s.client.visible.store(visible, Ordering::Relaxed);
+}
+
+fn deliver_update(
+    update: Update,
+    tx: &Sender<Update>,
+    levels: &Mutex<Option<Vec<AudioLevel>>>,
+    visible: &AtomicBool,
+    wake: &rune::Waker,
+) {
+    match update {
+        Update::Event(event) if matches!(event.as_ref(), Event::Levels { .. }) => {
+            if let Event::Levels { levels: next } = *event {
+                *levels.lock().unwrap() = Some(next);
+                if visible.load(Ordering::Relaxed) {
+                    wake();
+                }
+            }
+        }
+        update => {
+            if tx.send(update).is_ok() {
+                wake();
+            }
+        }
+    }
+}
+
 pub fn start(s: &mut App, wake: rune::Waker) {
     let (tx, rx) = mpsc::channel();
+    let levels = Arc::new(Mutex::new(None));
+    let visible = s.client.visible.clone();
     s.session.link = Some(Link::Connecting);
     s.client.updates = Some(rx);
-    s.client.requests = Some(daemon::start(move |update| {
-        if tx.send(update).is_ok() {
-            wake();
-        }
-    }));
+    s.client.levels = Some(levels.clone());
+    let deliver = move |update| deliver_update(update, &tx, &levels, &visible, &wake);
+    s.client.urgent = Some(daemon::start_urgent(deliver.clone()));
+    s.client.requests = Some(daemon::start(deliver));
 }
 
 /// The streams on air or trying to be.
@@ -125,15 +203,27 @@ fn next_turn(s: &mut Session) -> Option<f64> {
 
 pub fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
     const WAKE: rune::WakeKey = rune::WakeKey::new(u64::from_be_bytes(*b"isoclnt1"));
+    let visible = tx.window_visible() || s.headless;
+    s.client.visible.store(visible, Ordering::Relaxed);
     // First: what arrives below is as of now.
     let mut changed = run_clocks(s, now);
     while let Some(update) = s.client.updates.as_ref().and_then(|rx| rx.try_recv().ok()) {
         changed |= s.update_client(update);
     }
+    if visible
+        && let Some(levels) = s
+            .client
+            .levels
+            .as_ref()
+            .and_then(|slot| slot.lock().unwrap().take())
+    {
+        changed |= s.event(Event::Levels { levels });
+    }
 
     if s.client.edit_at.is_some_and(|at| now >= at) {
         s.client.edit_at = None;
         s.pump();
+        changed = true;
     }
     if s.client.reload_at.is_some_and(|at| now >= at) && !s.client.reading_setup {
         s.reload();
@@ -146,7 +236,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
         s.client.edit_at,
         s.client.reload_at.filter(|_| !s.client.reading_setup),
         s.client.status_at,
-        next_turn(&mut s.session).map(|seconds| now + seconds),
+        visible
+            .then(|| next_turn(&mut s.session).map(|seconds| now + seconds))
+            .flatten(),
     ]
     .into_iter()
     .flatten()
@@ -208,11 +300,32 @@ impl App {
         ) {
             self.session.record_epoch += 1;
         }
+        self.queue(false, method, reply);
+    }
+
+    /// A call that goes ahead of everything already asked.
+    pub fn call_now(
+        &mut self,
+        method: Method,
+        reply: impl FnOnce(&mut App, Result<Value, CallError>) + 'static,
+    ) {
+        self.queue(true, method, reply);
+    }
+
+    fn queue(
+        &mut self,
+        urgent: bool,
+        method: Method,
+        reply: impl FnOnce(&mut App, Result<Value, CallError>) + 'static,
+    ) {
         self.client.next_id += 1;
         let id = self.client.next_id;
-        if self
-            .client
-            .requests
+        let queue = if urgent {
+            &self.client.urgent
+        } else {
+            &self.client.requests
+        };
+        if queue
             .as_ref()
             .is_some_and(|tx| tx.send(Request { id, method }).is_ok())
         {
@@ -284,7 +397,11 @@ impl App {
         self.client.edit_at = None;
         self.client.reload_at = None;
         self.client.status_at = None;
+        self.client.running.stream |= crate::controls::stream_on(self);
+        self.client.running.recording |= crate::controls::recording(self);
         self.session.loaded = false;
+        cover::disconnected(self);
+        self.zoom = Default::default();
         if self.session.editing() {
             self.session.forget_undo();
         }
@@ -315,7 +432,10 @@ impl App {
         self.client.last_edit_at = None;
         self.install_setup(live);
         self.refresh_status();
+        // Connected before it is needed.
+        self.call_now(Method::Hello, |_, _| {});
         library::reload(self);
+        cues::refresh(self);
         history::reconnected(self);
         if self.session.devices.is_some() {
             self.load_devices();
@@ -388,10 +508,38 @@ impl App {
             if !s.busy_replay {
                 s.replay = status.replay.clone();
             }
+            let covered = status.cover.clone();
+            let zoomed = status.zoomed.clone();
+            alerts::read(&app.alerts, s.status.as_ref(), &mut status, asked);
             s.status = Some(status);
+            alerts::tidy(app);
+            cover::read(app, covered, asked);
+            crate::zoom::read(app, zoomed, asked);
             app.prune_selection();
             diagnostics::status_changed(app);
+            app.say_what_ended();
         });
+    }
+
+    /// What was running when the engine went away and isn't any more. It may
+    /// be back so soon that nothing else says viewers see nothing.
+    fn say_what_ended(&mut self) {
+        let was = std::mem::take(&mut self.client.running);
+        let stream = was.stream && !crate::controls::stream_on(self);
+        let recording = was.recording
+            && self
+                .session
+                .status
+                .as_ref()
+                .is_some_and(|x| x.state == EngineState::Idle);
+        let why = "the engine stopped or couldn’t be reached.";
+        if stream {
+            alerts::ended(self, alerts::STREAMS, "Your stream", why);
+        }
+        if recording {
+            let why = format!("{why} See Diagnostics › Recovery.");
+            alerts::ended(self, alerts::RECORDING, "Your recording", &why);
+        }
     }
 
     pub fn load_devices(&mut self) {
@@ -410,6 +558,7 @@ impl App {
                 by,
             } => {
                 history::changed(self, version, by);
+                cues::setup_changed(self);
                 if revision > self.session.revision && !self.session.editing() {
                     self.reload();
                 }
@@ -453,10 +602,24 @@ impl App {
                 return false;
             }
             Event::Started { .. } => {
+                alerts::began(self, alerts::RECORDING);
                 self.session.record_epoch += 1;
                 self.read_status(true);
             }
-            Event::Stopped { error, report, .. } => {
+            Event::Stopped {
+                error,
+                report,
+                by_itself,
+                ..
+            } => {
+                if by_itself {
+                    let why = match (&error, &report) {
+                        (Some(error), _) => error.clone(),
+                        (None, Some(report)) => report.errors.join("; "),
+                        (None, None) => String::new(),
+                    };
+                    alerts::ended(self, alerts::RECORDING, "Your recording", &why);
+                }
                 self.session.record_epoch += 1;
                 // Another take may have started already. Ask instead of assuming idle.
                 self.read_status(true);
@@ -502,6 +665,7 @@ impl App {
             }
             Event::SourceChanged { status } => {
                 self.session.running.insert(status.source.clone(), status);
+                alerts::tidy(self);
             }
             Event::EngineChanged { running: true } => self.read_status(true),
             Event::EngineChanged { running: false } => {
@@ -509,6 +673,27 @@ impl App {
                 self.session.levels.clear();
             }
             Event::Stream { stream, .. } => self.stream_changed(stream),
+            Event::AudioAlert {
+                kind,
+                source,
+                state,
+                since,
+            } => alerts::changed(
+                self,
+                AudioAlert {
+                    kind,
+                    source,
+                    since,
+                },
+                state,
+            ),
+            Event::CuesChanged { .. } => cues::refresh(self),
+            Event::CueFired {
+                id, error, words, ..
+            } => cues::fired(self, &id, error, &words),
+            Event::CueSkipped { id, why, words, .. } => cues::skipped(self, &id, &why, &words),
+            Event::CoverChanged { cover } => cover::changed(self, cover),
+            Event::MouseZoomChanged { source, on } => crate::zoom::changed(self, &source, on),
             Event::VirtualCamera { camera } => self.session.vcam = Some(camera),
             Event::Replay { replay } => self.session.set_replay(replay),
             Event::ReplaySaved { saved } if !self.session.saving_replay => {
@@ -523,7 +708,7 @@ impl App {
                 }
             }
             Event::DeviceChanged { .. } if self.session.devices.is_some() => self.load_devices(),
-            Event::Warning { message } => self.toast(message),
+            Event::Warning { message } => self.toast_long(message),
             Event::EncoderOverload { overload } => self.error(overload.reason),
             Event::Projectors { reason, .. } => {
                 if let Some(reason) = reason {
@@ -557,25 +742,39 @@ impl App {
             return;
         };
         let before = streams.iter().find(|s| s.id == stream.id).map(|s| s.state);
+        let several = streams.len() > 1;
+        let output = format!("stream:{canvas}:{}", stream.id);
+        if stream.is_active() {
+            alerts::began(self, &output);
+            alerts::began(self, alerts::STREAMS);
+        }
         if before != Some(stream.state) {
             let name = if canvas.is_main() {
                 "Stream".to_owned()
             } else {
                 format!("{} stream", self.session.canvas_label(canvas))
             };
-            let name = if streams.len() > 1 {
+            let name = if several {
                 format!("{name} to {}", stream.id)
             } else {
                 name
             };
             match stream.state {
-                StreamState::Failed => self.error(format!(
-                    "{name} stopped: {}",
-                    stream
+                StreamState::Failed => {
+                    let why = stream
                         .last_error
                         .as_deref()
-                        .unwrap_or("The connection dropped.")
-                )),
+                        .unwrap_or("The connection dropped.");
+                    // Had it never been live, there is nothing viewers lost.
+                    if matches!(before, Some(StreamState::Live | StreamState::Reconnecting)) {
+                        let mut what = name.clone();
+                        if let Some(first) = what.get_mut(..1).filter(|_| canvas.is_main()) {
+                            first.make_ascii_lowercase();
+                        }
+                        alerts::ended(self, &output, &format!("Your {what}"), why);
+                    }
+                    self.error(format!("{name} stopped: {why}"));
+                }
                 StreamState::Reconnecting if before == Some(StreamState::Live) => {
                     self.toast(format!("{name} is reconnecting"));
                 }
@@ -620,4 +819,73 @@ impl App {
             ));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn hidden_window_suppresses_level_wakes_but_keeps_alerts_and_on_air_events() {
+    use std::sync::atomic::AtomicUsize;
+
+    let (tx, rx) = mpsc::channel();
+    let levels = Mutex::new(None);
+    let visible = AtomicBool::new(false);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let w = wakes.clone();
+    let wake: rune::Waker = Arc::new(move || {
+        w.fetch_add(1, Ordering::Relaxed);
+    });
+
+    for db in [-30.0, -18.0, -6.0] {
+        deliver_update(
+            Update::Event(Box::new(Event::Levels {
+                levels: vec![AudioLevel {
+                    source: "mic".into(),
+                    rms_db: db,
+                    peak_db: db,
+                    channels: None,
+                }],
+            })),
+            &tx,
+            &levels,
+            &visible,
+            &wake,
+        );
+    }
+    assert_eq!(
+        wakes.load(Ordering::Relaxed),
+        0,
+        "levels must not wake a hidden window"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "levels must not queue in the event channel"
+    );
+    let latest = levels.lock().unwrap().clone().expect("latest levels kept");
+    assert_eq!(latest[0].rms_db, -6.0);
+
+    deliver_update(
+        Update::Event(Box::new(Event::Warning {
+            message: "Disk nearly full".into(),
+        })),
+        &tx,
+        &levels,
+        &visible,
+        &wake,
+    );
+    assert_eq!(
+        wakes.load(Ordering::Relaxed),
+        1,
+        "warnings must wake while hidden"
+    );
+    assert!(rx.try_recv().is_ok());
+
+    visible.store(true, Ordering::Relaxed);
+    deliver_update(
+        Update::Event(Box::new(Event::Levels { levels: latest })),
+        &tx,
+        &levels,
+        &visible,
+        &wake,
+    );
+    assert_eq!(wakes.load(Ordering::Relaxed), 2);
 }

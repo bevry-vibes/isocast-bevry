@@ -157,7 +157,8 @@ pub fn document() -> Value {
         method_objects.push(Value::Object(object));
     }
 
-    json!({
+    // Defaults that are `f32` come widened.
+    crate::as_written(json!({
         "openrpc": OPENRPC_VERSION,
         "info": {
             "title": "Isocast engine API",
@@ -171,7 +172,7 @@ pub fn document() -> Value {
             "schemas": schemas,
             "errors": errors(),
         },
-    })
+    }))
 }
 
 fn generator() -> SchemaSettings {
@@ -339,7 +340,7 @@ fn errors() -> Value {
     json!({
         "ParseError": entry(RpcError::PARSE_ERROR, "The line isn't JSON."),
         "InvalidRequest": entry(RpcError::INVALID_REQUEST, "The request isn't valid JSON-RPC."),
-        "MethodNotFound": entry(RpcError::METHOD_NOT_FOUND, "No such method; the message lists the methods."),
+        "MethodNotFound": entry(RpcError::METHOD_NOT_FOUND, "No such method; the message suggests similar names and explains how to list all methods."),
         "InvalidParams": entry(RpcError::INVALID_PARAMS, "The params are wrong; the message names the field."),
         "Failed": entry(RpcError::FAILED, "The method failed; the message says why."),
         "WrongState": entry(RpcError::WRONG_STATE, "The method doesn't apply in the engine's current state."),
@@ -403,6 +404,7 @@ pub fn result(method: &str, g: &mut SchemaGenerator) -> Option<(String, Schema)>
         | "library_import" | "library_import_obs" => of::<library::LibraryChange>(g),
         "plugin_list" => of::<plugin::Plugins>(g),
         "plugin_add" | "plugin_remove" | "plugin_set_enabled" => of::<plugin::PluginChange>(g),
+        "chat_read" => of::<crate::chat::Read>(g),
         "data_get" => of::<data::DataValues>(g),
         "data_set" | "data_delete" => of::<data::DataRevision>(g),
         "bug_report" => of::<diagnostics::BugReport>(g),
@@ -468,10 +470,17 @@ pub fn result(method: &str, g: &mut SchemaGenerator) -> Option<(String, Schema)>
         // Null, then the connection closes.
         "whep_close" => of::<()>(g),
         "screen_pick" => of::<api::ScreenPicked>(g),
+        "hide_app" | "unhide_app" => of::<api::HiddenApps>(g),
+        "show_list" => of::<crate::show_log::ShowList>(g),
+        "show_get" => of::<crate::show_log::ShowSummary>(g),
+        "show_chapters" => of::<crate::show_log::ShowChapters>(g),
         "template_list" => of::<template::Templates>(g),
         "template_apply" => of::<template::TemplateApplied>(g),
         "overview" => of::<api::Overview>(g),
         "apply_checked" => of::<api::ApplyChecked>(g),
+        "cue_set" | "cue_list" | "cue_cancel" | "cue_hold" => of::<crate::cues::CueList>(g),
+        "cover" => of::<crate::cover::Covered>(g),
+        "mouse_zoom" => of::<crate::zoom::MouseZoomed>(g),
         _ => None,
     }
 }
@@ -589,10 +598,15 @@ mod tests {
             "{status_ref}"
         );
         assert!(resolve(&doc, status_ref).unwrap()["properties"]["state"].is_object());
-        // A struct variant: its field, required.
+        // A struct variant: required and optional fields.
         let marker = method("marker");
-        assert_eq!(marker["params"][0]["name"], "label");
-        assert_eq!(marker["params"][0]["required"], true);
+        let label = marker["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "label")
+            .unwrap();
+        assert_eq!(label["required"], true);
         // Optional params: nothing required, the exact schema kept.
         let get = method("get");
         assert!(

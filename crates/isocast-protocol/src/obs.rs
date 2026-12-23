@@ -724,8 +724,9 @@ fn plugin_destinations(
     }
     if imported > 0 {
         findings.notes.push(format!(
-            "{what}'s {imported} output(s) became stream destinations; their keys stay in OBS: \
-             set each with `isocast stream key set --destination ID` (MCP: set_stream_key)"
+            "{what}: {} made into stream destinations; keys stay in OBS: set each with \
+             `isocast stream key set --destination ID` (MCP: set_stream_key)",
+            crate::counted(imported, "output")
         ));
     }
 }
@@ -773,9 +774,9 @@ fn plugin_canvases(
                 format!("{what} scenes"),
                 "scenes",
                 format!(
-                    "its {} scene(s) of its own aren't imported: the canvas follows the main \
-                     scenes, letterboxed, until each gets an arrangement for it",
-                    plugin.scenes
+                    "{} of its own not imported: the canvas follows the main scenes, letterboxed, \
+                     until each gets an arrangement for it",
+                    crate::counted(plugin.scenes, "scene")
                 ),
             );
         }
@@ -908,6 +909,7 @@ fn profile_from(
     let profile = crate::library::Profile {
         hotkeys: shortcuts::profile(obs, &mut findings),
         developer: Default::default(),
+        chat: Default::default(),
         governor: Default::default(),
         version: SETUP_VERSION,
         name,
@@ -1931,6 +1933,7 @@ impl<'a, 'v> Importer<'a, 'v> {
             audio_filters: Vec::new(),
             encoder: SourceEncoder::default(),
             history_frames: 0,
+            mouse_zoom: None,
             unknown: UnknownFields::new(),
         });
         self.counts.sources += 1;
@@ -2017,6 +2020,7 @@ impl<'a, 'v> Importer<'a, 'v> {
                     _ => SourceKind::Display(DisplaySource {
                         display: self.display(&label, s),
                         cursor,
+                        hidden_apps: Vec::new(),
                     }),
                 }
             }
@@ -2030,6 +2034,7 @@ impl<'a, 'v> Importer<'a, 'v> {
                 SourceKind::Display(DisplaySource {
                     display: "main".into(),
                     cursor: flag(s, "show_cursor").unwrap_or(true),
+                    hidden_apps: Vec::new(),
                 })
             }
             "window_capture" => self.window_capture(&label, s)?,
@@ -2045,6 +2050,7 @@ impl<'a, 'v> Importer<'a, 'v> {
                     cursor: flag(s, "capture_cursor")
                         .or(flag(s, "show_cursor"))
                         .unwrap_or(true),
+                    hidden_apps: Vec::new(),
                 })
             }
             "macos-avcapture" | "macos-avcapture-fast" | "av_capture_input" => {
@@ -4195,7 +4201,9 @@ impl<'a, 'v> Importer<'a, 'v> {
         }
         let setup = Setup {
             virtual_camera: Default::default(),
+            cover: Default::default(),
             developer: Default::default(),
+            chat: Default::default(),
             governor: Default::default(),
             version: SETUP_VERSION,
             name: text(self.collection, "name")

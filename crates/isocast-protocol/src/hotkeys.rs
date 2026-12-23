@@ -129,8 +129,8 @@ pub fn describe(issues: &[Issue]) -> String {
         .join("\n");
     if issues.len() > 16 {
         text.push_str(&format!(
-            "\n{} more issue(s); fix these and retry",
-            issues.len() - 16
+            "\n{}; fix these and retry",
+            crate::counted(issues.len() - 16, "more issue")
         ));
     }
     bounded(&text, 8192)
@@ -266,7 +266,14 @@ arguments!(ItemArgs {
     scene: String,
     item: String
 });
-arguments!(MarkerArgs { label: String });
+/// `recording.marker`: a marker label, optionally shifted `back_seconds` earlier.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarkerArgs {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_seconds: Option<f64>,
+}
 arguments!(TransitionArgs {
     transition: Transition
 });
@@ -340,7 +347,10 @@ impl Binding {
             | "recording.resume"
             | "recording.pause_toggle"
             | "recording.split"
-            | "studio.toggle" => parse::<Empty>(&self.args).map(|_| Arguments::Empty),
+            | "studio.toggle"
+            | "cover.on"
+            | "cover.off"
+            | "cover.toggle" => parse::<Empty>(&self.args).map(|_| Arguments::Empty),
             "streaming.start" | "streaming.stop" | "streaming.toggle" => {
                 parse(&self.args).map(Arguments::Stream)
             }
@@ -350,7 +360,17 @@ impl Binding {
                 parse(&self.args).map(Arguments::Replay)
             }
             "transition.take" => parse(&self.args).map(Arguments::Take),
-            "recording.marker" => parse(&self.args).map(Arguments::Marker),
+            "recording.marker" => {
+                let args: MarkerArgs = parse(&self.args)?;
+                if let Some(back) = args.back_seconds
+                    && (!back.is_finite() || back < 0.0)
+                {
+                    return Err(
+                        "args.back_seconds: must be a non-negative finite number of seconds".into(),
+                    );
+                }
+                Ok(Arguments::Marker(args))
+            }
             "scene.switch" | "scene.preview" => parse(&self.args).map(Arguments::Scene),
             "scene.switch_index" | "scene.preview_index" => {
                 let args: IndexArgs = parse(&self.args)?;
@@ -360,8 +380,12 @@ impl Binding {
                 Ok(Arguments::Index(args))
             }
             "item.show" | "item.hide" | "item.toggle" => parse(&self.args).map(Arguments::Item),
-            "audio.mute" | "audio.unmute" | "audio.toggle" | "audio.push_to_talk"
-            | "audio.push_to_mute" => parse(&self.args).map(Arguments::Source),
+            "audio.mute"
+            | "audio.unmute"
+            | "audio.toggle"
+            | "audio.push_to_talk"
+            | "audio.push_to_mute"
+            | "source.zoom_to_mouse" => parse(&self.args).map(Arguments::Source),
             "transition.set" => {
                 let args: TransitionArgs = parse(&self.args)?;
                 transition_problem(&args.transition)?;
@@ -475,6 +499,18 @@ pub fn catalogue() -> Catalogue {
         ("toggle", "Toggle item visibility"),
     ] {
         actions.push(action::<ItemArgs>(&format!("item.{id}"), label, "Sources"));
+    }
+    actions.push(action::<SourceArgs>(
+        "source.zoom_to_mouse",
+        "Zoom to mouse",
+        "Sources",
+    ));
+    for (id, label) in [
+        ("on", "Cover: hide everything and mute mics"),
+        ("off", "Uncover: put everything back"),
+        ("toggle", "Toggle cover"),
+    ] {
+        actions.push(action::<Empty>(&format!("cover.{id}"), label, "Cover"));
     }
     for (id, label) in [
         ("mute", "Mute source"),

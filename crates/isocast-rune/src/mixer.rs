@@ -17,6 +17,8 @@ use isocast_protocol::{Monitoring, SceneItem, Setup, Source};
 use rune::{Cursor, El, Phase, Shape, TextStyle, col, el, row};
 use serde_json::{Value, json};
 
+use crate::controls::warning;
+use crate::palette::Item;
 use crate::{App, kit, model};
 
 #[derive(Default)]
@@ -107,10 +109,64 @@ fn change_mix(s: &mut App, solo_id: Option<&str>, mute: Option<(&str, bool)>) {
     }
 }
 
+/// The M on its strip. A second press this soon can mute, never unmute: a
+/// double-click on a live microphone leaves it muted, and one turned on by
+/// mistake can be muted again at once.
+fn press_mute(s: &mut App, id: &str) {
+    let again = s.pressed_twice(format!("mute:{id}"));
+    if !(again && source(s, id).is_some_and(|src| src.audio.muted)) {
+        toggle_mute(s, id);
+    }
+}
+
 fn toggle_mute(s: &mut App, id: &str) {
     if let Some(src) = source(s, id) {
         let muted = !src.audio.muted;
         change_mix(s, None, Some((id, muted)));
+    }
+}
+
+/// For Search. Mute and Unmute are two things: neither ever does the other.
+pub fn actions(s: &App, out: &mut Vec<Item>) {
+    const HERE: &str = "Audio Mixer";
+    let Some(setup) = s.session.setup.as_deref() else {
+        return;
+    };
+    for src in setup.sources.iter().filter(|src| src.kind.has_audio()) {
+        let id = &src.id;
+        let muted = src.audio.muted;
+        let loud = if crate::cover::mutes(s, id) {
+            "Muted by cover"
+        } else {
+            "Not muted"
+        };
+        for (on, verb, already) in [(true, "Mute", "Muted"), (false, "Unmute", loud)] {
+            let target = id.clone();
+            let keys: &'static [&'static str] = if on {
+                &["audio.mute", "audio.toggle"]
+            } else {
+                &["audio.unmute", "audio.toggle"]
+            };
+            out.push(
+                Item::new(
+                    format!("source/{id}/mute/{verb}"),
+                    format!("{verb} {}", model::source_name(src)),
+                    HERE,
+                    move |s| toggle_mute(s, &target),
+                )
+                .live()
+                .about(1)
+                .also(crate::sources::words_for(src.kind.label()))
+                .bound_to(keys, vec![("source", id.clone())])
+                .unless(muted == on, already),
+            );
+        }
+    }
+}
+
+pub(crate) fn unmute(s: &mut App, id: &str) {
+    if source(s, id).is_some_and(|src| src.audio.muted) {
+        toggle_mute(s, id);
     }
 }
 
@@ -337,15 +393,29 @@ fn strip(
     let name = model::source_name(src);
     let id = &src.id;
     let a = src.audio;
+    let covered = crate::cover::mutes(s, id);
+    let alert = crate::alerts::mark(s, id);
+    let silent = a.muted || covered;
     let mut title = col().grow(1.).min_w(0.).max_w(150.).justify_center().child(
         kit::label(name)
             .font(TextStyle::new(13., 500.).lh(18.))
             .truncate_fade()
             .help_when_truncated(name)
-            .color(if a.muted { kit::dim() } else { kit::ink() }),
+            .color(if silent { kit::dim() } else { kit::ink() }),
     );
     let run = s.session.running.get(id);
     let flag = match run.map(|r| r.state) {
+        _ if covered => {
+            let words = if narrow { "Covered" } else { "Muted by cover" };
+            Some(
+                kit::muted(words)
+                    .color(kit::accent())
+                    .help("Muted by the cover"),
+            )
+        }
+        _ if alert.is_some() => {
+            alert.map(|words| kit::muted(words[usize::from(narrow)]).color(warning()))
+        }
         Some(SourceRun::Failed) if run.is_some_and(|r| !r.needs_pick) => Some(
             kit::label("Failed").color(kit::danger_color()).help(
                 run.and_then(|r| r.error.as_deref())
@@ -372,7 +442,7 @@ fn strip(
             "M",
             if a.muted { "Unmute" } else { "Mute" },
             a.muted,
-            toggle_mute,
+            press_mute,
         ))
         .child(mini(
             src,
@@ -459,7 +529,7 @@ fn strip(
                 .grow(1.2)
                 .min_w(if narrow { 72. } else { 90. })
                 .child(slider(src, Param::Gain))
-                .child(meter.bar(format!("{name} level"), a.muted, 3.)),
+                .child(meter.bar(format!("{name} level"), silent, 3.)),
         )
         .child(tail)
 }
@@ -534,6 +604,7 @@ pub fn dock(s: &App) -> El {
                 soloed,
                 narrow,
                 (twitch, a.leave_out_of_vod),
+                (crate::cover::mutes(s, id), crate::alerts::mark(s, id)),
                 run.map(|r| (r.state as u8, r.needs_pick, r.error.as_deref())),
             );
             let meter = s.mixer.meters.for_source(s, src);
@@ -554,7 +625,7 @@ pub fn dock(s: &App) -> El {
         "mixer:advanced",
         "sliders",
         "Advanced Audio Properties",
-        |s| s.open_dialog("mixer", ""),
+        open,
     );
     let mut tools = row().center_y().gap(3.).child(if has_audio {
         advanced
@@ -586,6 +657,11 @@ pub fn dock(s: &App) -> El {
         .child(el().grow(1.))
         .child(master(s, "mixer:master").grow(1.).max_w(120.).min_w(32.));
     kit::dock("Audio Mixer", list, footer)
+}
+
+/// Every audio source's levels, sync and tracks.
+pub fn open(s: &mut App) {
+    s.open_dialog("mixer", "");
 }
 
 pub fn dialog(s: &App) -> Option<El> {

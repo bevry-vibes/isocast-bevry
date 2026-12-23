@@ -1,5 +1,8 @@
 //! Rune owns one state per window. Worker replies enter only at the poll
 //! boundary, before the view for that frame is built.
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -7,10 +10,16 @@ use std::time::{Duration, Instant};
 use rune::{Tx, Waker};
 
 use crate::{
-    canvas, client, controls, daemon::Link, desktop, diagnostics, engine, history, hotkeys,
-    library, mixer, preview, projectors, properties, remote, scenes, session::Session, settings,
-    sources, wizard,
+    alerts, canvas, client, clock, controls, cover, cues, daemon::Link, desktop, diagnostics,
+    engine, history, hotkeys, library, mixer, palette, preview, projectors, properties, remote,
+    scenes, session::Session, settings, shows, sources, wizard,
 };
+
+/// Ask for a wake this soon to draw at the next refresh. Due before it at 60
+/// and 120 Hz, a timer keeps Rune from stopping the display's clock, which then
+/// wakes the app once a refresh. Never ask for "now" instead: where no display
+/// paces the window, that turns the loop as fast as it can.
+pub const NEXT_REFRESH: f64 = 0.008;
 
 pub struct Confirmation {
     pub title: String,
@@ -24,6 +33,9 @@ pub struct Notice {
     until: f64,
     offer: Option<Offer>,
 }
+
+/// A press this soon after the last one is the end of a double-click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// A notice's one button.
 #[derive(Clone)]
@@ -71,12 +83,18 @@ pub struct App {
     pub sources: sources::State,
     pub canvas: canvas::State,
     pub controls: controls::State,
+    pub cover: cover::State,
+    pub zoom: crate::zoom::State,
+    pub alerts: alerts::State,
+    pub cues: cues::State,
     pub mixer: mixer::State,
     pub properties: properties::State,
     pub settings: settings::State,
     pub remote: remote::State,
     pub library: library::State,
+    pub palette: palette::State,
     pub history: history::State,
+    pub shows: shows::State,
     pub hotkeys: hotkeys::State,
     pub projectors: projectors::State,
     pub diagnostics: diagnostics::State,
@@ -88,7 +106,13 @@ pub struct App {
     pub menu: Option<usize>,
     pub exit: bool,
     pub quit: desktop::Quit,
-    clear_focus: bool,
+    /// When each button that does the opposite the next time was last pressed.
+    pressed: HashMap<Cow<'static, str>, Instant>,
+    /// Something came, went or moved that nobody pressed for here: it moves
+    /// as it would after a press. Rune lands such changes at once otherwise.
+    pub animate: bool,
+    /// The room the lines under the program took when last drawn.
+    pub lines: Cell<f32>,
     welcome_checked: bool,
     initial_panel: Option<String>,
     initial_wait: Duration,
@@ -108,6 +132,7 @@ impl App {
         projectors::init(&mut state, projector.map(str::to_owned));
         if !headless && projector.is_none() {
             state.layout = desktop::Layout::load();
+            state.palette = palette::State::load();
         }
         state
     }
@@ -117,16 +142,32 @@ impl App {
         !self.dialog.is_empty() || self.confirmation.is_some() || self.quit != desktop::Quit::Idle
     }
 
+    /// The end of a double-click on `button`, which would undo what its start
+    /// did: stop and start again, so that a show just ended is live once more.
+    pub fn pressed_twice(&mut self, button: impl Into<Cow<'static, str>>) -> bool {
+        let now = clock::now();
+        let last = self.pressed.insert(button.into(), now);
+        last.is_some_and(|at| now - at < DOUBLE_CLICK)
+    }
+
     pub fn connected(&self) -> bool {
         self.session.link == Some(Link::Connected) && self.session.loaded
     }
 
     pub fn open_dialog(&mut self, kind: &str, arg: impl Into<String>) {
         self.menu = None;
-        self.clear_focus = true;
         self.kit = Default::default();
         self.dialog = kind.to_owned();
         self.arg = arg.into();
+    }
+
+    /// Escape or the sheet's cross: a question comes first when it would lose
+    /// unsaved changes.
+    pub fn dismiss_dialog(&mut self) {
+        let top = self.confirmation.is_none() && self.quit == desktop::Quit::Idle;
+        if !(top && self.dialog == "settings" && settings::stays(self)) {
+            self.close_dialog();
+        }
     }
 
     pub fn close_dialog(&mut self) {
@@ -140,7 +181,6 @@ impl App {
             self.dialog.clear();
             self.arg.clear();
         }
-        self.clear_focus = true;
     }
 
     pub fn confirm(
@@ -157,8 +197,13 @@ impl App {
         });
     }
 
+    fn notify(&mut self, notice: Notice) {
+        self.notice = Some(notice);
+        self.animate = true;
+    }
+
     pub fn toast(&mut self, message: impl Into<String>) {
-        self.notice = Some(Notice {
+        self.notify(Notice {
             message: message.into(),
             error: false,
             until: self.now + 4.,
@@ -182,7 +227,7 @@ impl App {
         revision: Option<u64>,
         run: Rc<dyn Fn(&mut App)>,
     ) {
-        self.notice = Some(Notice {
+        self.notify(Notice {
             message: message.into(),
             error: false,
             until: self.now + 8.,
@@ -195,13 +240,19 @@ impl App {
     }
 
     pub fn error(&mut self, message: impl Into<String>) {
-        self.notice = Some(Notice {
+        self.notify(Notice {
             message: message.into(),
             error: true,
             until: self.now + 8.,
             offer: None,
         });
     }
+}
+
+pub fn visibility(s: &mut App, visible: bool, _tx: &mut Tx) {
+    let seen = visible || s.headless;
+    client::set_visible(s, seen);
+    s.feeds.set_visible(seen);
 }
 
 pub fn start(s: &mut App, wake: Waker) {
@@ -230,10 +281,15 @@ fn pump(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed |= crate::update_host::poll(s, tx);
     }
     mixer::poll(s, tx);
+    changed |= cover::poll(s);
+    changed |= canvas::poll(s);
+    changed |= cues::poll(s, now, tx);
     changed |= history::poll(s, now, tx);
+    shows::poll(s, now, tx);
     changed |= remote::poll(s, now, tx);
     changed |= hotkeys::poll(s, now, tx);
     changed |= wizard::poll(s, now, tx);
+    changed |= palette::poll(s, now, tx);
     changed |= projectors::poll(s, now, tx);
     if s.connected()
         && !projectors::active(s)
@@ -262,12 +318,22 @@ fn pump(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
         monitors
     };
-    s.feeds.sync(&targets);
-    changed | s.feeds.poll()
+    let visible = tx.window_visible() || s.headless;
+    s.feeds.sync_visible(&targets, visible, now, tx);
+    if changed {
+        s.palette.changed(true);
+    }
+    let pictures = s.feeds.poll(now, tx);
+    if pictures {
+        s.palette.changed(false);
+    }
+    changed | pictures
 }
 
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     s.now = now;
+    let state = |s: &App| (s.session.studio, controls::recording(s));
+    let before = state(s);
     let mut changed = pump(s, now, tx);
     if let Some(wakes) = s.first_frame.take() {
         // A snapshot's virtual clock advances without waiting for isocastd.
@@ -292,16 +358,24 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
         changed |= pump(s, now, tx);
     }
-    if std::mem::take(&mut s.clear_focus) {
-        tx.blur();
+    if settings::poll(s, now, tx) {
+        s.palette.changed(true);
+        changed = true;
     }
     if let Some(notice) = &s.notice {
         if now >= notice.until {
             s.notice = None;
+            s.animate = true;
             changed = true;
         } else {
             tx.wake_after(Duration::from_secs_f64(notice.until - now));
         }
+    }
+    if changed {
+        s.animate |= s.lines.get() != desktop::lines(s) || state(s) != before;
+    }
+    if std::mem::take(&mut s.animate) {
+        tx.animated();
     }
     if s.exit {
         tx.quit();

@@ -5,7 +5,7 @@
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use isocast_protocol::{AudioSettings, PanLaw, Setup};
 use super::engine::Routes;
 use super::{AUDIO_CHUNK, AUDIO_JITTER, Packet, SessionControl, Shared};
 use crate::audio_filter::{AudioChain, LiveAudioFilters};
+use crate::cover::Cover;
 use crate::spectrum::{Analyzer, SpectrumStore};
 use crate::transition::stinger_id;
 use crate::{Platform, SAMPLE_RATE, Time};
@@ -21,7 +22,7 @@ use crate::{Platform, SAMPLE_RATE, Time};
 /// Live jitter budget, retained even when all input has already arrived.
 /// Only a stopping recording or an ending mixer can drain complete blocks
 /// early; missing input still gets this allowance while draining.
-pub(super) const MIX_DELAY: Duration = Duration::from_millis(200);
+pub(crate) const MIX_DELAY: Duration = Duration::from_millis(200);
 
 /// The transition is part of the program, never a source or a sidechain.
 /// Keep its timed PCM across mixer restarts and the live mix's jitter delay:
@@ -204,51 +205,147 @@ pub(super) fn sanitize_source_samples(samples: &mut Arc<[f32]>) -> bool {
     true
 }
 
+/// Captured microphone energy over exactly 50 ms, independent of when
+/// housekeeping gets to run. The timestamp marks the end of the window
+/// on the capture clock, before any sync offset or mix processing.
+#[derive(Clone, Copy, Debug)]
+pub struct MicFrame {
+    pub at: Time,
+    pub peak_db: f64,
+    pub rms_db: f64,
+}
+
+impl MicFrame {
+    const PER_SECOND: usize = 20;
+    pub const DURATION: Duration = Duration::from_millis(1000 / Self::PER_SECOND as u64);
+}
+
 /// Peak and power of the samples since it was last read.
 #[derive(Default)]
-pub(super) struct Meter(Mutex<(f32, f64, u64)>);
+pub(super) struct Meter {
+    peak: f32,
+    power: f64,
+    count: u64,
+}
 
 impl Meter {
-    pub(super) fn add(&self, samples: &[f32]) {
-        self.add_all(samples.iter().copied());
-    }
-
-    /// Add samples one by one, like one side of interleaved audio.
-    pub(super) fn add_all(&self, samples: impl Iterator<Item = f32>) {
-        let mut state = self.0.lock();
-        for sample in samples {
-            if !sample.is_finite() {
-                state.2 += 1;
-                continue;
+    fn add(&mut self, samples: &[f32]) {
+        for &sample in samples {
+            if sample.is_finite() {
+                let abs = sample.abs().min(MAX_METER_LINEAR);
+                self.peak = self.peak.max(abs);
+                self.power += f64::from(abs) * f64::from(abs);
             }
-            let abs = sample.abs().min(MAX_METER_LINEAR);
-            state.0 = state.0.max(abs);
-            state.1 += f64::from(abs) * f64::from(abs);
-            state.2 += 1;
         }
+        self.count += samples.len() as u64;
     }
 
-    /// Peak and RMS level in dBFS since the last call, and reset.
-    pub(super) fn take(&self) -> (f64, f64) {
-        let (peak, power, count) = std::mem::take(&mut *self.0.lock());
-        let rms = if count == 0 {
-            0.0
-        } else {
-            (power / count as f64).sqrt()
+    /// No capture arrived in an empty window; only actual zeros are silence.
+    pub(super) fn take(&mut self) -> Option<(f64, f64, u64)> {
+        let Self { peak, power, count } = std::mem::take(self);
+        (count > 0).then(|| {
+            let rms = (power / count as f64).sqrt();
+            (decibels(f64::from(peak)), decibels(rms), count)
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SourceMeter {
+    pub(super) level: Meter,
+    partial: Meter,
+    next: Option<Time>,
+    pub(super) frames: VecDeque<MicFrame>,
+}
+
+impl SourceMeter {
+    pub(super) fn add(&mut self, mut samples: &[f32], mic: Option<(Time, usize)>) {
+        let Some((mut at, channels)) = mic else {
+            self.level.add(samples);
+            return;
         };
-        (decibels(f64::from(peak)), decibels(rms))
+        // A capture gap can't complete a syllable from before the gap.
+        if self
+            .next
+            .is_some_and(|t| at.ticks_since(t, SAMPLE_RATE).abs() > AUDIO_JITTER)
+        {
+            self.partial = Meter::default();
+        }
+        let size = SAMPLE_RATE as usize / MicFrame::PER_SECOND * channels;
+        while !samples.is_empty() {
+            let n = (size - self.partial.count as usize).min(samples.len());
+            let mut part = Meter::default();
+            part.add(&samples[..n]);
+            // Measure once. The public meter still covers everything since
+            // the last poll, including fractions of a speech frame.
+            for meter in [&mut self.level, &mut self.partial] {
+                meter.peak = meter.peak.max(part.peak);
+                meter.power += part.power;
+                meter.count += part.count;
+            }
+            at = at.add_ticks((n / channels) as u64, SAMPLE_RATE);
+            samples = &samples[n..];
+            if self.partial.count == size as u64 {
+                let (peak_db, rms_db, _) = self.partial.take().unwrap();
+                // Bound a stalled reader's backlog to the detector's six
+                // seconds of history. Never retain the PCM itself.
+                if self.frames.len() == 6 * MicFrame::PER_SECOND {
+                    self.frames.pop_front();
+                }
+                self.frames.push_back(MicFrame {
+                    at,
+                    peak_db,
+                    rms_db,
+                });
+            }
+        }
+        self.next = Some(at);
     }
 }
 
 /// The program mix's meter: interleaved stereo, each channel on its own
 /// as well as both together (as `Meter` measures them).
 #[derive(Default)]
-pub(super) struct StereoMeter(Mutex<([f32; 2], [f64; 2], u64)>);
+pub(super) struct StereoMeter {
+    channels: Mutex<([f32; 2], [f64; 2], u64)>,
+    /// Independent canvases need only a peak for Mic watch. The mixer
+    /// never waits for the observer, even while it resets the peak.
+    peak_only: Option<AtomicU32>,
+}
+
+type StereoLevels = ((f64, f64), [(f64, f64); 2]);
 
 impl StereoMeter {
+    pub(super) fn peak_only() -> Self {
+        Self {
+            peak_only: Some(AtomicU32::new(0)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn take_peak(&self) -> Option<f64> {
+        let peak = self.peak_only.as_ref()?.swap(0, Ordering::Relaxed);
+        Some(decibels(f64::from(f32::from_bits(peak.checked_sub(1)?))))
+    }
+
     /// Add interleaved stereo frames (left, right, left, right…).
     pub(super) fn add(&self, samples: &[f32]) {
-        let mut state = self.0.lock();
+        if samples.is_empty() {
+            return;
+        }
+        if let Some(peak) = &self.peak_only {
+            let loudest = samples
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .map(f32::abs)
+                .fold(0.0, f32::max);
+            // Non-negative finite floats have the same ordering as their bits.
+            // Reserve zero for no samples, one for measured digital zero.
+            peak.fetch_max(loudest.to_bits() + 1, Ordering::Relaxed);
+            return;
+        }
+        let mut state = self.channels.lock();
         for frame in samples.as_chunks::<2>().0 {
             for (channel, sample) in frame.iter().enumerate() {
                 if !sample.is_finite() {
@@ -264,15 +361,12 @@ impl StereoMeter {
 
     /// Peak and RMS in dBFS since the last call, both channels together
     /// and each (left, right), and reset.
-    pub(super) fn take(&self) -> ((f64, f64), [(f64, f64); 2]) {
-        let (peak, power, frames) = std::mem::take(&mut *self.0.lock());
-        let rms = |power: f64, count: u64| {
-            if count == 0 {
-                0.0
-            } else {
-                (power / count as f64).sqrt()
-            }
-        };
+    pub(super) fn take(&self) -> Option<StereoLevels> {
+        let (peak, power, frames) = std::mem::take(&mut *self.channels.lock());
+        if frames == 0 {
+            return None;
+        }
+        let rms = |power: f64, count: u64| (power / count as f64).sqrt();
         let both = (
             decibels(f64::from(peak[0].max(peak[1]))),
             decibels(rms(power[0] + power[1], frames * 2)),
@@ -283,7 +377,7 @@ impl StereoMeter {
                 decibels(rms(power[c], frames)),
             )
         });
-        (both, each)
+        Some((both, each))
     }
 }
 
@@ -301,6 +395,8 @@ struct SceneAudio {
     clock: Arc<SessionControl>,
     scoped: HashSet<String>,
     first: Option<String>,
+    /// The scene heard while covered, if it isn't black.
+    cover: Option<String>,
     shown: HashMap<String, HashSet<String>>,
 }
 
@@ -332,32 +428,92 @@ impl SceneAudio {
             clock,
             scoped,
             first: setup.scenes.first().map(|scene| scene.id.clone()),
+            cover: setup.cover_scene().map(|scene| scene.id.clone()),
             shown,
         })
     }
 
-    /// Resolve at the block's timestamp, not at delivery (200 ms later).
-    /// Both sides of a transition are on air, but a shared source is
-    /// still a single mixer input.
-    fn audible(&self, at: Time) -> impl Fn(&str) -> bool + '_ {
-        let air = self.clock.on_air(at);
-        let scene = air.as_ref().map(|a| &*a.scene).or(self.first.as_deref());
-        let current = scene.and_then(|id| self.shown.get(id));
-        let previous = air
-            .as_ref()
-            .and_then(|a| a.from.as_ref())
-            .and_then(|from| self.shown.get(&*from.scene));
-        move |id| {
-            !self.scoped.contains(id)
-                || current.is_some_and(|s| s.contains(id))
-                || previous.is_some_and(|s| s.contains(id))
+    /// Resolve at capture time, not at delivery (200 ms later). Walk back
+    /// only through overlapping switches, then ramp each source once from
+    /// its actual gain at each switch. A shared source stays at unity.
+    fn gains(&self, id: &str, at: Time, out: &mut [f32]) -> bool {
+        if !self.scoped.contains(id) {
+            out.fill(1.0);
+            return true;
         }
+        let shown = |scene: &str| self.shown.get(scene).is_some_and(|s| s.contains(id));
+        let until = self.clock.cover.until();
+        if at < until {
+            let heard = self.cover.as_deref().is_some_and(shown);
+            out.fill(f32::from(u8::from(heard)));
+            return heard;
+        }
+        let state = self.clock.state.lock();
+        // A cut has no picture overlap. Taper the last few milliseconds
+        // before it and the first few after it, on each source's own
+        // side of the cut. Never extend a microphone past its scene.
+        let end = at.add_ticks((out.len() + FADE_SAMPLES) as u64, SAMPLE_RATE);
+        let duration = |change: &isocast_protocol::Transition| {
+            if change.is_cut() {
+                FADE_SAMPLES as i64
+            } else {
+                i64::from(change.duration_ms) * i64::from(SAMPLE_RATE) / 1000
+            }
+        };
+        let changes = &state.scenes[..state.scenes.partition_point(|(t, ..)| *t < end)];
+        let mut first = changes.len().saturating_sub(1);
+        let mut limit = at;
+        while first > 0 {
+            let (began, _, change) = &changes[first];
+            if *began <= limit
+                && (*began < until || limit.ticks_since(*began, SAMPLE_RATE) >= duration(change))
+            {
+                break;
+            }
+            limit = limit.min(*began);
+            first -= 1;
+        }
+        let initial = changes
+            .get(first)
+            .filter(|(t, ..)| *t <= at)
+            .map(|(_, scene, _)| scene.as_ref())
+            .or(self.first.as_deref());
+        let mut level = f32::from(u8::from(initial.is_some_and(shown)));
+        out.fill(level);
+        if changes.len() <= first + 1 && changes.last().is_none_or(|(t, ..)| *t <= at) {
+            return level > 0.0;
+        }
+        for (i, (began, scene, change)) in changes.iter().enumerate().skip(first) {
+            let start = began.ticks_since(at, SAMPLE_RATE);
+            let next = changes.get(i + 1);
+            let stop = next.map_or(out.len() as i64, |(t, ..)| t.ticks_since(at, SAMPLE_RATE));
+            let leaving = next.is_some_and(|(_, scene, change)| change.is_cut() && !shown(scene));
+            let target = f32::from(u8::from(shown(scene)));
+            let length = duration(change);
+            if i == first || *began < until || (change.is_cut() && target == 0.0) || length == 0 {
+                level = target;
+            }
+            let gain = |sample: i64| {
+                let p = (sample - start).min(length) as f32 / length.max(1) as f32;
+                level + p * (target - level)
+            };
+            for sample in start.max(0)..stop.min(out.len() as i64) {
+                let mut value = gain(sample);
+                if leaving {
+                    value *= (stop - sample).min(FADE_SAMPLES as i64) as f32 / FADE_SAMPLES as f32;
+                }
+                out[sample as usize] = value;
+            }
+            level = gain(stop);
+        }
+        out.iter().any(|&s| s > 0.0)
     }
 }
 
 struct MixPlan<F> {
     from: Time,
     scenes: Option<SceneAudio>,
+    cover: Arc<Cover>,
     stinger: Arc<Mutex<StingerAudio>>,
     outputs: Vec<Arc<Routes<F>>>,
 }
@@ -377,6 +533,7 @@ impl<F> Default for ProgramAudio<F> {
         let plan = MixPlan {
             from: Time::MAX,
             scenes: None,
+            cover: Arc::default(),
             stinger: Arc::default(),
             outputs: vec![routes.clone()],
         };
@@ -399,6 +556,7 @@ impl<F: Clone> ProgramAudio<F> {
         let plan = Arc::new(MixPlan {
             from: at,
             stinger: clock.stinger_audio.clone(),
+            cover: clock.cover.clone(),
             scenes: SceneAudio::new(setup, clock),
             outputs: shared,
         });
@@ -422,34 +580,66 @@ impl<F: Clone> ProgramAudio<F> {
             .clone()
     }
 
-    pub(super) fn audible(&self, id: &str, pts: Time) -> bool {
-        self.at(pts)
-            .scenes
-            .as_ref()
-            .is_none_or(|scenes| scenes.audible(pts)(id))
+    /// Local monitoring gets capture chunks of varying sizes. Keep the
+    /// on-air part even when the first sample of a ramp is silent.
+    pub(super) fn monitor_gains(&self, id: &str, pts: Time, gains: &mut [f32]) -> bool {
+        if let Some(scenes) = &self.at(pts).scenes {
+            scenes.gains(id, pts, gains)
+        } else {
+            gains.fill(1.0);
+            true
+        }
     }
 
     pub(super) fn source_gap(&self, id: &str, until: Time, duration: Duration) {
-        let plan = self.at(until - duration);
-        if plan
-            .scenes
-            .as_ref()
-            .is_none_or(|scenes| scenes.audible(until - duration)(id))
-        {
-            for routes in &plan.outputs {
-                routes.source_gap(until, duration);
+        // A loss can span several blocks, even a whole scene. Forward
+        // the original marker once if any missing sample was on air.
+        let from = until - duration;
+        let frames = until.ticks_since(from, SAMPLE_RATE).max(0) as u64;
+        let mut gains = [0.0; AUDIO_CHUNK as usize];
+        for offset in (0..frames).step_by(gains.len()) {
+            let pts = from.add_ticks(offset, SAMPLE_RATE);
+            let plan = self.at(pts);
+            let count = (frames - offset).min(AUDIO_CHUNK) as usize;
+            if plan
+                .scenes
+                .as_ref()
+                .is_none_or(|scenes| scenes.gains(id, pts, &mut gains[..count]))
+            {
+                for routes in &plan.outputs {
+                    routes.source_gap(until, duration);
+                }
+                break;
             }
         }
     }
 }
 
+/// One topology edit, sent only when readers change. Track numbers are
+/// stable across edits, even when the summation order changes.
+pub(super) struct MixEdit {
+    pub at: i64,
+    /// Track, source, channel count and whether to mix it (vs sidechain).
+    pub inputs: Vec<(usize, String, u32, bool)>,
+}
+
+const FADE_SAMPLES: usize = SAMPLE_RATE as usize / 200; // 5 ms
+
 /// One source feeding the mix: its audio as stereo frames from sample
 /// `start` of the session timeline.
 struct Input {
+    /// None while playing the buffered tail of a disconnected reader.
+    track: Option<usize>,
+    from: i64,
+    fade_in: usize,
     id: String,
     channels: usize,
     settings: AudioSettings,
+    /// Stamp shared by the queued PCM and filter state. Only microphones
+    /// have a stamp, including before the first mute.
+    mic_cut: Option<i64>,
     off_air: bool,
+    scene_gain: Vec<f32>,
     frames: VecDeque<[f32; 2]>,
     start: i64,
     /// Its audio filters, run on its frames just before they are mixed.
@@ -464,12 +654,17 @@ struct Input {
 }
 
 impl Input {
-    fn new(id: String, channels: u32, settings: AudioSettings, mixed: bool) -> Self {
+    fn new(track: usize, id: String, channels: u32, settings: AudioSettings, mixed: bool) -> Self {
         Self {
+            track: Some(track),
+            from: i64::MIN,
+            fade_in: 0,
             id,
             channels: channels as usize,
             settings,
+            mic_cut: None,
             off_air: false,
+            scene_gain: Vec::new(),
             frames: VecDeque::new(),
             start: 0,
             chain: AudioChain::new((channels as usize).clamp(1, 2)),
@@ -542,11 +737,43 @@ impl Input {
         self.fed = Some(end);
     }
 
+    /// Discard queued speech before adding new PCM: an earlier positive
+    /// offset can otherwise also make fresh samples look like overlaps.
+    fn sync_cut(&mut self, cut: Option<i64>) {
+        if self.mic_cut != cut {
+            if self.mic_cut.is_some() {
+                self.frames.clear();
+                self.fed = None;
+                self.chain.clear_history();
+            }
+            self.mic_cut = cut;
+        }
+    }
+
+    fn push_raw(&mut self, samples: &[f32], at: i64, cut: Option<i64>) {
+        // A stale packet can still be waiting in the reader channel.
+        if let (Some(old), Some(current)) = (cut, self.mic_cut)
+            && old < current
+        {
+            return;
+        }
+        self.sync_cut(cut);
+        self.push(samples, at);
+    }
+
     /// Add a chunk captured at session sample `at`, keeping the input
     /// continuous: small timestamp jitter is ignored, gaps become silence,
     /// overlaps are trimmed.
     fn push(&mut self, samples: &[f32], at: i64) {
         let channels = self.channels.max(1);
+        // A file or synthetic source may first deliver a packet from
+        // before it joined. Never add that pre-roll to the delayed mix.
+        let skip = self.from.saturating_sub(at).max(0) as usize;
+        if skip >= samples.len() / channels {
+            return;
+        }
+        let samples = &samples[skip * channels..];
+        let at = at + skip as i64;
         let stereo = samples.chunks_exact(channels).map(|frame| match frame {
             [mono] => {
                 let s = clean_source_sample(*mono);
@@ -620,7 +847,7 @@ pub(super) struct Mixer<F> {
     program: Arc<ProgramAudio<F>>,
     /// How balance pans the inputs.
     law: PanLaw,
-    /// Audio from the inputs, `track` being the input's index.
+    /// Audio from the inputs, tagged with the reader's track.
     packets: Receiver<Packet<F>>,
     meter: Arc<StereoMeter>,
     /// Every source's audio filters, and the revision the inputs have.
@@ -645,7 +872,10 @@ impl<F: Clone> Mixer<F> {
             program,
             inputs: inputs
                 .into_iter()
-                .map(|(id, channels, settings)| Input::new(id, channels, settings, true))
+                .enumerate()
+                .map(|(track, (id, channels, settings))| {
+                    Input::new(track, id, channels, settings, true)
+                })
                 .collect(),
             law,
             packets,
@@ -664,8 +894,38 @@ impl<F: Clone> Mixer<F> {
     /// Also take source `id`'s audio, only for other inputs' sidechains
     /// (it isn't mixed). Returns its track.
     pub(super) fn add_key(&mut self, id: String, channels: u32, settings: AudioSettings) -> usize {
-        self.inputs.push(Input::new(id, channels, settings, false));
+        self.inputs
+            .push(Input::new(self.inputs.len(), id, channels, settings, false));
         self.inputs.len() - 1
+    }
+
+    /// Keep the same jitter buffers, DSP history and sample cursor for
+    /// continuing readers. Only the retiring reader loses its route.
+    fn edit_inputs(&mut self, edit: MixEdit) {
+        let mut old = std::mem::take(&mut self.inputs);
+        for (track, id, channels, mixed) in edit.inputs {
+            let input = if let Some(i) = old.iter().position(|input| input.track == Some(track)) {
+                old.swap_remove(i)
+            } else {
+                let mut input = Input::new(track, id, channels, AudioSettings::default(), mixed);
+                input.from = edit.at;
+                input.fade_in = FADE_SAMPLES;
+                input
+            };
+            self.inputs.push(input);
+        }
+        for mut input in old {
+            input.track = None;
+            input
+                .frames
+                .truncate((edit.at - input.start).max(0) as usize);
+            if input.mixed && !input.frames.is_empty() {
+                self.inputs.push(input);
+            }
+        }
+        if let Some((_, revision)) = &mut self.filters {
+            *revision = None; // New inputs also need the current filter definitions.
+        }
     }
 
     /// Run the inputs' audio filters, taken from `filters` whenever they
@@ -684,7 +944,7 @@ impl<F: Clone> Mixer<F> {
             return;
         }
         *revision = Some(current);
-        for input in &mut self.inputs {
+        for input in self.inputs.iter_mut().filter(|input| input.track.is_some()) {
             let latency = input.chain.latency();
             input.chain.set_place(live.place(&input.id, "mix"));
             let prime = input.chain.update(&live.of(&input.id));
@@ -694,15 +954,31 @@ impl<F: Clone> Mixer<F> {
         }
     }
 
-    fn gate(&mut self, pts: Time) -> Arc<MixPlan<F>> {
+    fn gate(&mut self, pts: Time) -> u64 {
         let plan = self.program.at(pts);
+        // Stamp before any gate read: a racing Cover invalidates this block.
+        let generation = plan.cover.times();
         {
-            let audible = plan.scenes.as_ref().map(|scenes| scenes.audible(pts));
+            // Check the original capture stamp even after a complete On/Off
+            // between blocks. Offsets can change after capture.
+            let cut = plan.cover.last_mute();
             for input in &mut self.inputs {
-                input.off_air = audible.as_ref().is_some_and(|heard| !heard(&input.id));
+                if input.mic_cut.is_some() {
+                    input.sync_cut(Some(cut));
+                }
+                input.scene_gain.clear();
+                let heard = plan.scenes.as_ref().is_none_or(|scenes| {
+                    input.scene_gain.resize(AUDIO_CHUNK as usize, 0.0);
+                    scenes.gains(&input.id, pts, &mut input.scene_gain)
+                });
+                input.off_air = !heard || (input.mic_cut.is_some() && plan.cover.mutes(pts));
             }
         }
-        plan
+        if plan.cover.covers(pts) {
+            // The transition it belongs to has ended.
+            plan.stinger.lock().switch(pts, None);
+        }
+        generation
     }
 
     /// Mix from session sample `from` until the session ends.
@@ -712,6 +988,7 @@ impl<F: Clone> Mixer<F> {
         shared: &Shared,
         from: i64,
         control: Option<&SessionControl>,
+        edits: Receiver<MixEdit>,
     ) {
         let epoch = shared.epoch;
         // The next session sample to mix.
@@ -719,12 +996,27 @@ impl<F: Clone> Mixer<F> {
         // Stop may compute at most MIX_DELAY of audio ahead of live delivery.
         // Only recordings get that tail early; a concurrent stream must not
         // receive a burst when another output stops. Keep the same PTS/order.
-        type Pending<F> = VecDeque<(Time, Time, Arc<[f32]>, Option<Arc<[f32]>>, Arc<Routes<F>>)>;
+        type Pending<F> = VecDeque<(
+            Time,
+            Time,
+            u64,
+            Arc<[f32]>,
+            Option<Arc<[f32]>>,
+            Arc<Routes<F>>,
+        )>;
         let mut pending = Pending::new();
         let deliver_pending = |pending: &mut Pending<F>, now| {
+            // Mixed ahead of its delivery, so a cover may have muted the
+            // microphones since. They can't be taken out of a mix again.
+            let muted = control.and_then(|control| control.cover.muted_at());
             while pending.front().is_some_and(|(due, ..)| *due <= now) {
-                let (_, pts, samples, vod, outputs) = pending.pop_front().expect("checked");
-                outputs.audio_to(&samples, vod.as_ref(), pts, Some(false));
+                let (_, pts, cover, mut samples, mut vod, outputs) =
+                    pending.pop_front().expect("checked");
+                if muted.is_some_and(|muted| pts < muted) {
+                    samples = vec![0.0; samples.len()].into();
+                    vod = vod.map(|_| samples.clone());
+                }
+                outputs.audio_to(&samples, vod.as_ref(), pts, Some(false), cover, None);
             }
         };
         loop {
@@ -740,27 +1032,41 @@ impl<F: Clone> Mixer<F> {
             if out >= last && pending.iter().all(|(.., outputs)| outputs.is_empty()) {
                 break;
             }
-            match self.packets.recv_timeout(Duration::from_millis(5)) {
-                Ok(Packet::Audio {
+            let received = self.packets.recv_timeout(Duration::from_millis(5));
+            if matches!(received, Err(RecvTimeoutError::Disconnected)) {
+                // Every source has stopped: mix silence until the end.
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // After a stall, several blocks can already be due. Collect the
+            // queued PCM before rendering any of them, or the second block
+            // onward can be silence even though its samples arrived in time.
+            // Bound the drain and only catch up to this instant: new arrivals
+            // get another turn before we render later blocks.
+            let now = platform.now();
+            let mut first = received.ok();
+            for _ in 0..super::MIX_QUEUE_DEPTH {
+                let packet = first.take().or_else(|| self.packets.try_recv().ok());
+                // A new reader is connected only after its edit was sent.
+                // Check after each receive so its first packet finds its track.
+                while let Ok(edit) = edits.try_recv() {
+                    self.edit_inputs(edit);
+                }
+                let Some(packet) = packet else { break };
+                if let Packet::Audio {
                     track,
                     samples,
                     pts,
+                    mic_cut,
                     ..
-                }) => {
-                    if let Some(input) = self.inputs.get_mut(track) {
-                        input.push(&samples, pts.ticks_since(epoch, SAMPLE_RATE));
-                    }
-                }
-                Ok(Packet::Video { .. } | Packet::Skipped { .. } | Packet::AudioGap { .. })
-                | Err(RecvTimeoutError::Timeout) => {}
-                // Every source has stopped: mix silence until the end.
-                Err(RecvTimeoutError::Disconnected) => {
-                    std::thread::sleep(Duration::from_millis(5));
+                } = packet
+                    && let Some(input) = self.inputs.iter_mut().find(|i| i.track == Some(track))
+                {
+                    input.push_raw(&samples, pts.ticks_since(epoch, SAMPLE_RATE), mic_cut);
                 }
             }
             if let Some(control) = control {
                 self.law = control.pan_law();
-                for input in &mut self.inputs {
+                for input in self.inputs.iter_mut().filter(|input| input.track.is_some()) {
                     if let Some(settings) = control.audio_settings(&input.id) {
                         input.settings = settings;
                     }
@@ -774,7 +1080,6 @@ impl<F: Clone> Mixer<F> {
                 let due = epoch.add_ticks(until as u64, SAMPLE_RATE);
                 let pts = epoch.add_ticks(out as u64, SAMPLE_RATE);
                 let plan = self.program.at(pts);
-                let now = platform.now();
                 // Flush older live blocks before publishing any newer one,
                 // including after a scheduler stall while receiving input.
                 deliver_pending(&mut pending, now);
@@ -792,15 +1097,16 @@ impl<F: Clone> Mixer<F> {
                         && now >= due
                         && !self.inputs.is_empty()
                         && self.inputs.iter().all(|input| {
-                            input.start + input.frames.len() as i64
-                                >= until + input.chain.latency() as i64
+                            input.track.is_none()
+                                || input.start + input.frames.len() as i64
+                                    >= until + input.chain.latency() as i64
                         })
                         && plan.stinger.lock().ready(pts, due);
                     if !ready {
                         break;
                     }
                 }
-                self.gate(pts);
+                let cover = self.gate(pts);
                 let want_vod = control.is_some_and(|c| c.vod_outputs.load(Ordering::Acquire) != 0);
                 let (mut samples, mut vod) = self.mix_tracks(out, count, want_vod);
                 {
@@ -822,13 +1128,14 @@ impl<F: Clone> Mixer<F> {
                             pending.push_back((
                                 due + MIX_DELAY,
                                 pts,
+                                cover,
                                 samples.clone(),
                                 vod.clone(),
                                 outputs.clone(),
                             ));
                         }
                     } else {
-                        outputs.audio_to(&samples, vod.as_ref(), pts, None);
+                        outputs.audio_to(&samples, vod.as_ref(), pts, None, cover, None);
                     }
                 }
                 out += count as i64;
@@ -865,10 +1172,11 @@ impl<F: Clone> Mixer<F> {
                     track,
                     samples,
                     pts,
+                    mic_cut,
                     ..
                 }) => {
                     if let Some(input) = self.inputs.get_mut(track) {
-                        input.push(&samples, pts.ticks_since(epoch, SAMPLE_RATE));
+                        input.push_raw(&samples, pts.ticks_since(epoch, SAMPLE_RATE), mic_cut);
                     }
                 }
                 Ok(Packet::Video { .. } | Packet::Skipped { .. } | Packet::AudioGap { .. })
@@ -903,7 +1211,7 @@ impl<F: Clone> Mixer<F> {
     ) -> bool {
         let block = AUDIO_CHUNK as i64;
         let first = *out;
-        self.gate(epoch.add_ticks(first as u64, SAMPLE_RATE));
+        let mut cover = self.gate(epoch.add_ticks(first as u64, SAMPLE_RATE));
         let mut waits = monitor_waits_for(&self.inputs);
         let lookahead = self
             .inputs
@@ -931,7 +1239,7 @@ impl<F: Clone> Mixer<F> {
                 return true;
             }
             if *out != first {
-                self.gate(epoch.add_ticks(*out as u64, SAMPLE_RATE));
+                cover = self.gate(epoch.add_ticks(*out as u64, SAMPLE_RATE));
                 waits = monitor_waits_for(&self.inputs);
             }
             if self.inputs.iter().zip(&waits).any(|(input, waits)| {
@@ -950,6 +1258,8 @@ impl<F: Clone> Mixer<F> {
             let mut samples = self.mix(*out, block as usize);
             plan.stinger.lock().mix(pts, &mut samples, false);
             let packet = Packet::Audio {
+                cover,
+                mic_cut: None,
                 track: 0,
                 samples: samples.into(),
                 vod: None,
@@ -1009,7 +1319,18 @@ impl<F: Clone> Mixer<F> {
                         } else {
                             (*left, *right)
                         };
-                        let (left, right) = (left * gains[0], right * gains[1]);
+                        // Ramp only real samples of this reader, after DSP.
+                        // A late join must not spend its fade on missing PCM.
+                        let mut ramp = input.scene_gain.get(i).copied().unwrap_or(1.0);
+                        if input.fade_in > 0 {
+                            ramp *= 1.0 - input.fade_in as f32 / FADE_SAMPLES as f32;
+                            input.fade_in -= 1;
+                        }
+                        if input.track.is_none() {
+                            let remaining = input.frames.len() - index as usize - 1;
+                            ramp *= remaining.min(FADE_SAMPLES) as f32 / FADE_SAMPLES as f32;
+                        }
+                        let (left, right) = (left * gains[0] * ramp, right * gains[1] * ramp);
                         frame[0] += left;
                         frame[1] += right;
                         if let Some(other) = &mut archive {
@@ -1044,6 +1365,8 @@ impl<F: Clone> Mixer<F> {
                 .map(|frame| (frame[0] + frame[1]) * 0.5);
             self.program_analyzer.push(mono, store, "program");
         }
+        self.inputs
+            .retain(|input| input.track.is_some() || !input.frames.is_empty());
         (mixed, vod)
     }
 
@@ -1090,6 +1413,8 @@ impl<F: Clone> Mixer<F> {
 mod tests {
     use std::sync::mpsc::sync_channel;
 
+    use isocast_protocol::Transition;
+
     use super::*;
 
     fn mixer(inputs: Vec<(String, u32, AudioSettings)>) -> Mixer<()> {
@@ -1101,6 +1426,48 @@ mod tests {
             Arc::default(),
             Arc::default(),
         )
+    }
+
+    #[test]
+    fn a_late_join_and_removal_keep_the_other_reader_sample_exact() {
+        let music: Vec<f32> = (0..2400).map(|i| (i % 97) as f32 / 512.0).collect();
+        let mut mix = mixer(vec![("music".into(), 1, AudioSettings::default())]);
+        mix.inputs[0].push(&music, 0);
+        // Change summation order while the old mix is still buffered.
+        mix.edit_inputs(MixEdit {
+            at: 480,
+            inputs: vec![(1, "new".into(), 1, true), (0, "music".into(), 1, true)],
+        });
+        mix.inputs[0].settings.leave_out_of_vod = true;
+        mix.inputs[0].push(&[0.5; 480], 0); // stale pre-roll
+        let mut live = mix.mix(0, 960);
+        mix.inputs[0].push(&[0.5; 1200], 1050);
+        let (joined, archive) = mix.mix_tracks(960, 480, true);
+        assert_eq!(
+            archive.unwrap()[..],
+            music[960..1440]
+                .iter()
+                .flat_map(|&s| [s, s])
+                .collect::<Vec<_>>()
+        );
+        live.extend(joined);
+        mix.edit_inputs(MixEdit {
+            at: 1920,
+            inputs: vec![(0, "music".into(), 1, true)],
+        });
+        live.extend(mix.mix(1440, 960));
+        assert_eq!(live.len(), 2 * music.len());
+        for (at, (&sample, frame)) in music.iter().zip(live.as_chunks::<2>().0).enumerate() {
+            let fade = at
+                .saturating_sub(1050)
+                .min(1919usize.saturating_sub(at))
+                .min(FADE_SAMPLES);
+            let expected = sample + 0.5 * (fade as f32 / FADE_SAMPLES as f32);
+            assert!(
+                (frame[0] - expected).abs() < 1e-7 && frame[0] == frame[1],
+                "sample {at}: {frame:?} vs {expected}"
+            );
+        }
     }
 
     #[test]
@@ -1357,15 +1724,106 @@ mod tests {
     }
 
     #[test]
+    fn a_cover_mutes_microphones_by_when_they_heard_it_and_nothing_else() {
+        let setup = Setup::from_json(
+            r#"{
+            "version": 1, "name": "t", "canvas": {"width": 64, "height": 64, "fps": 30},
+            "sources": [
+                {"id": "mic", "kind": "microphone"},
+                {"id": "late", "kind": "microphone", "audio": {"offset_ms": 20}},
+                {"id": "desktop", "kind": "system_audio"},
+                {"id": "clip", "kind": "system_audio", "audio": {"follow_scene": true}},
+                {"id": "jingle", "kind": "system_audio", "audio": {"follow_scene": true}}
+            ],
+            "scenes": [
+                {"id": "live", "items": [{"source": "clip"}]},
+                {"id": "brb", "items": [{"source": "jingle"}]}
+            ],
+            "cover": {"scene": "brb"},
+            "recording": {"folder": ".", "program": {"encoder": {"codec": "hevc"},
+                "audio": ["mic", "late", "desktop", "clip", "jingle"]}}
+        }"#,
+        )
+        .unwrap();
+        let mut mixer = mixer(
+            setup
+                .sources
+                .iter()
+                .map(|s| (s.id.clone(), 1, s.audio))
+                .collect(),
+        );
+        let cover = Arc::new(Cover::default());
+        let clock = Arc::new(SessionControl::default().with_cover(cover.clone()));
+        clock.set_audio(&setup);
+        let old = Some(cover.last_mute());
+        for (i, value) in [0.125, 0.25, 0.5, 1.0, 2.0].into_iter().enumerate() {
+            mixer.inputs[i].push_raw(&[value; 8 * 480], 0, if i < 2 { old } else { None });
+        }
+        clock
+            .switch_scene(EPOCH, "live".into(), Transition::default())
+            .unwrap();
+        mixer
+            .program
+            .publish(&setup, clock.clone(), Vec::new(), EPOCH);
+        // Covered from 20 to 40 ms, all of it mixed only later.
+        cover.on(at_ms(20), true);
+        assert!(clock.audio_settings("mic").unwrap().muted);
+        assert!(!clock.audio_settings("desktop").unwrap().muted);
+        let (tx, rx) = sync_channel(8);
+        let mut out = 0;
+        assert!(mixer.monitor_due(at_ms(20), EPOCH, &mut out, &tx));
+        cover.off(at_ms(40));
+        let new = Some(cover.last_mute());
+        mixer.inputs[0].push_raw(&[0.125; 4 * 480], 4 * 480, new);
+        mixer.inputs[1].push_raw(&[0.25; 2 * 480], 6 * 480, new);
+        // A pre-cut packet delivered after Off must neither play nor evict
+        // the fresh audio. Changing the live offset cannot redate either.
+        mixer.inputs[1].settings.offset_ms = 0;
+        mixer.inputs[1].push_raw(&[0.75; 4 * 480], 4 * 480, old);
+        assert!(mixer.monitor_due(at_ms(80), EPOCH, &mut out, &tx));
+        let levels: Vec<f32> = sent(&rx).iter().map(|(_, samples)| samples[0]).collect();
+        // Blocks from before the call, mixed after it, are covered too. Off
+        // at 40 ms: the microphone is back at once, and the one placed 20 ms
+        // later 20 ms later, for it heard the blocks between while covered.
+        assert_eq!(
+            levels,
+            [2.5, 2.5, 2.5, 2.5, 1.625, 1.625, 1.875, 1.875],
+            "desktop and the cover's sound, then the scene's, the mic, the late mic"
+        );
+    }
+
+    #[test]
+    fn a_mute_between_blocks_discards_microphone_filter_history() {
+        for kind in ["equalizer", "noise_suppression"] {
+            let mut mixer = mixer(vec![("mic".into(), 1, AudioSettings::default())]);
+            mixer.set_filters(live_filters(&format!(
+                r#"[{{"id":"mic","kind":"tone","audio_filters":[{{"kind":"{kind}"}}]}}]"#
+            )));
+            let cover = mixer.program.at(EPOCH).cover.clone();
+            let old = Some(cover.last_mute());
+            mixer.inputs[0].push_raw(&[0.5; 4800], 0, old);
+            mixer.gate(EPOCH);
+            mixer.mix(0, 480);
+            cover.on(at_ms(10), true);
+            cover.off(at_ms(11));
+            // The next input arrives before the next mix. It overlaps
+            // pre-cut sound already fed to the filter's lookahead.
+            mixer.inputs[0].push_raw(&[0.0; 2400], 960, Some(cover.last_mute()));
+            mixer.gate(at_ms(20));
+            let block = mixer.mix(960, 480);
+            assert!(block.iter().all(|s| *s == 0.0), "{kind}");
+        }
+    }
+
+    #[test]
     fn scene_audio_uses_block_time_for_switches_transitions_and_edits() {
-        use isocast_protocol::Transition;
         let mut setup = Setup::from_json(
             r#"{
             "version": 1, "name": "t", "canvas": {"width": 64, "height": 64, "fps": 30},
             "sources": [
                 {"id": "global", "kind": "tone"},
                 {"id": "voice", "kind": "tone", "audio": {"follow_scene": true}},
-                {"id": "music", "kind": "tone", "audio": {"follow_scene": true}}
+                {"id": "music", "kind": "tone", "audio": {"follow_scene": true, "monitor": "monitor_and_output"}}
             ],
             "scenes": [
                 {"id": "one", "items": [{"source": "voice"}, {"source": "voice", "id": "copy"}]},
@@ -1385,7 +1843,7 @@ mod tests {
                 .collect(),
         );
         for (input, value) in mixer.inputs.iter_mut().zip([0.125, 0.25, 0.5]) {
-            input.push(&[value; 5 * 480], 0);
+            input.push(&[value; 8 * 480], 0);
         }
         let clock = Arc::new(SessionControl::default());
         clock
@@ -1397,22 +1855,78 @@ mod tests {
         clock
             .switch_scene(at_ms(30), "blank".into(), Transition::fade(10))
             .unwrap();
+        clock
+            .switch_scene(at_ms(50), "two".into(), Transition::fade(20))
+            .unwrap();
+        clock
+            .switch_scene(at_ms(55), "one".into(), Transition::fade(10))
+            .unwrap();
+        clock
+            .switch_scene(at_ms(75), "two".into(), Transition::default())
+            .unwrap();
         mixer
             .program
             .publish(&setup, clock.clone(), Vec::new(), EPOCH);
         setup.scenes[1].items[0].visible = false;
         mixer.program.publish(&setup, clock, Vec::new(), at_ms(20));
+        // The monitor keeps the first chunk of a fade or cut, but
+        // must not play a chunk's off-air prefix.
+        let mut gains = [0.0; 480];
+        assert!(!mixer.program.monitor_gains("music", EPOCH, &mut gains));
+        assert!(mixer.program.monitor_gains("music", at_ms(10), &mut gains));
+        assert_eq!(gains[0], 0.0);
+        assert_eq!(gains[240], 0.5);
+        assert!(!mixer.program.monitor_gains("music", at_ms(40), &mut gains));
+        assert!(mixer.program.monitor_gains("music", at_ms(75), &mut gains));
+        assert_eq!(gains[0], 0.0);
+        assert_eq!(gains[240], 1.0);
+        assert!(mixer.program.monitor_gains("music", at_ms(70), &mut gains));
+        assert!(gains[..=240].iter().all(|&g| g == 0.0));
+        assert!(gains[241] > 0.0);
         let (tx, rx) = sync_channel(5);
         let mut out = 0;
         assert!(mixer.monitor_due(at_ms(50), EPOCH, &mut out, &tx));
         // Two placements and both sides of a fade still mix voice once.
-        // The edit applies at 20 ms. Music remains until the fade out
-        // finishes, then the blank scene keeps just the global audio.
+        // Only music ramps, sample by sample. The edit at 20 ms takes
+        // voice off air; the blank scene keeps just the global audio.
         let blocks = sent(&rx);
         assert_eq!(blocks.len(), 5);
-        for ((_, samples), expected) in blocks.iter().zip([0.375, 0.875, 0.625, 0.625, 0.125]) {
-            assert!(samples.iter().all(|s| *s == expected));
+        for (block, (_, samples)) in blocks.iter().enumerate() {
+            for (i, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
+                let p = i as f32 / 480.0;
+                let expected = [0.375, 0.375 + 0.5 * p, 0.625, 0.625 - 0.5 * p, 0.125][block];
+                assert!(
+                    frame.iter().all(|s| (s - expected).abs() < 1e-6),
+                    "block {block}, frame {i}: {frame:?}, expected {expected}"
+                );
+            }
         }
+        // Interrupt the music a quarter of the way in, mid-block. Fade
+        // from that level to voice without ever jumping to full music.
+        assert!(mixer.monitor_due(at_ms(70), EPOCH, &mut out, &tx));
+        let blocks = sent(&rx);
+        assert_eq!(blocks.len(), 2);
+        for (i, frame) in blocks
+            .iter()
+            .flat_map(|(_, b)| b.as_chunks::<2>().0)
+            .enumerate()
+        {
+            let t = i as f32 / 480.0;
+            let expected = 0.125 + 0.25 * t.min(0.5) + 0.125 * (t - 0.5).clamp(0.0, 1.0);
+            assert!(
+                frame.iter().all(|s| (s - expected).abs() < 1e-6),
+                "retarget frame {i}: {frame:?}, expected {expected}"
+            );
+        }
+        // A cut between nonzero samples must not click. Voice must be
+        // gone and new music still at zero on the cut sample.
+        assert!(mixer.monitor_due(at_ms(80), EPOCH, &mut out, &tx));
+        let blocks = sent(&rx);
+        let cut = &blocks[0].1;
+        assert_eq!(cut[0], 0.375);
+        assert_eq!(cut[240 * 2], 0.125);
+        assert!((cut[479 * 2] - 0.625).abs() < 0.005);
+        assert!(cut.windows(3).all(|w| (w[2] - w[0]).abs() < 0.005));
     }
 
     #[test]
@@ -1771,8 +2285,8 @@ mod tests {
         };
         assert_eq!(bits(&program_blocks), bits(&reference_blocks));
         assert!(bits(&program_blocks).iter().any(|&b| b != 0));
-        let ((peak, rms), each) = program_meter.take();
-        let ((ref_peak, ref_rms), ref_each) = reference_meter.take();
+        let ((peak, rms), each) = program_meter.take().unwrap();
+        let ((ref_peak, ref_rms), ref_each) = reference_meter.take().unwrap();
         assert_eq!(
             [peak, rms, each[0].0, each[0].1, each[1].0, each[1].1].map(f64::to_bits),
             [
@@ -1799,50 +2313,84 @@ mod tests {
 
     #[test]
     fn meters_report_peak_and_rms_in_dbfs() {
-        let meter = Meter::default();
+        let mut meter = Meter::default();
+        assert_eq!(meter.take(), None);
         meter.add(&[0.5, -0.5, 0.5, -0.5]);
-        let (peak, rms) = meter.take();
+        let (peak, rms, count) = meter.take().unwrap();
+        assert_eq!(count, 4);
         assert!(
             (peak + 6.02).abs() < 0.01 && (rms + 6.02).abs() < 0.01,
             "{peak} {rms}"
         );
-        assert_eq!(meter.take(), (-120.0, -120.0));
+        assert_eq!(meter.take(), None);
+        meter.add(&[0.0; 480]);
+        assert_eq!(meter.take(), Some((-120.0, -120.0, 480)));
+
+        // Two channels, 10 ms of a loud frame before the poll and the
+        // remaining 40 ms plus a quiet frame in the next callback.
+        let mut source = SourceMeter::default();
+        let start = Time::from_nanos(0);
+        source.add(&[0.5; 960], Some((start, 2)));
+        assert_eq!(source.level.take().unwrap().2, 960);
+        assert!(source.frames.is_empty());
+        let mut next = vec![0.5; 3840];
+        next.extend([0.0; 4800]);
+        source.add(&next, Some((start + Duration::from_millis(10), 2)));
+        let (peak, rms, count) = source.level.take().unwrap();
+        assert_eq!(count, 8640);
+        assert!((peak + 6.02).abs() < 0.01 && (rms + 9.54).abs() < 0.01);
+        assert_eq!(source.frames.len(), 2);
+        assert_eq!(source.frames[0].at, start + MicFrame::DURATION);
+        assert!((source.frames[0].rms_db + 6.02).abs() < 0.01);
+        assert_eq!(source.frames[1].peak_db, -120.0);
+
+        // A gap discards an incomplete window, even across meter polls.
+        source.frames.clear();
+        source.add(&[0.5; 960], Some((start + Duration::from_millis(100), 2)));
+        source.add(&[0.0; 3840], Some((start + Duration::from_millis(200), 2)));
+        assert!(source.frames.is_empty());
     }
 
     #[test]
     fn stereo_meter_reports_each_channel_and_both() {
         let meter = StereoMeter::default();
         meter.add(&[0.5, 0.0, -0.5, 0.0]);
-        let ((peak, rms), [left, right]) = meter.take();
+        let ((peak, rms), [left, right]) = meter.take().unwrap();
         assert!((peak - -6.02).abs() < 0.01);
         assert!((rms - -9.03).abs() < 0.01);
         assert!((left.0 - -6.02).abs() < 0.01 && (left.1 - -6.02).abs() < 0.01);
         assert_eq!(right, (-120.0, -120.0));
+        assert_eq!(meter.take(), None);
+        let extra = StereoMeter::peak_only();
+        assert_eq!(extra.take_peak(), None);
+        extra.add(&[0.0; 2]);
+        assert_eq!(extra.take_peak(), Some(-120.0));
+        assert_eq!(extra.take_peak(), None);
     }
 
     #[test]
     fn meters_never_report_non_finite_or_impossible_levels() {
-        let meter = Meter::default();
+        let mut meter = Meter::default();
         meter.add(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]);
-        let (peak, rms) = meter.take();
+        let (peak, rms, _) = meter.take().unwrap();
         assert_eq!((peak, rms), (MIN_METER_DB, MIN_METER_DB));
 
         // Non-finite samples must not poison valid samples in the same window.
         meter.add(&[0.5, f32::NAN, -0.5, f32::INFINITY]);
-        let (peak, rms) = meter.take();
+        let (peak, rms, _) = meter.take().unwrap();
         assert!(peak.is_finite() && rms.is_finite(), "{peak} {rms}");
         assert!((peak - -6.02).abs() < 0.01, "{peak}");
         assert!(rms <= peak && rms > -12.0, "{rms}");
 
         // Absurd magnitudes are clamped to a finite ceiling, never +739 dB.
         meter.add(&[9.16e36, -f32::MAX]);
-        let (peak, rms) = meter.take();
+        let (peak, rms, _) = meter.take().unwrap();
         assert!(peak.is_finite() && peak <= MAX_METER_DB, "{peak}");
         assert!(rms.is_finite() && rms <= MAX_METER_DB, "{rms}");
 
         let stereo = StereoMeter::default();
         stereo.add(&[f32::NAN, f32::INFINITY, 9.16e36, -9.16e36]);
-        let ((both_p, both_r), [l, r]) = stereo.take();
+        let ((both_p, both_r), [l, r]) = stereo.take().unwrap();
         for db in [both_p, both_r, l.0, l.1, r.0, r.1] {
             assert!(
                 db.is_finite() && (MIN_METER_DB..=MAX_METER_DB).contains(&db),

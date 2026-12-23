@@ -1,8 +1,10 @@
 //! Scene switching and editing. A row is addressed by the scene id even when
 //! it isn't the scene in preview (for example, a secondary click on program).
+use crate::palette::Item;
 use crate::{App, kit, model};
 use isocast_protocol::{Scene, stream::StreamState};
-use rune::{El, Key, Phase, TextStyle, col, el, row};
+use rune::tok::motion;
+use rune::{El, Key, Phase, Spring, TextStyle, Transition, col, el, row};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -32,6 +34,9 @@ pub(super) fn tool(
 
 pub(super) fn list_row(selected: bool) -> El {
     let base = row()
+        // What a row says is so the moment it is: only its place moves.
+        .motion(Spring::NONE)
+        .frame_motion(motion::REFLOW)
         .w_full()
         .min_w(0.0)
         .h(ROW)
@@ -54,7 +59,9 @@ pub(super) fn drop_line(mut face: El, index: usize, count: usize, at: Option<usi
         return face;
     };
     face.push_child(
-        el().absolute(0.0, y)
+        el().key("drop")
+            .transition(Transition::none())
+            .absolute(0.0, y)
             .w_full()
             .h(2.0)
             .fill(kit::accent())
@@ -81,6 +88,42 @@ fn choose(s: &mut App, id: &str) {
     };
     if active.is_none_or(|current| current != id) {
         s.choose_scene(id);
+    }
+}
+
+/// Every scene, for Search: on air, or in preview in Studio Mode, as its row
+/// here does.
+pub fn actions(s: &App, out: &mut Vec<Item>) {
+    let Some(setup) = &s.session.setup else {
+        return;
+    };
+    let studio = s.session.studio;
+    let (now, verb, there) = if studio {
+        (s.session.staged(), "Preview", "In preview")
+    } else {
+        (s.session.on_air(), "Switch to", "On air")
+    };
+    for scene in &setup.scenes {
+        let id = scene.id.clone();
+        let item = Item::new(
+            format!("scene/{id}/show/{}", if studio { "preview" } else { "air" }),
+            format!("{verb} {}", model::scene_name(scene)),
+            "Scenes",
+            move |s| choose(s, &id),
+        );
+        // In Studio Mode a scene's switch key puts it in preview too.
+        let keys: &'static [&'static str] = if studio {
+            &["scene.preview", "scene.switch"]
+        } else {
+            &["scene.switch"]
+        };
+        out.push(
+            item.live()
+                .about(if studio { 1 } else { 2 })
+                .also(&["go to"])
+                .bound_to(keys, vec![("scene", scene.id.clone())])
+                .unless(now == Some(&scene.id), there),
+        );
     }
 }
 
@@ -163,7 +206,7 @@ fn scene_row(s: &App, scene: &Scene, index: usize, count: usize, selected: bool)
         })
         .on_drag({
             let id = id.clone();
-            move |s: &mut App, drag, _| match drag.phase {
+            move |s: &mut App, drag, tx| match drag.phase {
                 Phase::Down => s.scenes.drop_at = None,
                 Phase::Move if drag.dy.abs() > 4.0 => {
                     s.scenes.drop_at = Some(drop_index(index, drag.y, count));
@@ -171,6 +214,7 @@ fn scene_row(s: &App, scene: &Scene, index: usize, count: usize, selected: bool)
                 Phase::Move => s.scenes.drop_at = None,
                 Phase::Up => {
                     if s.scenes.drop_at.take().is_some() && !drag.cancelled() {
+                        tx.animated();
                         move_before(s, &id, drop_index(index, drag.y, count));
                     }
                 }
@@ -178,7 +222,9 @@ fn scene_row(s: &App, scene: &Scene, index: usize, count: usize, selected: bool)
         });
 
     if program || preview {
-        let (tag, description, tint) = if program {
+        let (tag, description, tint) = if program && crate::cover::on(s).is_some() {
+            ("PGM", "Comes back when you uncover", kit::dim())
+        } else if program {
             (
                 if live { "LIVE" } else { "PGM" },
                 "On air",
@@ -189,6 +235,8 @@ fn scene_row(s: &App, scene: &Scene, index: usize, count: usize, selected: bool)
         };
         face = face.description(description).child(
             row()
+                .key("tally")
+                .transition(Transition::none())
                 .h(18.0)
                 .px(5.0)
                 .center()
@@ -346,6 +394,21 @@ fn remove(s: &mut App, id: &str) {
         return;
     };
     let name = model::scene_name(scene);
+    // The engine refuses this one: say so instead of asking.
+    if crate::controls::recording(s) || crate::controls::stream_on(s) {
+        let canvases = s.session.setup.as_deref().map(|setup| setup.canvas_ids());
+        let mut canvases = canvases.into_iter().flatten();
+        let on = canvases.find(|on| s.session.scene_on(*on).is_some_and(|on| on == id));
+        if let Some(canvas) = on {
+            let place = match canvas.is_main() {
+                true => String::new(),
+                false => format!(" on the {} canvas", s.session.canvas_label(canvas)),
+            };
+            let message = format!("“{name}” is on air{place}. Switch to another scene first.");
+            s.error(message);
+            return;
+        }
+    }
     let id = id.to_owned();
     s.confirm(
         format!("Remove “{name}”?"),
@@ -478,6 +541,10 @@ pub fn dialog(s: &App) -> Option<El> {
                 .child(kit::button("scenes:duplicate", "Duplicate…", |s| {
                     let id = s.arg.clone();
                     open(s, "scenes:duplicate", &id);
+                }))
+                .child(kit::button("scenes:later", "Switch Later…", |s| {
+                    let id = s.arg.clone();
+                    crate::cues::open_for(s, Some(&id));
                 }))
                 .child(kit::danger("scenes:delete", "Remove…", |s| {
                     let id = s.arg.clone();

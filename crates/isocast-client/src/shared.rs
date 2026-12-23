@@ -38,6 +38,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use isocast_protocol::api::shared::{Control, Event};
 use isocast_protocol::api::{Method, SharedFrameStream, SharedFramesParams};
+use isocast_protocol::zoom::ZoomedItem;
 use isocast_surfaces::Token;
 #[cfg(all(windows, feature = "wgpu"))]
 pub use isocast_surfaces::dx12_instance;
@@ -90,7 +91,7 @@ pub fn local_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter> {
 }
 
 /// Register the actual rendering queue before receiving Windows previews.
-/// Slint/Skia and the app must submit through this same queue. A frame must
+/// The app's renderer must submit through this same queue. A frame must
 /// remain alive until no future render will reference its image; its drop
 /// then fences already-submitted reads before handing the slot back.
 #[cfg(feature = "wgpu")]
@@ -270,6 +271,7 @@ impl SharedFrames {
                         slot: frame.slot,
                         time: frame.time,
                         revision: frame.revision,
+                        zoomed: frame.zoomed,
                         _release: release,
                     }));
                 }
@@ -473,6 +475,7 @@ impl LocalRing {
             slot,
             time,
             revision,
+            zoomed: Vec::new(),
             _release: Release {
                 to: ReleaseTo::Local(self.slots.clone()),
                 slot,
@@ -593,6 +596,8 @@ pub struct SharedFrame {
     /// shows: draw marks over it (a selection box) at that revision's
     /// layout.
     pub revision: Option<u64>,
+    /// And what the items zoomed to the mouse show in it.
+    pub zoomed: Vec<ZoomedItem>,
     _release: Release,
 }
 
@@ -630,9 +635,8 @@ impl SharedFrame {
     }
 
     /// The picture as an `Rgba8Unorm` texture of `device` (made once per
-    /// slot and device, then reused), with the usages Slint's
-    /// `Image::try_from(wgpu::Texture)` asks for (`TEXTURE_BINDING |
-    /// RENDER_ATTACHMENT`) and `COPY_SRC`. Don't draw into it.
+    /// slot and device, then reused), usable as `TEXTURE_BINDING |
+    /// RENDER_ATTACHMENT` and `COPY_SRC`. Don't draw into it.
     #[cfg(feature = "wgpu")]
     pub fn texture(&self, device: &wgpu::Device) -> Result<wgpu::Texture> {
         #[cfg(windows)]

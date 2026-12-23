@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# Both desktop clients build against the same recorder and protocol.
 default-members = [
+    "crates/isocast-chat",
     "crates/isocast-cli",
     "crates/isocast-client",
     "crates/isocast-daemon",
@@ -19,21 +19,21 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.0.12"
+version = "0.0.16"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/anomalyco/isocast"
 
+[patch.crates-io]
+# Rune's renderer and window hooks must match its pinned source.
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "b2c4f888e446bd7865e2325f78184b27de4d66ed" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "b2c4f888e446bd7865e2325f78184b27de4d66ed" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "b2c4f888e446bd7865e2325f78184b27de4d66ed" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "b2c4f888e446bd7865e2325f78184b27de4d66ed" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "b2c4f888e446bd7865e2325f78184b27de4d66ed" }
 # Slint's winit renderer needs an application-owned composition surface on
 # Windows. Pinned upstream sources, with the small WGPU surface hook described
 # in vendor/i-slint-renderer-skia/ISocast.md; other platforms are unchanged.
-[patch.crates-io]
-# Rune's renderer and window hooks must match its pinned source.
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4d9368a5a311007ffed924d9f6bd9e6b8c7e4dd2" }
 i-slint-renderer-skia = { path = "vendor/i-slint-renderer-skia" }
 # Same pipewire-rs API and system headers; resolve the C functions at runtime.
 pipewire-sys = { path = "vendor/pipewire-sys" }
@@ -62,6 +62,46 @@ opt-level = 3
 [profile.dev.package.rustfft]
 opt-level = 3
 
+# The app's interface library, for laying out and shaping text. Unoptimised
+# it is most of what isocast-rune's tests wait for: they went from 121 s to
+# 14 s, and the gate's whole test part from 206 s to 138 s once built and from
+# 283 s to 190 s after a change to the protocol (on a busier host). Compiling
+# these costs a clean build about 100 s, once.
+# isocast-rune itself stays as it is: optimised, its tests gain a second or
+# two and each rebuild takes twice as long.
+[profile.dev.package.rune]
+opt-level = 2
+
+[profile.dev.package.rune-text]
+opt-level = 2
+
+[profile.dev.package.rune-taffy]
+opt-level = 2
+
+[profile.dev.package.rune-core]
+opt-level = 2
+
+[profile.dev.package.rune-motion]
+opt-level = 2
+
+[profile.dev.package.parley]
+opt-level = 2
+
+[profile.dev.package.parley_engine]
+opt-level = 2
+
+[profile.dev.package.harfrust]
+opt-level = 2
+
+[profile.dev.package.skrifa]
+opt-level = 2
+
+[profile.dev.package.read-fonts]
+opt-level = 2
+
+[profile.dev.package.fontique]
+opt-level = 2
+
 # Builds to hand out (`cargo build --profile dist`): link-time optimisation
 # across crates and one codegen unit. The engine binary is 30% smaller
 # (21.0 to 14.6 MB); CPU use measured the same as `release` (its time is
@@ -72,11 +112,10 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
-# The app's development loop (`cargo build --profile ui-dev -p isocast-ui
-# --features live-slint`, see docs/handoff/agent-rules.md): `release`, but
-# incremental, so a Rust edit in isocast-ui rebuilds in seconds (measured
-# 2.7-3.8 s against 17 s without, and ~345 s for a compiled-interface
-# release build). Its own folder, so release builds and their caches are untouched.
+# The app's development loop (cargo build --profile ui-dev -p isocast-ui
+# --features live-slint, see docs/handoff/agent-rules.md): release, but
+# incremental, so a Rust edit in isocast-ui rebuilds in seconds. Its own
+# folder, so release builds and their caches are untouched.
 [profile.ui-dev]
 inherits = "release"
 incremental = true

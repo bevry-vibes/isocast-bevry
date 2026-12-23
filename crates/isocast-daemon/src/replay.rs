@@ -5,6 +5,7 @@
 
 use super::*;
 use isocast_engine::replay::{OnChange as OnReplayChange, ReplayBuffer};
+use isocast_protocol::counted;
 use isocast_protocol::replay::{ReplaySaved, ReplayState, ReplayStatus};
 use std::collections::BTreeMap;
 
@@ -52,6 +53,7 @@ fn no_canvas(setup: &Setup, canvas: CanvasId) -> String {
 
 /// An empty slot, for canvases whose buffer never ran.
 static NO_SLOT: ReplaySlot = ReplaySlot {
+    generation: 0,
     buffer: None,
     starting: false,
     drops_reported: 0,
@@ -62,6 +64,7 @@ static NO_SLOT: ReplaySlot = ReplaySlot {
 /// final status).
 #[derive(Default)]
 pub(super) struct ReplaySlot {
+    generation: u64,
     pub(super) buffer: Option<Arc<ReplayBuffer>>,
     /// A start is getting the engine ready (outside the state lock).
     pub(super) starting: bool,
@@ -109,6 +112,12 @@ impl ReplayOutput {
     /// `canvas`'s buffer keeps its program now (or is about to).
     pub(super) fn active_on(&self, canvas: CanvasId) -> bool {
         self.slot(canvas).active()
+    }
+
+    /// A save/stop planned while idle belongs to the next buffer only.
+    pub(super) fn cue_generation(&self, canvas: CanvasId) -> u64 {
+        let slot = self.slot(canvas);
+        slot.generation + u64::from(!slot.active())
     }
 
     /// How to stop the running buffers, for messages refusing something
@@ -211,11 +220,14 @@ impl Daemon {
             }
             // Until the buffer is in the state, this keeps the engine from
             // idling out and a second start out.
-            state.replay.slot_mut(canvas).starting = true;
+            let slot = state.replay.slot_mut(canvas);
+            slot.generation += 1;
+            slot.starting = true;
         }
         let engine = self.ensure_engine();
         let mut state = self.state.lock();
         state.replay.slot_mut(canvas).starting = false;
+        self.claim_cue(&state)?;
         let engine = engine?;
         let Some(setup) = state.setup.clone() else {
             return Err(state.no_setup("no program to keep"));
@@ -274,6 +286,7 @@ impl Daemon {
     pub(super) fn replay_stop(&self, canvas: CanvasId) -> Result<ReplayStatus, RpcError> {
         let buffer = {
             let state = self.state.read();
+            self.claim_cue(&state)?;
             match &state.replay.slot(canvas).buffer {
                 Some(buffer) if buffer.is_running() => buffer.clone(),
                 Some(buffer) => {
@@ -315,6 +328,7 @@ impl Daemon {
     pub(super) fn replay_save(&self, canvas: CanvasId) -> Result<ReplaySaved, RpcError> {
         let (buffer, folder, container, keep_free) = {
             let state = self.state.read();
+            self.claim_cue(&state)?;
             let buffer = match &state.replay.slot(canvas).buffer {
                 Some(buffer) if buffer.is_running() => buffer.clone(),
                 _ => {
@@ -418,9 +432,10 @@ impl Daemon {
                 };
                 self.publish(Event::Warning {
                     message: format!(
-                        "{} missed {dropped} frame(s) ({} so far); saved replays show the picture \
-                         before longer there. {unaffected}",
+                        "{} missed {} ({} so far); saved replays show the picture before longer \
+                         there. {unaffected}",
                         what(canvas),
+                        counted(dropped, "frame"),
                         status.dropped_frames
                     ),
                 });
@@ -439,9 +454,10 @@ impl Daemon {
                 };
                 self.publish(Event::Warning {
                     message: format!(
-                        "{program} missed {missed} frame(s) while {} ran ({} since it started: \
-                         the compositor was too busy to draw them); saved replays show the \
-                         picture before longer there.{previews}",
+                        "{program} missed {} while {} ran ({} since it started: the compositor \
+                         was too busy to draw them); saved replays show the picture before \
+                         longer there.{previews}",
+                        counted(missed, "frame"),
                         what(canvas),
                         status.program_missed_frames
                     ),

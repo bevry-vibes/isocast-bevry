@@ -21,14 +21,18 @@ use isocast_protocol::devices::Devices;
 use isocast_protocol::obs::Imported;
 use isocast_protocol::platform_text as wording;
 use isocast_protocol::stream::{MAIN_DESTINATION, StreamService, StreamState, StreamStatus};
-use isocast_protocol::{CanvasId, QUICK_SOURCES, Setup, Transition};
+use isocast_protocol::{CanvasId, QUICK_SOURCES, Setup, Transition, counted};
 
 use crate::client::Client;
 
+mod chat;
 mod client;
+mod cover;
+mod cue;
 mod data;
 mod debug;
 mod engines;
+mod hidden_apps;
 mod history;
 mod hotkeys;
 mod library;
@@ -43,9 +47,11 @@ mod replay;
 mod roots;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod shared_frames;
+mod show;
 mod template;
 mod virtual_camera;
 mod websocket;
+mod zoom;
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn shared_frames(options: shared_frames::Options) -> Result<ExitCode> {
@@ -120,6 +126,8 @@ enum MachineCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List shows, inspect a post-stream summary, or print YouTube chapters.
+    Show(show::ShowArgs),
     /// List setup versions, compare them, save a checkpoint or restore one.
     History(history::HistoryArgs),
     /// Undo the last change in this collection, or N changes.
@@ -186,6 +194,13 @@ enum Command {
         #[command(subcommand)]
         command: hotkeys::HotkeysCommand,
     },
+    /// Cues: the engine runs a queued action by itself when an on-screen
+    /// countdown ends, after a while or at a time, so a run of show needs
+    /// nobody connected.
+    Cue {
+        #[command(subcommand)]
+        command: cue::CueCommand,
+    },
     /// List recording codecs and the containers each supports.
     Encoders {
         #[arg(long)]
@@ -229,6 +244,9 @@ enum Command {
         #[command(subcommand)]
         command: plugin::PluginCommand,
     },
+    /// Read live chat. Add a channel with `chat add twitch CHANNEL`.
+    /// Use --follow to keep reading and --after to resume from next.
+    Chat(chat::Chat),
     /// The data store: values by key (like `score.home`) that text in scenes
     /// shows (`data = "score.home"` on a text source or text content), set
     /// by you, scripts, agents and plugins without changing the setup.
@@ -345,9 +363,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Mark this moment in the background recording, with a label.
+    /// Mark this moment (or --back seconds earlier) in the running recording or stream.
     Marker {
+        #[arg(default_value = "")]
         label: String,
+        /// Shift the marker this many seconds earlier. If the take has closed, mark the start of the current one.
+        #[arg(long = "back", alias = "back-seconds", value_name = "SECONDS")]
+        back_seconds: Option<f64>,
         #[arg(long)]
         json: bool,
     },
@@ -709,6 +731,31 @@ enum Command {
         #[command(subcommand)]
         command: ScreenCommand,
     },
+    /// Hide everything viewers see at once and mute the microphones, and
+    /// put it all back: a panic button for every stream, recording and
+    /// canvas.
+    Cover {
+        #[command(subcommand)]
+        command: cover::Command,
+    },
+    /// Zoom a screen source to the mouse, or back out: its picture grows
+    /// around the pointer and follows it wherever the source is shown. Its
+    /// own ISO file stays whole (macOS).
+    Zoom {
+        /// The source's id: a display or application source.
+        source: String,
+        /// Which way; left out, the other of the two.
+        #[arg(value_enum)]
+        to: Option<zoom::To>,
+        #[arg(long, help = "Print JSON")]
+        json: bool,
+    },
+    /// Leave chosen apps out of a display source, like Messages or a
+    /// password manager (macOS).
+    App {
+        #[command(subcommand)]
+        command: hidden_apps::Command,
+    },
     /// The replay buffer: keep the last seconds of the program in memory,
     /// and save them to a file on demand.
     Replay {
@@ -905,8 +952,8 @@ enum Command {
     /// Serve the control API to agents over MCP on stdin/stdout, or install it
     /// into an MCP client (`isocast mcp install`).
     Mcp {
-        /// Tool set to serve: `compact` (default, 7 tools under 25 KB) or `all`
-        /// (every individual tool).
+        /// Tool set: `compact` (default), `all` (individual tools) or
+        /// `chat` (only read_chat).
         #[arg(long, value_enum, default_value_t = mcp::ToolMode::Compact)]
         tools: mcp::ToolMode,
         #[command(subcommand)]
@@ -1116,7 +1163,7 @@ fn print_canvases(
             if canvas.recorded { ", recorded" } else { "" },
             match canvas.streams.len() {
                 0 => String::new(),
-                n => format!(", {n} destination(s), {live} live"),
+                n => format!(", {}, {live} live", counted(n, "destination")),
             },
             if canvas.name != canvas.id.as_str() {
                 format!(" ({})", canvas.name)
@@ -1574,6 +1621,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     isocast_client::Engine::select(target)?;
     match cli.command {
+        Command::Show(args) => show::run(args),
         Command::History(args) => history::run(args),
         Command::Undo {
             steps,
@@ -1777,9 +1825,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Template { command } => template::run(command),
         Command::Plugin { command } => plugin::run(command),
+        Command::Chat(args) => chat::run(args),
         Command::Data { command } => data::run(command),
         Command::Project { command } => project::run(command),
         Command::Hotkeys { command } => hotkeys::run(command),
+        Command::Cue { command } => cue::run(command),
         Command::GpuAdapter { json } => {
             let luid: Option<(u32, i32)> = Client::connect_or_launch()?.call(Method::GpuAdapter)?;
             if json {
@@ -2010,7 +2060,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             json,
         ),
         Command::Split { json } => split(json),
-        Command::Marker { label, json } => marker(label, json),
+        Command::Marker {
+            label,
+            back_seconds,
+            json,
+        } => marker(label, back_seconds, json),
         Command::Refresh { source, json } => refresh(source, json),
         Command::Scene {
             scene,
@@ -2147,6 +2201,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Engine { command, json } => engine(command, json),
         Command::Vcam { command } => virtual_camera::run(command),
         Command::Projector { command } => projector::run(command),
+        Command::Cover { command } => cover::run(command),
+        Command::Zoom { source, to, json } => zoom::run(source, to, json),
+        Command::App { command } => hidden_apps::run(command),
         Command::Replay { command } => replay::run(command),
         Command::Websocket { command } => websocket::run(command),
         Command::Roots { command } => roots::run(command),
@@ -2385,8 +2442,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         },
         Command::Mcp { tools, command } => match command {
             None => mcp::run(tools).map(|()| ExitCode::SUCCESS),
-            Some(mcp::McpCommand::Install { client, print }) => {
-                let outcome = mcp::install::run(client, print)?;
+            Some(mcp::McpCommand::Install {
+                client,
+                print,
+                no_skill,
+            }) => {
+                let outcome = mcp::install::run(client, print, !no_skill)?;
                 if print {
                     println!("{}", outcome.snippet);
                 } else {
@@ -2395,10 +2456,42 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         outcome.client.label(),
                         outcome.path.display()
                     );
+                    print_skill(outcome.skill.as_ref());
                 }
                 Ok(ExitCode::SUCCESS)
             }
+            Some(mcp::McpCommand::Uninstall { client }) => {
+                let outcome = mcp::install::uninstall(client)?;
+                println!(
+                    "{} {}",
+                    if outcome.removed {
+                        format!("Took Isocast MCP for {} out of", outcome.client.label())
+                    } else {
+                        format!("No Isocast MCP for {} in", outcome.client.label())
+                    },
+                    outcome.path.display()
+                );
+                print_skill(outcome.skill.as_ref());
+                Ok(ExitCode::SUCCESS)
+            }
         },
+    }
+}
+
+fn print_skill(skill: Option<&mcp::install::Skill>) {
+    use mcp::install::Skill;
+    match skill {
+        None => {}
+        Some(Skill::Written(path)) => {
+            println!("Added the scene design skill at {}", path.display());
+        }
+        Some(Skill::Kept(path)) => {
+            println!(
+                "Left {} as it is: it isn't the one Isocast wrote",
+                path.display()
+            );
+        }
+        Some(Skill::Removed(path)) => println!("Removed the skill {}", path.display()),
     }
 }
 
@@ -2475,7 +2568,7 @@ fn check(path: &Path, json: bool) -> Result<ExitCode> {
         let report = serde_json::json!({
             "valid": issues.is_empty(),
             "issues": issues,
-            "setup": setup,
+            "setup": isocast_protocol::to_json(&setup)?,
             "capacity": capacity,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -2486,7 +2579,7 @@ fn check(path: &Path, json: bool) -> Result<ExitCode> {
         isocast_diagnostics::diagnostic!("warn"; "{}", issue_line(issue));
     }
     if !issues.is_empty() {
-        isocast_diagnostics::diagnostic!("error"; "{} problem(s) in {}", issues.len(), path.display());
+        isocast_diagnostics::diagnostic!("error"; "{} in {}", counted(issues.len(), "problem"), path.display());
         return Ok(code);
     }
 
@@ -2609,14 +2702,14 @@ fn import_obs(
     }
     let c = &imported.counts;
     let mut report = vec![format!(
-        "Imported {} of {} sources, {} scenes, {} of {} items and {} of {} filters{}.",
+        "Imported {} of {}, {}, {} of {} and {} of {}{}.",
         c.sources,
-        c.obs_sources,
-        c.scenes,
+        counted(c.obs_sources, "source"),
+        counted(c.scenes, "scene"),
         c.items,
-        c.obs_items,
+        counted(c.obs_items, "item"),
         c.filters,
-        c.obs_filters,
+        counted(c.obs_filters, "filter"),
         match &output {
             Some(path) => format!(" into {}", path.display()),
             None => String::new(),
@@ -2918,22 +3011,23 @@ fn print_report(report: &Report, json: bool) -> Result<ExitCode> {
     }
     for file in &report.files {
         println!(
-            "  {}{}  {} frames, {} dropped, {} audio dropouts",
+            "  {}{}  {}, {} dropped, {}",
             if report.takes.len() > 1 {
                 format!("take {}: ", file.take)
             } else {
                 String::new()
             },
             file.path.display(),
-            file.frames,
+            counted(file.frames, "frame"),
             file.dropped_frames,
-            file.audio_dropouts
+            counted(file.audio_dropouts, "audio dropout")
         );
     }
     for capture in &report.captures {
         println!(
-            "  {} delivered {} new frames",
-            capture.source, capture.frames_captured
+            "  {} delivered {}",
+            capture.source,
+            counted(capture.frames_captured, "new frame")
         );
     }
     for error in &report.errors {
@@ -3060,14 +3154,13 @@ fn not_recording(client: &mut Client, err: anyhow::Error) -> anyhow::Error {
 fn last_summary(report: &Report) -> String {
     let dropped: u64 = report.files.iter().map(|f| f.dropped_frames).sum();
     let mut text = format!(
-        "{:.2} s, {} file{}, {dropped} dropped frame{}",
+        "{:.2} s, {}, {}",
         report.duration_seconds,
-        report.files.len(),
-        if report.files.len() == 1 { "" } else { "s" },
-        if dropped == 1 { "" } else { "s" }
+        counted(report.files.len(), "file"),
+        counted(dropped, "dropped frame")
     );
     if !report.errors.is_empty() {
-        text.push_str(&format!(", {} error(s)", report.errors.len()));
+        text.push_str(&format!(", {}", counted(report.errors.len(), "error")));
     }
     text
 }
@@ -3132,6 +3225,7 @@ fn status(json: bool, explicit_engine: bool) -> Result<ExitCode> {
             stream: None,
             streams: Vec::new(),
             cpu_percent: None,
+            chat: None,
             data: None,
             diagnostics: None,
             interrupted: Vec::new(),
@@ -3143,9 +3237,13 @@ fn status(json: bool, explicit_engine: bool) -> Result<ExitCode> {
             daemon: None,
             vertical_replay: None,
             canvases: Vec::new(),
+            audio_alerts: Vec::new(),
+            cues: None,
             vertical_scene: None,
             vertical_preview: None,
             vertical_streams: Vec::new(),
+            cover: None,
+            zoomed: Vec::new(),
         },
     };
     if json {
@@ -3154,6 +3252,14 @@ fn status(json: bool, explicit_engine: bool) -> Result<ExitCode> {
     }
     if let Some(warning) = &status.load_warning {
         eprintln!("warning: {}", warning.message);
+    }
+    for alert in &status.audio_alerts {
+        eprintln!(
+            "audio alert: {} on {} (since {})",
+            alert.kind.as_str(),
+            alert.source,
+            alert.since
+        );
     }
     if let Some(route) = &status.windows_gpu {
         print_windows_gpu_route(route);
@@ -3252,6 +3358,15 @@ fn status(json: bool, explicit_engine: bool) -> Result<ExitCode> {
     if let Some(preview) = &status.preview {
         println!("Preview: {preview}");
     }
+    if let Some(cues) = &status.cues {
+        print_cues(cues);
+    }
+    if let Some(cover) = status.cover.as_ref().filter(|cover| cover.on) {
+        cover::print(cover);
+    }
+    for source in &status.zoomed {
+        zoom::print(source, true);
+    }
     if let Some(scene) = &status.scene {
         println!("Scene on air: {scene}");
     }
@@ -3295,8 +3410,11 @@ fn status(json: bool, explicit_engine: bool) -> Result<ExitCode> {
             }
             for file in &live.files {
                 println!(
-                    "  {}  {} frames, {} dropped, {} audio dropouts",
-                    file.source, file.frames, file.dropped_frames, file.audio_dropouts
+                    "  {}  {}, {} dropped, {}",
+                    file.source,
+                    counted(file.frames, "frame"),
+                    file.dropped_frames,
+                    counted(file.audio_dropouts, "audio dropout")
                 );
             }
             for level in &live.levels {
@@ -3396,18 +3514,33 @@ fn refresh(source: String, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn marker(label: String, json: bool) -> Result<ExitCode> {
+fn marker(label: String, back_seconds: Option<f64>, json: bool) -> Result<ExitCode> {
     let Some(mut client) = Client::connect()? else {
-        bail!("markers need a recording in progress, and isocastd isn't running");
+        bail!("markers need a recording or stream in progress, and isocastd isn't running");
     };
-    let marked: Marked = client.call(Method::Marker { label })?;
+    let marked: Marked = client.call(Method::Marker {
+        label,
+        back_seconds,
+    })?;
     if json {
         println!("{}", serde_json::to_string_pretty(&marked)?);
     } else {
-        println!(
-            "Marked {:?} at {:.2} s in take {}",
-            marked.label, marked.time_seconds, marked.take
-        );
+        let label = if marked.label.is_empty() {
+            String::new()
+        } else {
+            format!(" {:?}", marked.label)
+        };
+        if let Some(take) = marked.take {
+            println!(
+                "Marked{label} at {:.2} s in take {take}",
+                marked.time_seconds
+            );
+        } else {
+            println!("Marked{label} at {:.2} s", marked.time_seconds);
+        }
+        if let Some(note) = marked.note {
+            println!("{note}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -3612,7 +3745,11 @@ fn doctor(setup: Option<&Path>, folder: Option<PathBuf>, json: bool) -> Result<E
             println!("         fix: {fix}");
         }
     }
-    println!("{problems} problem(s), {warnings} warning(s)");
+    println!(
+        "{}, {}",
+        counted(problems, "problem"),
+        counted(warnings, "warning")
+    );
     Ok(code)
 }
 
@@ -3733,9 +3870,9 @@ fn capacity(
         );
     } else {
         println!(
-            "{}: {} H.264/HEVC engine(s), {:.0} Mpx/s each",
+            "{}: {}, {:.0} Mpx/s each",
             estimate.chip,
-            estimate.encode_engines,
+            counted(estimate.encode_engines, "H.264/HEVC engine"),
             estimate.engine_pixels_per_second / 1e6
         );
     }
@@ -4223,6 +4360,20 @@ fn plan(file: Option<&Path>, patch: Option<&str>, json: bool) -> Result<ExitCode
     Ok(code)
 }
 
+fn print_cues(cues: &isocast_protocol::cues::CuesStatus) {
+    let held = if cues.held { " (held)" } else { "" };
+    println!("Cues: {} waiting{held}", cues.waiting);
+    if let Some(next) = &cues.next {
+        println!("  {}", next.words);
+        if let Some(problem) = &next.problem {
+            println!("  Would be skipped: {problem}");
+        }
+    }
+    for words in &cues.following {
+        println!("  {words}");
+    }
+}
+
 fn overview(json: bool) -> Result<ExitCode> {
     let ov: Overview = Client::connect_or_launch()?.call(Method::Overview)?;
     if json {
@@ -4236,6 +4387,12 @@ fn overview(json: bool) -> Result<ExitCode> {
         if ov.engine_running { "running" } else { "idle" },
         ov.scene.as_deref().unwrap_or("none")
     );
+    if let Some(cover) = &ov.cover {
+        cover::print(cover);
+    }
+    if let Some(cues) = &ov.cues {
+        print_cues(cues);
+    }
     if let Some(canvas) = &ov.canvas {
         println!(
             "Canvas: {}x{} @ {} fps",
@@ -4362,6 +4519,12 @@ fn apply_checked(
         };
         println!("  [{tag}] {}: {} — fix: {}", p.location, p.what, p.fix);
     }
+    for note in &result.look {
+        println!(
+            "  [LOOK] {}: {} — fix: {}",
+            note.location, note.what, note.fix
+        );
+    }
     if let Some(sheet) = &result.contact_sheet {
         println!(
             "Contact sheet: {}x{} ({})",
@@ -4395,6 +4558,9 @@ fn apply(
         return Ok(ExitCode::SUCCESS);
     }
     print_differences(&applied.changes);
+    for p in &applied.problems {
+        println!("warning: {} {}", p.what, p.fix);
+    }
     for note in &applied.notes {
         println!("note: {note}");
     }
@@ -4440,14 +4606,14 @@ fn print_engine(engine: &EngineInfo) {
         format!(" ({})", engine.outputs.join(", "))
     };
     println!(
-        "Live engine: {health}{why} for {:.0} s, {}×{} at {:.2} / {} fps, {} frames drawn, {} \
+        "Live engine: {health}{why} for {:.0} s, {}×{} at {:.2} / {} fps, {} drawn, {} \
          missed",
         engine.uptime_seconds,
         canvas.width,
         canvas.height,
         engine.fps,
         canvas.fps,
-        engine.program_frames,
+        counted(engine.program_frames, "frame"),
         engine.missed_frames,
         health = if engine.worker_errors.is_empty() {
             "running"
@@ -4457,18 +4623,20 @@ fn print_engine(engine: &EngineInfo) {
     );
     let compositor = &engine.compositor;
     println!(
-        "  compositor: {:.1} µs CPU per frame (p99 {:.1}), {} draws, {} frames sent again \
+        "  compositor: {:.1} µs CPU per frame (p99 {:.1}), {}, {} sent again \
          unchanged; scenes resolved in {:.1} µs",
         compositor.cpu_us.p50,
         compositor.cpu_us.p99,
-        compositor.draws,
-        compositor.reused,
+        counted(compositor.draws, "draw"),
+        counted(compositor.reused, "frame"),
         engine.scenes.resolve_us
     );
     if engine.scenes.content > 0 {
         println!(
-            "  content: {} pictures ({:.1} MB), last drawn in {:.1} µs",
-            engine.scenes.content, engine.scenes.content_mb, engine.scenes.raster_us
+            "  content: {} ({:.1} MB), last drawn in {:.1} µs",
+            counted(engine.scenes.content, "picture"),
+            engine.scenes.content_mb,
+            engine.scenes.raster_us
         );
     }
     for source in &engine.sources {
@@ -4716,7 +4884,9 @@ fn frames(
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
         println!(
-            "Saved {count} frames ({keyframes} keyframes) of {target}, {}×{} at {:.1} fps, {:.0} kb/s, to {}",
+            "Saved {} ({}) of {target}, {}×{} at {:.1} fps, {:.0} kb/s, to {}",
+            counted(count, "frame"),
+            counted(keyframes, "keyframe"),
             size.0,
             size.1,
             count as f64 / elapsed,
@@ -4834,6 +5004,7 @@ fn watch_includes_levels(params: &WatchParams) -> bool {
 /// `"type": "watching"` and `"live"`; when levels are subscribed, it also
 /// carries `"levels": []` so scripts reading `levels` cannot crash on line 1.
 fn watching_json_line(live: &Live, include_levels: bool) -> serde_json::Value {
+    let live = isocast_protocol::to_json(live).unwrap_or_default();
     if include_levels {
         serde_json::json!({ "type": "watching", "live": live, "levels": [] })
     } else {
@@ -4942,7 +5113,7 @@ fn watch(levels: bool, kinds: &[String], except: &[String], json: bool) -> Resul
                     let files: Vec<String> = live
                         .files
                         .iter()
-                        .map(|f| format!("{} {} frames", f.source, f.frames))
+                        .map(|f| format!("{} {}", f.source, counted(f.frames, "frame")))
                         .collect();
                     println!(
                         "recording {:.0} s: {}",
@@ -5023,8 +5194,27 @@ fn watch(levels: bool, kinds: &[String], except: &[String], json: bool) -> Resul
                     take,
                     time_seconds,
                     ..
-                } => println!("marker {label:?} at {time_seconds:.2} s in take {take}"),
-                Event::Stopped { report, error, .. } => match (report, error) {
+                } => match take {
+                    Some(take) => {
+                        println!("marker {label:?} at {time_seconds:.2} s in take {take}")
+                    }
+                    None => println!("marker {label:?} at {time_seconds:.2} s"),
+                },
+                Event::Stopped {
+                    report,
+                    error,
+                    by_itself,
+                    ..
+                } => match (report, error) {
+                    (Some(report), _) if by_itself => println!(
+                        "recording ended by itself after {:.2} s{}; manifest {}",
+                        report.duration_seconds,
+                        match report.errors.is_empty() {
+                            true => String::new(),
+                            false => format!(" ({})", report.errors.join("; ")),
+                        },
+                        report.manifest.display(),
+                    ),
                     (Some(report), _) => println!(
                         "recording stopped after {:.2} s; manifest {}",
                         report.duration_seconds,
@@ -5088,6 +5278,7 @@ fn watch(levels: bool, kinds: &[String], except: &[String], json: bool) -> Resul
                         state.as_str().unwrap_or_default()
                     );
                 }
+                Event::ChatChanged { next } => println!("chat changed: {next}"),
                 Event::DataChanged { revision, keys } => {
                     println!("data changed (revision {revision}): {}", keys.join(", "));
                 }
@@ -5169,6 +5360,8 @@ fn watch(levels: bool, kinds: &[String], except: &[String], json: bool) -> Resul
                 }
                 Event::GovernorChanged { governor } => println!("{}", governor.reason),
                 Event::RemoteHeartbeat => {}
+                Event::CoverChanged { cover } => cover::print(&cover),
+                Event::MouseZoomChanged { source, on } => zoom::print(&source, on),
                 Event::RemoteClientConnected { peer } => println!(
                     "remote client connected: {} ({})",
                     peer.name, peer.client_id
@@ -5184,6 +5377,17 @@ fn watch(levels: bool, kinds: &[String], except: &[String], json: bool) -> Resul
                     println!("remote client revoked: {client_id}")
                 }
                 Event::RemoteDisabled => println!("remote control disabled"),
+                Event::AudioAlert {
+                    kind,
+                    source,
+                    state,
+                    since,
+                } => println!(
+                    "audio alert {}: {} on {} (since {since})",
+                    state.as_str(),
+                    kind.as_str(),
+                    source
+                ),
                 Event::Refused {
                     method,
                     message,
@@ -5192,6 +5396,9 @@ fn watch(levels: bool, kinds: &[String], except: &[String], json: bool) -> Resul
                     "refused {method}{}: {message}",
                     by.map(|by| format!(" from {by}")).unwrap_or_default()
                 ),
+                event @ (Event::CueFired { .. }
+                | Event::CueSkipped { .. }
+                | Event::CuesChanged { .. }) => cue::print_event(&event),
             }
         }
         // Events end only when isocastd hangs up; a watcher must not mistake
@@ -5437,12 +5644,12 @@ fn print_stream_lines(stream: &StreamStatus) {
     }
     if stream.state != StreamState::Offline || stream.frames_sent > 0 {
         println!(
-            "  {} frames sent, {} dropped, {} audio dropouts, congestion {:.0}%, {} reconnect(s)",
-            stream.frames_sent,
+            "  {} sent, {} dropped, {}, congestion {:.0}%, {}",
+            counted(stream.frames_sent, "frame"),
             stream.dropped_frames,
-            stream.audio_dropouts,
+            counted(stream.audio_dropouts, "audio dropout"),
             stream.congestion * 100.0,
-            stream.reconnects
+            counted(stream.reconnects, "reconnect")
         );
     }
     if stream.state == StreamState::Reconnecting {
@@ -5458,8 +5665,9 @@ fn print_stream_lines(stream: &StreamStatus) {
     }
     if stream.outage_frames > 0 || stream.outage_seconds > 0.0 {
         println!(
-            "  Network outages: {} frames lost, {:.1} s reconnecting",
-            stream.outage_frames, stream.outage_seconds
+            "  Network outages: {} lost, {:.1} s reconnecting",
+            counted(stream.outage_frames, "frame"),
+            stream.outage_seconds
         );
     }
     if let Some(error) = &stream.last_error {
@@ -5626,6 +5834,12 @@ fn devices(json: bool) -> Result<ExitCode> {
                 print!("  binary {binary}");
             }
             println!();
+        }
+    }
+    if !devices.apps.is_empty() {
+        println!("Running apps a display source can hide (`isocast app hide`)");
+        for app in &devices.apps {
+            println!("  {}  {}", app.label(), app.id);
         }
     }
     let p = &devices.permissions;

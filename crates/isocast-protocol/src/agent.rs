@@ -93,7 +93,7 @@ pub struct Overview {
     /// Sources in the live setup with run state, errors, fps and audio levels.
     #[serde(default)]
     pub sources: Vec<OverviewSource>,
-    /// Program mix audio level when the live engine is running.
+    /// Latest measured program mix level, absent until audio arrives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_level: Option<AudioLevel>,
     /// Compact list of connected devices (without full camera format tables or
@@ -103,6 +103,12 @@ pub struct Overview {
     pub permissions: Permissions,
     /// Recording, streaming, virtual camera, replay buffer and disk headroom.
     pub outputs: OverviewOutputs,
+    /// The next cues in words, while any wait or are held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cues: Option<crate::cues::CuesStatus>,
+    /// When and why the program was covered, only while covered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<crate::cover::CoverStatus>,
     /// Actionable problems, highest severity first.
     #[serde(default)]
     pub problems: Vec<Problem>,
@@ -192,8 +198,10 @@ pub struct OverviewSource {
     pub muted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain_db: Option<f64>,
+    /// Peak in dBFS from the last measured audio, absent until samples arrive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_db: Option<f64>,
+    /// RMS in dBFS from the same samples as `peak_db`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rms_db: Option<f64>,
 }
@@ -341,10 +349,27 @@ pub struct ApplyCheckedParams {
     pub dry_run: bool,
 }
 
+/// Something a viewer would trip over in a scene a change touched, measured
+/// on its picture. Never a refusal: the change is applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LookNote {
+    /// The item, by ids (like `scenes.live.items.title`).
+    #[serde(rename = "where")]
+    pub location: String,
+    pub what: String,
+    /// A concrete way out of it.
+    pub fix: String,
+}
+
+/// The most [`LookNote`]s one reply has: the worst ones.
+pub const MAX_LOOK_NOTES: usize = 3;
+
 /// A labelled PNG grid showing one or more scenes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ContactSheet {
-    /// Scene ids shown in the contact sheet, left-to-right, top-to-bottom.
+    /// Scene ids shown in the contact sheet, left-to-right, top-to-bottom;
+    /// another canvas's arrangement of one is `vertical-scene:ID` (or
+    /// `<canvas>-scene:ID`), as `snapshot` takes it.
     pub scenes: Vec<String>,
     pub width: u32,
     pub height: u32,
@@ -379,12 +404,18 @@ pub struct ApplyChecked {
     /// Per-source live state and errors after waiting for touched sources.
     #[serde(default)]
     pub sources: Vec<SourceStatus>,
-    /// Audio levels after waiting for touched sources.
+    /// Latest measured audio levels after waiting for touched sources.
+    /// Sources that have yet to deliver samples are omitted.
     #[serde(default)]
     pub levels: Vec<AudioLevel>,
     /// Problems that are new or concern sources touched by this change.
     #[serde(default)]
     pub problems: Vec<Problem>,
+    /// What a viewer would trip over in what this change touched (text too
+    /// small, cut off, covered or faint; pictures out of shape), at most
+    /// three. Nothing is refused for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub look: Vec<LookNote>,
     /// Problems that existed before this change and are now resolved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolved_problems: Vec<Problem>,
@@ -437,7 +468,9 @@ const TOP_LEVEL_FIELDS: &[&str] = &[
     "canvases",
     "hotkeys",
     "virtual_camera",
+    "cover",
     "developer",
+    "chat",
     "governor",
 ];
 
@@ -617,7 +650,9 @@ pub fn collect_setup_value_problems_against(value: &Value, previous: Option<&Set
         "virtual_camera",
         &mut issues,
     );
+    check_opt_section::<crate::cover::CoverSettings>(obj, "cover", &mut issues);
     check_opt_section::<crate::developer::DeveloperSettings>(obj, "developer", &mut issues);
+    check_opt_section::<crate::chat::Settings>(obj, "chat", &mut issues);
     check_opt_section::<crate::governor::GovernorSettings>(obj, "governor", &mut issues);
     check_opt_section::<crate::hotkeys::Config>(obj, "hotkeys", &mut issues);
 
@@ -1400,6 +1435,22 @@ mod tests {
         assert_eq!(v["fix"], "connect camera");
         let roundtrip: Problem = serde_json::from_value(v).unwrap();
         assert_eq!(roundtrip, p);
+    }
+
+    /// A field missing here makes every agent edit fail on a setup that uses it.
+    #[test]
+    fn the_field_lists_are_the_setups_own() {
+        for (schema, known) in [
+            (schemars::schema_for!(Setup), TOP_LEVEL_FIELDS),
+            (schemars::schema_for!(crate::Scene), SCENE_FIELDS),
+        ] {
+            let schema = serde_json::to_value(schema).unwrap();
+            let mut fields: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
+            let mut known = known.to_vec();
+            fields.sort();
+            known.sort();
+            assert_eq!(known, fields);
+        }
     }
 
     #[test]

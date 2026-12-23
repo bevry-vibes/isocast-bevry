@@ -17,6 +17,8 @@ A complete session description.
 | `audio` | [AudioSetup](#audiosetup) | How sources' balance pans them, and where monitored sources play. |
 | `canvas` (required) | [Canvas](#canvas) | The composited output canvas. |
 | `canvases` | list of [VerticalCanvas](#verticalcanvas) | More canvases, each with its own id, size, frame rate, scene (or the main one's, laid out its own way), recording and streams, for streaming one show to several platforms in their own shapes (#84): `[[canvases]]` with an `id`, otherwise as `[vertical]`. |
+| `chat` | [ChatSettings](#chatsettings) | Live chats to read from this profile. |
+| `cover` | [CoverSettings](#coversettings) | What viewers see and hear while the program is covered (`isocast cover on`). |
 | `developer` | [DeveloperSettings](#developersettings) | Developer mode: verbose logs and timing traces (the profile's). |
 | `governor` | [GovernorSettings](#governorsettings) | |
 | `hotkeys` | [Config](#config) | Profile hotkeys. Absent/empty keeps legacy profiles unchanged. |
@@ -38,8 +40,19 @@ Audio settings for the whole setup.
 
 | Field | Type | Description |
 |---|---|---|
+| `alerts` | [AudioAlertsSettings](#audioalertssettings) | Live audio alerts (talking into a muted mic, dead mic, silent program). |
 | `monitoring_device` | string | The output device monitored sources play through: "default" (the system output, following it when it changes), or an id, name or part of a name from `isocast devices`. Default `"default"`. |
 | `pan_law` | [PanLaw](#panlaw) | How a source's `balance` lowers the side it moves away from. Default `"sine"`. |
+
+## AudioAlertsSettings
+
+Profile settings under `[audio.alerts]` controlling live audio alerts. Alerts run only while at least one stream is live or a recording is running and not paused, and never unmute a source automatically.
+
+| Field | Type | Description |
+|---|---|---|
+| `dead_mic_seconds` | integer | Seconds of continuous digital silence (`<= -119.5 dBFS` peak) on an active, unmuted microphone before raising a `dead_mic` alert. `0` turns this alert off. Default `10`; valid range `0` or `1` to `3600`. Default `10`. |
+| `silent_program_seconds` | integer | Seconds of continuous silence on the program mix before raising a `silent_program` alert. `0` turns this alert off. Default `30`; valid range `0` or `1` to `3600`. Default `30`. |
+| `talking_while_muted` | boolean | Warn when speech-like audio is heard on a muted microphone (`true` by default). Skips microphones with a push-to-talk hotkey, `follow_scene` microphones that are off air, and microphones muted on a break/BRB scene; ignores steady noise (fans, hum) and brief clicks (keyboards). Default `true`. |
 
 ## PanLaw
 
@@ -180,6 +193,28 @@ Reconnecting after the connection to the server drops.
 | `delay_seconds` | integer (optional) | Fixed seconds to wait before each attempt. When omitted, gaps grow from 2 s up to 30 s with small jitter. |
 | `enabled` | boolean |  Default `true`. |
 | `max_retries` | integer (optional) | Attempts before giving up (the stream then shows `failed`). When omitted, a stream that has been live keeps retrying network errors for up to 2 hours of continuous outage. |
+
+## ChatSettings
+
+| Field | Type | Description |
+|---|---|---|
+| `channels` | list of [ChatChannel](#chatchannel) | Up to eight public Twitch channels. Default `[]`. |
+
+## ChatChannel
+
+| Field | Type | Description |
+|---|---|---|
+| `channel` (required) | string | Twitch login, without the #. |
+| `site` (required) | string | twitch |
+
+## CoverSettings
+
+What viewers see and hear while the program is covered (`cover`).
+
+| Field | Type | Description |
+|---|---|---|
+| `mute` | boolean | Mute every microphone in the program, the streams and the previews while covered. ISO files keep recording them. Default `true`. |
+| `scene` | string (optional) | The scene (an id) every canvas shows while covered, such as a "Be right back" scene. Absent: black. It can't show a screen, window or application source, directly or through scenes, groups or masks, because those may show what is being hidden. |
 
 ## DeveloperSettings
 
@@ -582,7 +617,7 @@ Text (OBS's Text source), from `text`, a file, a data key or a countdown, in a f
 | `font` | string | A font family installed on this Mac, like "Helvetica Neue" or "Menlo". Default `"Helvetica Neue"`. |
 | `height` | integer (optional) | |
 | `italic` | boolean |  Default `false`. |
-| `line_height` | number | Line spacing, as a multiple of the font size. Default `1.2000000476837158`. |
+| `line_height` | number | Line spacing, as a multiple of the font size. Default `1.2`. |
 | `outline` | [TextOutline](#textoutline) (optional) | |
 | `padding` | integer | Space around the text, in pixels. Default `0`. |
 | `shadow` | [TextShadow](#textshadow) (optional) | |
@@ -981,7 +1016,7 @@ Sharpens edges (OBS's Sharpen).
 
 | Field | Type | Description |
 |---|---|---|
-| `sharpness` | number | 0 to 1. Default `0.07999999821186066`. |
+| `sharpness` | number | 0 to 1. Default `0.08`. |
 
 ## ImageMask
 
@@ -1033,7 +1068,7 @@ Shows the picture inside a shape (OBS Advanced Masks' shape masks).
 | `animations` | list of [MaskAnimation](#maskanimation) | Animations of its numbers (see [`MaskAnimation`]). |
 | `combine` | [MaskCombine](#maskcombine) |  Default `"intersect"`. |
 | `feather` | number | Softens the edge over this many pixels, centred on it. Default `0.0`. |
-| `height` | number | Its height as a fraction of the picture's. Default `0.800000011920929`. |
+| `height` | number | Its height as a fraction of the picture's. Default `0.8`. |
 | `inner_radius` | number | How far a star's notches reach out, as a fraction of its points' reach: 0.05 to 1. Default `0.5`. |
 | `invert` | boolean | Show the picture outside the shape instead. |
 | `points` | integer | A star's points: 3 to 32. Default `5`. |
@@ -1041,7 +1076,7 @@ Shows the picture inside a shape (OBS Advanced Masks' shape masks).
 | `rotation` | number | Turns the shape about its centre, in degrees clockwise. Default `0.0`. |
 | `shape` | [MaskShape](#maskshape) |  Default `"rectangle"`. |
 | `sides` | integer | A polygon's sides: 3 to 32. Default `6`. |
-| `width` | number | The shape's box: its width as a fraction of the picture's. Default `0.800000011920929`. |
+| `width` | number | The shape's box: its width as a fraction of the picture's. Default `0.8`. |
 | `x` | number | Where the shape's centre is across the picture: 0 (left edge) to 1 (right edge). Default `0.5`. |
 | `y` | number | And down: 0 (top) to 1 (bottom). Default `0.5`. |
 
@@ -1284,7 +1319,7 @@ Plus one of these, chosen by its tag:
 | `image` | string (optional) | Or a picture whose brightness gives the order (dark first), stretched over the canvas: absolute, `~/...`, or relative to the setup file. If it can't be read, the pattern is used. |
 | `invert` | boolean | Reverse the order: bright first. Default `false`. |
 | `pattern` | [LumaPattern](#lumapattern) |  Default `"horizontal"`. |
-| `softness` | number | How soft the edge is, 0 (sharp) to 1. Default `0.029999999329447746`. |
+| `softness` | number | How soft the edge is, 0 (sharp) to 1. Default `0.03`. |
 
 ## LumaPattern
 
@@ -1371,6 +1406,7 @@ One input. `id` is the stable machine identifier; `name` is a label.
 | `filters` | list of [Filter](#filter) | For video sources: effect filters run on the picture, in order, wherever it is shown (ISO files keep it as captured). |
 | `history_frames` | integer | Opt-in per-source temporal frame ring buffer depth in frames (0 = off, capped at 600 = 10 s at 60 fps). Keeping 0 allocates no ring slots or extra VRAM. Required when a scene item references this source with `temporal` (`delay_ms`, `freeze`, or `speed != 1.0`). |
 | `id` (required) | string | Stable identifier, lowercase letters, digits and dashes. |
+| `mouse_zoom` | [MouseZoom](#mousezoom) (optional) | For display and application sources: how `mouse_zoom` (a method, a hotkey, the app's Zoom to Mouse) enlarges it around the pointer. Left out, twice as large, following. |
 | `name` | string (optional) | Display label. Defaults to the id. |
 
 Plus one of these, chosen by its tag:
@@ -1558,6 +1594,16 @@ A video source's own ISO file encoding, over `recording.iso.encoder`.
 |---|---|---|
 | `bit_depth` | integer (optional) | 8 or 10: this source's ISO file depth, over `recording.iso.encoder.bit_depth` (an 8 here stays 8 even at the incredible preset). 10-bit HEVC uses the Main 10 profile, which avoids banding in gradients, at more encoder work and bigger files; a display, window or application is then also captured in 10 bits. Needs a 10-bit ISO codec (HEVC; ProRes is always 10-bit). Left out, the file follows the recording settings. Max 255. |
 
+## MouseZoom
+
+How a screen source zooms to the mouse (`mouse_zoom`). Setting it, even to `{}`, also keeps the pointer's path with every take from its start; without it, from a take's first zoom.
+
+| Field | Type | Description |
+|---|---|---|
+| `amount` | number | How many times larger, from 1.1 to 10. Default `2.0`. |
+| `clicks` | boolean | Draw a ring where the mouse is clicked, while zoomed. The ISO file has none. Default `false`. |
+| `follow` | boolean | Keep up with the pointer once it leaves the middle of the picture. Off, the picture stays where the pointer was when it zoomed. Default `true`. |
+
 ## DisplaySource
 
 A whole display (OBS's macOS Screen Capture, display mode).
@@ -1566,6 +1612,16 @@ A whole display (OBS's macOS Screen Capture, display mode).
 |---|---|---|
 | `cursor` | boolean | Show the mouse pointer. Default `true`. |
 | `display` | string | "main", or a display's name or id from `isocast devices`. Default `"main"`. |
+| `hidden_apps` | list of [HiddenApp](#hiddenapp) | Apps left out of the picture (macOS): you still see them on this screen, but preview, program, streams, recordings and this source's own file don't. One that isn't running is left out once it opens. Its sound isn't changed (`system_audio.exclude` does that). Notification banners, the Dock and the menu bar aren't the app's own windows, so they still show. Add one at any time; while something records or streams, only a person removes one (`unhide_app`). |
+
+## HiddenApp
+
+An app a display source leaves out of its picture.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` (required) | string | Its bundle id, like `com.apple.MobileSMS`. Apps whose id goes on from it (`com.google.Chrome.app.…`, a web app) are left out too. |
+| `name` | string | Its name, for people; the id decides what is left out. |
 
 ## WindowSource
 

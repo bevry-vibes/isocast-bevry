@@ -193,6 +193,7 @@ pub fn init(devices: &Devices, options: &InitOptions) -> Result<Initialized, Str
             SourceKind::Display(DisplaySource {
                 display: query,
                 cursor: true,
+                hidden_apps: Vec::new(),
             })
         }
         Some(_) => {
@@ -438,7 +439,9 @@ pub fn init(devices: &Devices, options: &InitOptions) -> Result<Initialized, Str
     ));
     let setup = Setup {
         virtual_camera: Default::default(),
+        cover: Default::default(),
         developer: Default::default(),
+        chat: Default::default(),
         governor: Default::default(),
         version: SETUP_VERSION,
         name: options.name.clone().unwrap_or_else(|| "My setup".into()),
@@ -496,6 +499,7 @@ fn source(id: &str, name: &str, kind: SourceKind) -> Source {
         audio_filters: Vec::new(),
         encoder: SourceEncoder::default(),
         history_frames: 0,
+        mouse_zoom: None,
         unknown: UnknownFields::new(),
     }
 }
@@ -812,6 +816,7 @@ mod tests {
             }],
             audio_outputs: Vec::new(),
             audio_apps: Vec::new(),
+            apps: Vec::new(),
             permissions: Permissions {
                 screen_recording: permission,
                 camera: permission,

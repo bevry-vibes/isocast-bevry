@@ -1,9 +1,9 @@
 //! Source-wide settings and filter chains, and the selected occurrence's placement.
 //! Keep edits local until Apply: closing the sheet (including Escape) never needs a
 //! compensating edit, and a file or mask can be configured before it goes live.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
-use isocast_protocol::api::SourceRun;
+use isocast_protocol::api::{Method, SourceRun};
 use rune::{El, col, el, row};
 use serde_json::{Map, Value, json};
 
@@ -12,7 +12,7 @@ use crate::{App, kit, model};
 mod devices;
 mod fields;
 mod filters;
-#[path = "../../isocast-ui/src/form/schema.rs"]
+mod hidden;
 mod schema;
 pub(crate) use schema::humanize;
 mod transform;
@@ -43,6 +43,8 @@ pub struct State {
     // A field can temporarily hold "-", "1." or incomplete JSON. Only its
     // parsed value belongs in the draft; don't lose the user's spelling.
     inputs: BTreeMap<String, (String, Option<String>)>,
+    /// What the countdown switches to when it ends, once changed here.
+    cue: Option<Value>,
     saving: bool,
     picking: bool,
     error: String,
@@ -89,6 +91,7 @@ impl State {
     fn dirty(&self) -> bool {
         self.source != self.original
             || !self.renames.is_empty()
+            || self.cue.is_some()
             || self.item.as_ref().is_some_and(transform::Item::dirty)
             || self.inputs.values().any(|(_, error)| error.is_some())
     }
@@ -105,6 +108,8 @@ impl State {
                             && !matches!(
                                 (kind.as_str(), f.name.as_str()),
                                 (_, "name" | "audio" | "filters" | "audio_filters")
+                                    // Not something to show again in passing.
+                                    | ("display", hidden::FIELD)
                                     | ("text", "text" | "file" | "data" | "countdown_seconds")
                                     | ("browser", "url" | "file")
                             )
@@ -241,6 +246,12 @@ fn patch(s: &App) -> Result<Value, String> {
                 changed.insert(list.into(), filters::patch(&p.original[list], &draft[list]));
             }
         }
+        if changed.remove(hidden::FIELD).is_some() {
+            let added = hidden::added(&p.original, &draft);
+            if !added.is_empty() {
+                changed.insert(hidden::FIELD.into(), json!(added));
+            }
+        }
         if !changed.is_empty() {
             changed.insert("id".into(), json!(s.arg));
             patch["sources"] = json!([changed]);
@@ -266,7 +277,30 @@ fn reload(s: &mut App) {
     }
 }
 
-fn apply(s: &mut App, close: bool) {
+/// What Apply goes on to once the changes are in.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    Stay,
+    Close,
+    /// Edit this filter, a mask, on the picture.
+    EditMask(usize),
+}
+
+impl Then {
+    fn go(self, s: &mut App) {
+        let id = s.arg.clone();
+        match self {
+            Self::Stay => reload(s),
+            Self::Close => s.close_dialog(),
+            Self::EditMask(at) => {
+                s.close_dialog();
+                crate::canvas::edit_filter(s, &id, at);
+            }
+        }
+    }
+}
+
+fn apply(s: &mut App, then: Then) {
     if s.properties.saving {
         return;
     }
@@ -277,12 +311,18 @@ fn apply(s: &mut App, close: bool) {
             return;
         }
     };
-    if patch == json!({}) {
-        if close {
-            s.close_dialog();
-        } else {
-            reload(s);
+    let cue = s.properties.cue.clone();
+    let id = s.arg.clone();
+    let set_cue = move |s: &mut App| {
+        if let Some(scene) = &cue {
+            crate::cues::set_after_countdown(s, &id, scene);
         }
+    };
+    let calls = hidden::calls(&s.properties, &s.arg);
+    if patch == json!({}) && calls.is_empty() {
+        set_cue(s);
+        s.properties.cue = None;
+        then.go(s);
         return;
     }
     if !s.connected() {
@@ -293,16 +333,54 @@ fn apply(s: &mut App, close: bool) {
     let id = s.arg.clone();
     s.properties.saving = true;
     s.properties.error.clear();
+    if patch == json!({}) {
+        set_cue(s);
+        s.properties.cue = None;
+        return finish(s, calls.into(), then);
+    }
     s.edit_then(patch, move |s, ok| {
+        // It may be the change that made it a countdown.
+        if ok {
+            set_cue(s);
+        }
         if s.dialog != "properties" || s.arg != id || s.properties.generation != generation {
             return;
         }
+        if ok && !calls.is_empty() {
+            return finish(s, calls.into(), then);
+        }
         s.properties.saving = false;
         if ok {
-            if close {
-                s.close_dialog();
-            } else {
-                reload(s);
+            then.go(s);
+        }
+    });
+}
+
+/// What a patch can't do, one call after the other.
+fn finish(s: &mut App, mut calls: VecDeque<Method>, then: Then) {
+    let Some(next) = calls.pop_front() else {
+        if then != Then::Stay {
+            return then.go(s);
+        }
+        // The setup may not have been read again yet; the answers have.
+        let hidden = s.properties.source[hidden::FIELD].clone();
+        reload(s);
+        hidden::set(&mut s.properties, hidden);
+        return;
+    };
+    let (generation, id) = (s.properties.generation, s.arg.clone());
+    s.call(next, move |s, reply| {
+        if s.dialog != "properties" || s.arg != id || s.properties.generation != generation {
+            return;
+        }
+        match reply {
+            Ok(answer) => {
+                hidden::answered(&mut s.properties, &id, answer);
+                finish(s, calls, then);
+            }
+            Err(error) => {
+                s.properties.saving = false;
+                s.properties.error = error.message;
             }
         }
     });
@@ -341,7 +419,8 @@ fn preview(s: &App) -> El {
             Some(r) if r.needs_pick => Some("Choose a screen or window to start capture."),
             Some(r) if r.state == SourceRun::Failed => Some("Source unavailable"),
             _ if s.feeds.has_picture(&target) => None,
-            _ => Some(s.feeds.error(&target).unwrap_or("Waiting for video…")),
+            _ => (s.feeds.error(&target))
+                .or_else(|| s.feeds.is_late(&target).then_some("Waiting for video…")),
         };
         let height = (s.height * 0.23).clamp(90., 200.);
         let picture = match note {
@@ -499,10 +578,12 @@ pub fn dialog(s: &App) -> Option<El> {
                 }));
         if dirty {
             footer = footer.child(kit::button("properties/apply", "Apply", |s| {
-                apply(s, false)
+                apply(s, Then::Stay)
             }));
         }
-        footer = footer.child(kit::primary("properties/ok", "OK", |s| apply(s, true)));
+        footer = footer.child(kit::primary("properties/ok", "OK", |s| {
+            apply(s, Then::Close)
+        }));
     }
     Some(kit::sheet(
         &format!("{heading} for “{name}”"),

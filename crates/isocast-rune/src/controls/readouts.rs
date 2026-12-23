@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use isocast_protocol::CanvasId;
 use isocast_protocol::api::EngineState;
 use isocast_protocol::stream::{StreamService, StreamState, StreamStatus};
+use isocast_protocol::{CanvasId, counted, plural};
 use rune::{Color, Cursor, El, Family, TextStyle, Tx, col, el, row};
 
 use super::{
@@ -98,11 +98,11 @@ fn health(x: &StreamStatus) -> &'static str {
     }
 }
 
-fn recording_info(s: &mut App) {
+pub(super) fn recording_info(s: &mut App) {
     s.open_dialog("controls:recording", "");
 }
 
-fn stream_info(s: &mut App) {
+pub(super) fn stream_info(s: &mut App) {
     s.open_dialog("controls:stream", "");
 }
 
@@ -214,8 +214,9 @@ fn lcd(s: &App) -> El {
         || "The engine isn’t running".to_string(),
         |e| {
             format!(
-                "{fps:.2} of {target} fps · {} frames missed since startup",
-                count(e.missed_frames)
+                "{fps:.2} of {target} fps · {} {} missed since startup",
+                count(e.missed_frames),
+                plural(e.missed_frames, "frame")
             )
         },
     ));
@@ -229,7 +230,7 @@ fn lcd(s: &App) -> El {
             88.,
         ),
         "lcd-dropped",
-        &format!("{drops} frames dropped"),
+        &format!("{} dropped", counted(drops, "frame")),
         if streaming {
             stream_info
         } else {
@@ -253,6 +254,7 @@ fn lcd(s: &App) -> El {
     let divider = || el().w(1.).h(38.).fill(kit::line());
     row()
         .key("transport-lcd")
+        .instant_changes()
         .role("group")
         .label("Recording status")
         .h(40.)
@@ -281,7 +283,14 @@ fn source_tools(s: &App) -> El {
             ))
         })
         .flatten();
-    let mut tools = row().grow(1.).min_w(0.).gap(8.).items_center();
+    // What is selected is said at once, like the outline on the picture.
+    let mut tools = row()
+        .key("transport:source")
+        .grow(1.)
+        .min_w(0.)
+        .gap(8.)
+        .items_center()
+        .instant_changes();
     if let Some((name, id)) = selected {
         let description = s
             .session
@@ -306,6 +315,14 @@ fn source_tools(s: &App) -> El {
             "Properties"
         };
         tools.push_child(label);
+        let source = s
+            .session
+            .setup
+            .as_deref()
+            .and_then(|setup| setup.source(&id));
+        if let Some(zoom) = source.and_then(|source| crate::zoom::button(s, source)) {
+            tools.push_child(zoom);
+        }
         tools.push_child(
             kit::button("transport-properties", action, move |s| {
                 crate::properties::open(s, &id)
@@ -319,7 +336,10 @@ fn source_tools(s: &App) -> El {
     tools
 }
 
+/// The Controls dock has all of these but Split, so with the dock open only
+/// that one is here, and only while there is a take to split.
 pub fn bar(s: &App) -> El {
+    let docked = s.layout.visible[4];
     let active = recording(s) || s.session.finalizing();
     let mut stream_button =
         kit::icon("transport-stream", "broadcast", stream_label(s), stream).size(32., 32.);
@@ -341,11 +361,7 @@ pub fn bar(s: &App) -> El {
         kit::danger_color().alpha(0.7)
     } else {
         kit::control()
-    })
-    .border(
-        1.,
-        kit::danger_color().alpha(if active { 1. } else { 0.52 }),
-    );
+    });
     let pause_button = kit::icon(
         "transport-pause",
         if paused(s) { "play" } else { "pause" },
@@ -362,18 +378,23 @@ pub fn bar(s: &App) -> El {
         .min_w(0.)
         .items_center()
         .justify_end()
-        .gap(5.)
-        .child(enabled(stream_button, can_stream(s)))
-        .child(enabled(record_button, can_record(s)))
-        .child(enabled(
+        .gap(5.);
+    if !docked {
+        tools.push_child(enabled(stream_button, can_stream(s)));
+        tools.push_child(enabled(record_button, can_record(s)));
+    }
+    if active && !docked {
+        tools.push_child(enabled(
             if paused(s) {
                 pause_button.fill(warning().alpha(0.25))
             } else {
                 pause_button
             },
             can_pause(s),
-        ))
-        .child(enabled(
+        ));
+    }
+    if active {
+        tools.push_child(enabled(
             kit::icon(
                 "transport-split",
                 "scissors",
@@ -382,31 +403,39 @@ pub fn bar(s: &App) -> El {
             )
             .size(30., 30.),
             can_split(s),
-        ))
-        .child(enabled(
+        ));
+    }
+    if active && !docked {
+        tools.push_child(enabled(
             kit::icon("transport-marker", "flag", "Add marker", |s| {
                 marker(s, false)
             })
             .size(30., 30.),
             can_mark(s),
         ));
+    }
     if s.width >= 1090. {
         tools.push_child(crate::mixer::master(s, "transport:master").w(80.));
     }
-    let studio = kit::icon("transport-studio", "studio", "Studio Mode", |s| {
-        s.set_studio(!s.session.studio)
-    })
-    .size(30., 30.)
-    .role("switch")
-    .checked(s.session.studio);
-    tools.push_child(enabled(
-        if s.session.studio {
-            studio.fill(kit::selected()).border(1., kit::accent())
-        } else {
-            studio
-        },
-        ready(s),
-    ));
+    if !docked {
+        let studio = kit::icon("transport-studio", "studio", "Studio Mode", |s| {
+            s.set_studio(!s.session.studio)
+        })
+        .size(30., 30.)
+        .role("switch")
+        .checked(s.session.studio);
+        tools.push_child(enabled(
+            if s.session.studio {
+                studio.fill(kit::selected()).border(1., kit::accent())
+            } else {
+                studio
+            },
+            ready(s),
+        ));
+    }
+    if let Some(cover) = crate::cover::tool(s) {
+        tools.push_child(cover);
+    }
     row()
         .key("transport")
         .role("toolbar")
@@ -493,10 +522,11 @@ fn summary(s: &App) -> (String, bool) {
             ));
         }
         if x.outage_frames > 0 {
-            parts.push(match x.outage_frames {
-                1 => "1 frame lost to outages".into(),
-                n => format!("{} frames lost to outages", count(n)),
-            });
+            parts.push(format!(
+                "{} {} lost to outages",
+                count(x.outage_frames),
+                plural(x.outage_frames, "frame")
+            ));
         }
     } else if stream_on(s) || (s.session.busy_stream && s.controls.starting_stream) {
         parts.push("Connecting the stream…".into());
@@ -541,6 +571,10 @@ fn summary(s: &App) -> (String, bool) {
         let at = chrono::DateTime::parse_from_rfc3339(&cut.cut_off_at)
             .map_or_else(|_| String::new(), |t| format!(" at {}", t.format("%H:%M")));
         parts.insert(0, format!("The stream was cut off{at}. Start it again"));
+        warn = true;
+    }
+    if let Some(cover) = crate::cover::line(s) {
+        parts.insert(0, cover);
         warn = true;
     }
     if parts.is_empty() {
@@ -640,6 +674,7 @@ pub fn status(s: &App) -> El {
     };
     let mut line = row()
         .key("output-status")
+        .instant_changes()
         .role("group")
         .label("Output status")
         .w_full()
@@ -657,6 +692,18 @@ pub fn status(s: &App) -> El {
     if stream_on(s) && !matches!(label, "LIVE" | "RECONNECTING") {
         let (word, color) = stream.map_or(("CONNECTING", warning()), stream_badge);
         line.push_child(badge("status-stream", word, color, stream_info).help("Stream details"));
+    }
+    if crate::cover::on(s).is_some() {
+        line.push_child(
+            row()
+                .key("status-covered")
+                .h(18.)
+                .px(6.)
+                .center()
+                .radius(4.)
+                .fill(kit::solid_fill())
+                .child(kit::label("COVERED").font(CAPTION).color(kit::on_solid())),
+        );
     }
     if replay_on(s) {
         line.push_child(
@@ -813,14 +860,13 @@ fn file_row(s: &App, source: &str, frames: u64, dropped: u64, gaps: u64) -> El {
             .and_then(|x| model::find_source(x, source))
             .map_or(source, model::source_name)
     };
-    let mut details = format!(
-        "{} frames · {} dropped · {gaps} audio gaps",
+    let details = format!(
+        "{} {} · {} dropped · {}",
         count(frames),
-        count(dropped)
+        plural(frames, "frame"),
+        count(dropped),
+        counted(gaps, "audio gap")
     );
-    if gaps == 1 {
-        details.pop();
-    }
     row()
         .w_full()
         .items_center()
@@ -860,8 +906,9 @@ fn replay_details(s: &App) -> Option<El> {
         }
         if r.dropped_frames > 0 || r.audio_dropouts > 0 {
             box_.push_child(issue(format!(
-                "{} frames dropped · {} audio gaps",
-                r.dropped_frames, r.audio_dropouts
+                "{} dropped · {}",
+                counted(r.dropped_frames, "frame"),
+                counted(r.audio_dropouts, "audio gap")
             )));
         }
         box_.push_child(enabled(
@@ -1058,13 +1105,13 @@ fn destination(s: &App, id: CanvasId, x: &StreamStatus) -> El {
         node.push_child(detail(
             "Connection",
             format!(
-                "{:.0}% congestion · {} reconnects",
+                "{:.0}% congestion · {}",
                 100. * x.congestion,
-                x.reconnects
+                counted(x.reconnects, "reconnect")
             ),
         ));
         if x.audio_dropouts > 0 {
-            node.push_child(issue(format!("{} audio gaps", x.audio_dropouts)));
+            node.push_child(issue(counted(x.audio_dropouts, "audio gap")));
         }
         if let Some(warning) = &x.vod_warning {
             node.push_child(if x.service == StreamService::Twitch {
@@ -1083,8 +1130,9 @@ fn destination(s: &App, id: CanvasId, x: &StreamStatus) -> El {
         node.push_child(detail(
             "Network outages",
             format!(
-                "{} frames lost · {:.1} s reconnecting",
+                "{} {} lost · {:.1} s reconnecting",
                 count(x.outage_frames),
+                plural(x.outage_frames, "frame"),
                 x.outage_seconds
             ),
         ));
@@ -1126,11 +1174,9 @@ pub(super) fn stream_details(s: &App) -> El {
         .gap(8.)
         .justify_end()
         .child(close_button())
-        .child(kit::button(
-            "stream-settings",
-            "Settings",
-            crate::settings::open,
-        ))
+        .child(kit::button("stream-settings", "Settings", |s| {
+            crate::settings::open_at(s, "stream/destinations")
+        }))
         .child(enabled(
             kit::button(
                 "stream-toggle",

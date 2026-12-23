@@ -194,6 +194,9 @@ pub fn local_only_reason(method: &Method) -> Option<&'static str> {
         | Method::Pause
         | Method::Resume
         | Method::Marker { .. }
+        | Method::ShowList(_)
+        | Method::ShowGet(_)
+        | Method::ShowChapters(_)
         | Method::RefreshBrowser { .. }
         | Method::SwitchScene { .. }
         | Method::Preview { .. }
@@ -220,6 +223,8 @@ pub fn local_only_reason(method: &Method) -> Option<&'static str> {
         | Method::CanvasAdd(_)
         | Method::CanvasSet(_)
         | Method::CanvasRemove { .. }
+        | Method::HideApp(_)
+        | Method::UnhideApp(_)
         | Method::Library
         | Method::LibraryGet(_)
         | Method::LibraryCreate(_)
@@ -229,6 +234,7 @@ pub fn local_only_reason(method: &Method) -> Option<&'static str> {
         | Method::LibraryImport(_)
         | Method::LibraryImportObs(_)
         | Method::PluginList
+        | Method::ChatRead(_)
         | Method::DataGet(_)
         | Method::DataSet(_)
         | Method::DataDelete(_)
@@ -266,7 +272,14 @@ pub fn local_only_reason(method: &Method) -> Option<&'static str> {
         | Method::FilesRoots
         | Method::FilesList(_)
         | Method::Overview
-        | Method::ApplyChecked(_) => None,
+        | Method::ApplyChecked(_)
+        // Each cue runs later as the caller who set it, held to its policy.
+        | Method::CueSet(_)
+        | Method::CueList
+        | Method::CueCancel(_)
+        | Method::CueHold(_)
+        | Method::Cover(_)
+        | Method::MouseZoom(_) => None,
     }
 }
 
@@ -339,11 +352,16 @@ mod tests {
             r#"{"method":"virtual_camera_start"}"#,
             r#"{"method":"virtual_camera_stop"}"#,
             r#"{"method":"stop"}"#,
+            r#"{"method":"cover","params":{"on":true}}"#,
+            r#"{"method":"mouse_zoom","params":{"source":"screen"}}"#,
             r#"{"method":"bug_report","params":{"preview":true}}"#,
             r#"{"method":"speed_test","params":{}}"#,
             r#"{"method":"websocket_status"}"#,
             r#"{"method":"hello"}"#,
             r#"{"method":"folder_roots"}"#,
+            r#"{"method":"show_list"}"#,
+            r#"{"method":"show_get"}"#,
+            r#"{"method":"show_chapters"}"#,
         ] {
             assert!(
                 remote.refusal(&method(json), "studio-pc").is_none(),

@@ -93,6 +93,15 @@ pub(crate) fn write_prefs(path: &Path, obj: Value) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
+/// `"preview_video_layer": true` in the preferences file, which no setting
+/// writes, has Core Animation show the previews on layers of their own. That
+/// costs less only while nothing else in the window moves, and with a live
+/// microphone the meters always do (docs/shared-frames.md).
+#[cfg(target_os = "macos")]
+pub(crate) fn preview_video_layer() -> bool {
+    read_prefs(&path()).is_ok_and(|prefs| prefs["preview_video_layer"] == json!(true))
+}
+
 impl Layout {
     pub fn load() -> Self {
         let mut l = Self::default();
@@ -228,11 +237,36 @@ fn divider(a: usize, b: usize, x: f32, widths: [f32; 5]) -> El {
         })
 }
 
-pub fn docks(s: &App, width: f32, height: f32) -> Option<El> {
+/// The lines that come and go between the stage and the transport.
+pub fn lines(s: &App) -> f32 {
+    crate::alerts::height(s) + crate::cues::height(s)
+}
+
+/// Everything under the stage in a window this high: a toast stays above it,
+/// clear of every control (and of Uncover above all).
+pub fn below_stage(s: &App, height: f32) -> f32 {
+    let docks = if s.layout.visible.contains(&true) {
+        s.layout.rows(height)
+    } else {
+        0.
+    };
+    let bar = |on: bool, height: f32| if on { height } else { 0. };
+    docks + bar(s.layout.status, 24.) + bar(s.layout.transport, 52.) + lines(s)
+}
+
+/// What is left of it for the stage.
+pub fn stage_height(s: &App, height: f32) -> f32 {
+    let menus = if cfg!(target_os = "linux") {
+        super::menus::BAR_HEIGHT
+    } else {
+        0.
+    };
+    (height - menus - below_stage(s, height)).max(0.)
+}
+
+/// The docks that are shown, of which there is at least one.
+pub fn docks(s: &App, width: f32, height: f32) -> El {
     let shown: Vec<_> = (0..5).filter(|&i| s.layout.visible[i]).collect();
-    if shown.is_empty() {
-        return None;
-    }
     let sizes = s.layout.fitted(width, &shown);
     let h = s.layout.rows(height);
     let mut strip = row().key("docks").gap(1.).h(h).w_full().fill(kit::line());
@@ -272,5 +306,5 @@ pub fn docks(s: &App, width: f32, height: f32) -> Option<El> {
                 }),
         );
     }
-    Some(strip)
+    strip
 }

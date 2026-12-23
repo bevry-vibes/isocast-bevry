@@ -1,11 +1,17 @@
 //! Desktop shell for the same isocastd API as the CLI and the other desktop client.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod alerts;
 mod app;
 mod canvas;
+#[cfg(test)]
+mod checks;
 mod client;
+#[cfg(not(target_os = "macos"))]
 mod compositor;
 mod controls;
+mod cover;
+mod cues;
 #[cfg(test)]
 mod desk;
 mod desktop;
@@ -15,8 +21,8 @@ mod hotkeys;
 mod kit;
 mod library;
 mod mixer;
+mod palette;
 #[cfg(target_os = "macos")]
-#[path = "../../isocast-ui/src/ns_string.rs"]
 mod platform;
 mod preview;
 mod projectors;
@@ -24,9 +30,9 @@ mod properties;
 mod remote;
 mod scenes;
 mod settings;
+mod shows;
 mod sources;
 #[allow(dead_code, unused_imports)]
-#[path = "../../isocast-ui/src/update.rs"]
 mod update;
 #[cfg(any(target_os = "macos", windows))]
 mod update_host;
@@ -36,39 +42,44 @@ mod x11_pick;
 #[cfg(target_os = "linux")]
 #[path = "../../isocast-platform-linux/src/x11_session.rs"]
 mod x11_session;
+mod zoom;
 
-// Share the toolkit-independent parts of the desktop client, including the
-// actual RPC worker, watcher and session history. No Slint runtime or window.
+// The toolkit-independent parts of the desktop client, including the
+// actual RPC worker, watcher and session history. No window.
 #[allow(dead_code)]
-#[path = "../../isocast-ui/src/clock.rs"]
 mod clock;
 #[allow(dead_code)]
-#[path = "../../isocast-ui/src/daemon.rs"]
 mod daemon;
 #[allow(dead_code)]
-#[path = "../../isocast-ui/src/engine.rs"]
 mod engine;
 #[allow(dead_code)]
-#[path = "../../isocast-ui/src/model.rs"]
 mod model;
 #[allow(dead_code)]
-#[path = "../../isocast-ui/src/session.rs"]
 mod session;
 
 use anyhow::{Context, Result, bail};
 use app::App;
 use rune::{AppSpec, CloseResponse, QuitResponse};
 
+// Mona Sans and Hubot Sans (github/mona-sans 2.027, github/hubot-sans) and
+// Martian Mono (evilmartians/mono), SIL OFL 1.1: the projects' own static
+// cuts, unmodified. One we cut ourselves would be a Modified Version, which
+// may not carry a Reserved Font Name. Licences: assets/fonts/LICENSE-*.
 const FONTS: &[&[u8]] = &[
-    include_bytes!("../../isocast-ui/ui/fonts/MonaSans-Regular.ttf"),
-    include_bytes!("../../isocast-ui/ui/fonts/MonaSans-Light.ttf"),
-    include_bytes!("../../isocast-ui/ui/fonts/MonaSans-Medium.ttf"),
-    include_bytes!("../../isocast-ui/ui/fonts/MonaSans-SemiBold.ttf"),
-    include_bytes!("../../isocast-ui/ui/fonts/HubotSans-Medium.ttf"),
-    include_bytes!("../../isocast-ui/ui/fonts/MartianMono-ExtraLight.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Light.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/MonaSans-SemiBold.ttf"),
+    include_bytes!("../../../assets/fonts/HubotSans-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/MartianMono-ExtraLight.ttf"),
 ];
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("RUNE_VIDEO_LAYER").is_none() && desktop::preview_video_layer() {
+        // SAFETY: before Rune, logging or any worker threads start.
+        unsafe { std::env::set_var("RUNE_VIDEO_LAYER", "1") };
+    }
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() && x11_session::x11_session() {
@@ -112,7 +123,7 @@ fn main() -> Result<()> {
                     "isocast-rune [--engine TARGET] [--projector TARGET]\n\
                     Offscreen: --snapshot OUT.png [--size WxH] [--scale N] [--state PANEL] [--wait-ms MS]\n\
                     Rune: --tree OUT.json, --script INPUT.json, --at SECONDS\n\
-                    Use ISOCAST_APP_TARGET=isocast-rune scripts/snapshot.sh for an isolated engine."
+                    Use scripts/snapshot.sh for an isolated engine."
                 );
                 return Ok(());
             }
@@ -149,7 +160,7 @@ fn main() -> Result<()> {
                 && folder(&socket) == folder(&own))
         {
             bail!(
-                "Rune tooling requires an isolated local ISOCAST_SOCKET. Use ISOCAST_APP_TARGET=isocast-rune scripts/snapshot.sh."
+                "Rune tooling requires an isolated local ISOCAST_SOCKET. Use scripts/snapshot.sh."
             );
         }
     }
@@ -171,13 +182,17 @@ fn main() -> Result<()> {
         .app_id("dev.isocast.Isocast")
         .args(flags)
         .settle_ready(std::time::Duration::from_secs(6), App::capture_ready)
-        .compositor(preview::VideoCompositor::default())
         .on_key_capture(|s, event, tx| {
-            s.quit == desktop::Quit::Idle && s.menu.is_none() && hotkeys::key(s, event, tx)
+            palette::key_first(s, event, tx.key_repeat(), tx.clock())
+                || s.quit == desktop::Quit::Idle && s.menu.is_none() && hotkeys::key(s, event, tx)
         })
-        .on_key_up_capture(hotkeys::key_up)
+        .on_key_up_capture(|s, event, tx| {
+            palette::key_up(s, event);
+            hotkeys::key_up(s, event, tx)
+        })
         .on_modifiers(hotkeys::modifiers)
         .on_focus(hotkeys::focus)
+        .on_visibility(app::visibility)
         .media_keys()
         .on_quit(desktop::save)
         .on_close_request(|s, _| {
@@ -194,8 +209,19 @@ fn main() -> Result<()> {
                 QuitResponse::Defer
             }
         });
+    #[cfg(not(target_os = "macos"))]
+    {
+        window = window.compositor(preview::VideoCompositor::default());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        window = window.on_frame_drawn(|rt| rt.state.feeds.drawn());
+    }
     if projector.is_none() {
-        window = desktop::menus(window);
+        window = desktop::menus(window).chrome(rune::Chrome {
+            traffic_lights: Some(canvas::LIGHTS),
+            ..rune::Chrome::DEFAULT
+        });
     } else {
         window = window.on_placement(projectors::placement);
     }

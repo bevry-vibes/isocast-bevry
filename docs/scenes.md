@@ -135,8 +135,100 @@ filters = [
 ]
 ```
 
-A source mask's source runs while what it masks does. In Filters, a
-shape mask's box has handles on the picture to move, size and turn it.
+A source mask's source runs while what it masks does.
+
+To place a shape mask by hand, double-click its source on the picture. Edit
+Mask in the source's menu or Search does the same, and so does Edit on
+Picture in Filters. For a source in a group, choose it in Sources first. The
+mask's box then has the handles its item had, with the same keys and
+snapping, and one more past its top that turns it (Shift: in steps of 15°).
+Arrow keys move it. Escape or a click beside the mask gives the item its
+handles back.
+
+The mask is the source's, so it changes wherever the source is shown. Its
+box shows its own numbers, not its animations. It can't be placed on the
+picture where an item is placed by `layout`, or while a filter after the
+mask scrolls or undistorts the picture: its numbers are in Filters.
+
+## Zoom to the mouse
+
+One press enlarges a screen source around the mouse and follows it; the next
+puts it back (macOS). Select the source and press the magnifier beside its
+Properties, use its menu or Search, bind `source.zoom_to_mouse`
+([hotkeys.md](hotkeys.md)), or:
+
+```sh
+isocast zoom screen        # in, or out again
+isocast zoom screen off
+```
+
+MCP has `zoom_to_mouse`, the API `mouse_zoom`; `status.zoomed` lists what is
+zoomed. The source's Properties, or the setup, say how:
+
+```toml
+[[sources]]
+id = "screen"
+kind = "display"
+mouse_zoom = { amount = 2.0, follow = true, clicks = false }
+```
+
+`amount` is 1.1 to 10. `clicks` draws a ring on each press while zoomed.
+Reading the mouse and its presses needs no permission.
+
+Every scene, canvas, stream, preview and projector that shows the source
+zooms. Its own ISO file, and a projector of the source by itself, stay
+whole. Like Cover, being zoomed is the engine's state, not the setup's:
+it makes no revision, and it is off when the engine starts.
+
+How it moves (`crates/isocast-engine/src/zoom.rs`):
+
+- In and out on a critically damped spring: 0.4 s, never past its end. A
+  press midway turns round from where the picture is.
+- Nothing moves while the pointer stays in the middle half of the picture.
+  Past that the picture follows on a softer spring, only as far as brings
+  the pointer back to the edge of that middle, so a resting hand never
+  shakes it.
+- The picture stays inside what the item's crop leaves of the screen. A
+  source's own filters come first: a mask grows with the picture it is on,
+  its handles with it, and what it hides stays hidden. An item's corners, border and place on
+  the canvas don't change.
+- An item that fills its box, such as a screen on a tall canvas, can look
+  anywhere on the screen once zoomed, not only at the part it shows at rest.
+- Something laid over part of a screen, or a mask on a scene, stays put while
+  the screen under it is zoomed, so what it covered can move out from under
+  it: to keep something out of sight, use
+  [Hide apps](streaming.md#hide-apps-from-a-screen), a crop or a mask on the
+  source itself.
+
+What happens when things change while it is zoomed:
+
+| | |
+|---|---|
+| The pointer goes to another display | The picture holds still. Zoomed while it is away: where the pointer last was, or the middle |
+| The display is unplugged | As without zoom: its last picture holds for a few seconds, then the source is blank. It is zoomed again when the display is back |
+| The display's resolution changes | The pointer is placed by its share of the display, so it stays right |
+| The source is hidden, or its scene leaves the air | Still on. Shown again after half a second or more, it is zoomed at the pointer at once, with no pan |
+| The scene switches | Still on. A scene showing the same part of the screen carries on from the same place |
+| Cover | Still on under it, and at the pointer once uncovered |
+| Its settings change | It eases to them |
+
+A take keeps enough to change the zoom afterwards: its manifest has
+`zooms` (each span's source, times, amount and whether it followed), and
+`pointer` names a file beside it, `<name>.pointer.jsonl`, with the pointer's
+path as fractions of the screen. That file is only added to, a line every
+half second, so a crash loses no more than that. The path is kept from the
+take's start for a source with `mouse_zoom` set, and otherwise from its
+first zoom in that take, or not at all.
+
+Where the mouse went and what it clicked while Cover was on is left out:
+viewers saw none of it, and the zoom starts again at the pointer when Cover
+ends. Over a [hidden app](streaming.md#hide-apps-from-a-screen) the path goes
+on. It names no app, and the zoom follows the pointer there in the recorded
+picture too.
+
+Windows (a `window` source) can't zoom to the mouse, because a window moves
+under the pointer. Engines on Windows and Linux refuse, saying so; a Linux
+desktop doesn't tell apps where the pointer is.
 
 ## Changing scenes from code
 

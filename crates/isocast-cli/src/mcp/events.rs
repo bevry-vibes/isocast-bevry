@@ -32,7 +32,7 @@ const NOT_KEPT: &str = "levels";
 /// Kinds of which only the newest is kept: status comes about once a
 /// second while recording, and setup_changed many times a second while
 /// the app drags a source; either would push warnings out.
-const NEWEST_ONLY: [&str; 2] = ["status", "setup_changed"];
+const NEWEST_ONLY: [&str; 3] = ["status", "setup_changed", "chat_changed"];
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct GetEventsParams {
@@ -77,7 +77,7 @@ pub struct EventEntry {
     /// How long ago it arrived.
     pub seconds_ago: f64,
     /// The event: `type` (setup_changed, started, status, warning,
-    /// scene_changed, preview_changed, marker, stream, stopped,
+    /// audio_alert, scene_changed, preview_changed, marker, stream, stopped,
     /// source_changed, engine_changed, or connection when the server's
     /// connection to isocastd starts or ends) and its fields.
     #[serde(flatten)]
