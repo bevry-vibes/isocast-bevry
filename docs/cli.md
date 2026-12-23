@@ -185,6 +185,7 @@ To read public Twitch chat, run `isocast chat add twitch CHANNEL`, then
 - [`isocast watch`](#isocast-watch)
 - [`isocast frame`](#isocast-frame)
 - [`isocast frames`](#isocast-frames)
+- [`isocast listen`](#isocast-listen)
 - [`isocast engine`](#isocast-engine)
   - [`isocast engine start`](#isocast-engine-start)
   - [`isocast engine stop`](#isocast-engine-stop)
@@ -266,6 +267,7 @@ Commands:
   watch        Print events from isocastd as they happen, until Ctrl-C
   frame        Save the live engine's newest frame of the program (the default), studio mode's preview, or a video source as a JPEG. Starts the engine if it isn't running
   frames       Record what a monitor shows: the live engine's low-latency H.264 stream of the program (the default), studio mode's preview or a video source, saved as an H.264 elementary stream (Annex B, which ffprobe and ffplay read). Starts the engine if it isn't running
+  listen       Stream the live program audio mix, or one source's audio before the mix, as raw interleaved 48 kHz stereo f32 little-endian PCM (no WAV header). Writes to stdout unless `--output` is given; progress goes to stderr. Starts the engine if it isn't running
   engine       Keep the live engine running (`start`), or let it stop once nothing needs it (`stop`). It runs the live setup's sources, program and mix all the time, so recording starts at once; it also runs while recording or while a client shows frames
   engines      Paired engines and engines advertising on the local network. Discovery is an unverified hint; the saved TLS pin establishes identity
   mcp          Serve the control API to agents over MCP on stdin/stdout, or install it into an MCP client (`isocast mcp install`)
@@ -3301,6 +3303,23 @@ Options:
       --touch              With --check: halfway through, apply an empty live change (the setup stays the same, its revision goes up) and check frames show the new revision
       --canvas <CANVAS>    Which canvas: main, or vertical (its program; vertical takes `program` only) [default: main]
       --json               
+  -h, --help               Print help
+```
+
+## isocast listen
+
+```text
+Stream the live program audio mix, or one source's audio before the mix, as raw interleaved 48 kHz stereo f32 little-endian PCM (no WAV header). Writes to stdout unless `--output` is given; progress goes to stderr. Starts the engine if it isn't running
+
+Usage: isocast listen [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  `program` (the default), or an audio source id [default: program]
+
+Options:
+      --engine <ENGINE>    Engine to control: local, a paired name/id, or host[:port]. Also ISOCAST_ENGINE
+  -o, --output <OUTPUT>    Write PCM here instead of stdout
+      --seconds <SECONDS>  Stop after this many seconds; 0 listens until stopped [default: 0]
   -h, --help               Print help
 ```
 

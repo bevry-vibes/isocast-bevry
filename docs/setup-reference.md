@@ -1217,42 +1217,61 @@ One of:
 
 ## MatteFilter
 
-A native realtime human matte backed by open-weight MODNet (default, Apache-2.0, through a persistent ONNX Runtime helper) or the bundled PP-HumanSeg legacy backend (via tract). It replaces the source background with transparent alpha using a soft mask, temporal blending, edge feathering, and a probability threshold. Put the matte before `face_crop` in the chain so the mask follows the crop. The matte is frame-aligned: each mask is paired with the copied frame it was computed from, and the matted source is presented with its mask so fast motion does not leave halo or ghost patches. The mask pipeline adds a few frames of delay on that source.
+A native human matte backed by MODNet (default) or PP-HumanSeg.
 
 | Field | Type | Description |
 |---|---|---|
-| `backend` | string | `"modnet"` (default; MODNet portrait matting, Apache-2.0, 320×192 letterboxed 16:9 capture through the ONNX Runtime helper with tract fallback, about 33 ms warm) or `"pphumanseg"` (bundled legacy model via tract). The rejected Apple Vision matte backend was removed. |
+| `backend` | [MatteBackend](#mattebackend) | Segmentation backend: `modnet` (default; realtime open-weight portrait matting through the ONNX Runtime helper, letterboxed 16:9 capture) or `pphumanseg` (legacy open-weight fallback through tract). Default `"modnet"`. |
 | `feather` | number | Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5. Default `0.06`. |
-| `fps` | integer | Detections per second, 1 to 30. Default `30` (realtime). |
-| `temporal` | number | Weight of each new mask in the temporal blend, 0.05 to 1.0. Default `1.0` (no lag). |
-| `threshold` | number | Person probability threshold, 0.1 to 0.9. Default `0.5`; the MODNet sample setups use `0.60` to reject low-confidence background halo. Higher values remove low-confidence halo but can cut highlights or hair if raised too far. |
+| `fps` | integer | Detections per second, 1 to 30. Default `30`. |
+| `temporal` | number | Weight of each new mask in the temporal blend, 0.05 to 1.0. Default `1.0`. |
+| `threshold` | number | Person probability threshold, 0.1 to 0.9. Higher values reject low-confidence background halo; 0.5 keeps the raw soft mask. Default `0.5`. |
+
+## MatteBackend
+
+Person segmentation backend for the native `matte` filter.
+
+One of:
+
+- `"pphumanseg"`: PP-HumanSeg via tract, bundled and cross-platform legacy fallback.
+- `"modnet"`: MODNet photographic portrait matting via the realtime ONNX Runtime helper, with a tract fallback (Apache-2.0).
 
 ## FaceCropFilter
 
-A native face-following crop driven by the bundled YuNet detector. The filter detects faces in a small capture at a reduced rate, eases a normalized crop rectangle toward the primary face, and returns to the full frame after the face is lost for the hold time. The crop rectangle always has the source aspect ratio: it only cuts away pixels and zooms, never stretches or bends the person. It centers horizontally on the midpoint between YuNet's eye landmarks (falling back to the box), so a sideways or angled face stays centered instead of drifting with the detection box; the crop target ignores detector changes smaller than `deadband`. `sitting` (default; older `follow` loads here) is deliberately relaxed: smaller movements are corrected over seconds while larger posture shifts still converge smoothly. `standing` follows responsively, and `locked` keeps the first crop once a face is found. It publishes `stage.face.<source>.found`, `.score`, `.x`, `.y`, `.w`, and `.h` data keys.
+A native face-following crop driven by the YuNet detector.
 
 | Field | Type | Description |
 |---|---|---|
-| `deadband` | number | Fraction of the frame the detected face center or zoom must move before the crop target updates, 0.0 to 0.2. Default `0.03`. |
+| `deadband` | number | Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2. Default 0.03 keeps small detector jitter from moving the crop. Default `0.03`. |
 | `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
 | `face_fraction` | number | Fraction of the output height the detected face box should fill, 0.1 to 0.9. Default `0.6`. |
 | `hold_ms` | integer | Time to hold the last crop after the face disappears, in milliseconds, 0 to 5000. Default `500`. |
-| `mode` | string | `"sitting"` (default: slow, relaxed tracking in a deadband; older `"follow"` loads as this), `"standing"` (responsive tracking) or `"locked"` (keep the first face crop, still even if the face moves or is lost). |
-| `smoothing` | number | Base easing toward the target crop at 30 fps, 0.01 to 1.0; `sitting` and `standing` slow this further for small movements. Default `0.12`. |
+| `mode` | [FaceCropMode](#facecropmode) | How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found. Older setups using `follow` load as `sitting`. Default `"sitting"`. |
+| `smoothing` | number | Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0. Default `0.12`. |
 | `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
+
+## FaceCropMode
+
+How the face crop follows the detected face.
+
+One of:
+
+- `"sitting"`: Very relaxed follow for a seated speaker: small movements are corrected over seconds, and larger movements are still caught smoothly. Older `follow` setups load as `sitting`.
+- `"standing"`: Responsive follow for a standing or moving speaker: small movements ease in under a second and larger movements are tracked quickly.
+- `"locked"`: Keep the first crop once a face is found; the crop stays still even if the face moves or is lost.
 
 ## SpectrumFilter
 
-A live circular audio spectrum drawn from the mixer's FFT bands, overlaid on the source's picture. On a transparent colour source only the radial bars show; on a camera or face-cropped source the picture stays underneath the bars, so add it after `face_crop` and `shape_mask` on the camera source to draw the ring around the speaker.
+A live circular audio spectrum drawn from the mixer's FFT bands, overlaid on the source's picture. On a transparent colour source only the bars show; on a camera or face crop the picture stays beneath them.
 
 | Field | Type | Description |
 |---|---|---|
-| `audio_source` | string | Source id whose audio drives the bars, or `"program"` for the program mix. Default `"program"`. |
-| `bars` | integer | Number of radial bars, 8 to 128. Default `48`. |
+| `audio_source` | string | Source id whose audio drives the bars, or "program" for the program mix. Default `"program"`. |
 | `bar_length` | number | Length of the longest bar as a fraction of the space outside the hole, 0.0 to 1.0. Default `0.42`. |
 | `bar_width` | number | Angular width of each bar as a fraction of its slot, 0.05 to 1.0. Default `0.58`. |
-| `color_high` | string | Colour at the bar tips. Default `"#b388ff"`. |
-| `color_low` | string | Colour near the inner hole. Default `"#6cc5ff"`. |
+| `bars` | integer | Number of radial bars, 8 to 128. Default `48`. |
+| `color_high` | [Color](#color) | Colour at the bar tips. Default `"#b388ff"`. |
+| `color_low` | [Color](#color) | Colour near the inner hole. Default `"#6cc5ff"`. |
 | `glow` | number | Brightness of the inner ring glow, 0.0 to 1.0. Default `0.5`. |
 | `inner_radius` | number | Radius of the transparent centre hole, as a fraction of half the smaller side, 0.05 to 0.95. Default `0.55`. |
 | `opacity` | number | Overall opacity, 0.0 to 1.0. Default `1.0`. |
@@ -1577,14 +1596,38 @@ Turns the lows, mids and highs up or down (OBS's 3-Band Equalizer). The bands me
 
 ## Subtitles
 
-Turns speech from this source's sound (usually a microphone) into live captions. Speech is recognized and translated by the local Speaker Stage sidecar; the `Isocast (Bevry)` app starts and stops that sidecar automatically for the first enabled `subtitles` audio filter in the setup. Captions write per-source data keys `caption.<source>.en` and `caption.<source>.id`, and are overlaid on every scene where the source is visible (unless that scene already has a text item bound to those keys). The source's audio passes through unchanged.
+Live captions from this source's sound: speech recognition and optional translation publish live text to the program's `caption.en` and `caption.id` data keys. The audio itself passes through unchanged.
 
 | Field | Type | Description |
 |---|---|---|
-| `asr_engine` | string | `whisper` (default; local whisper.cpp `small.en`) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). |
-| `source_language` | string | `en` (default) or `id`. |
-| `target_language` | string | `id` (default) or `en`. |
-| `translator_backend` | string | `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence). |
+| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local whisper.cpp `small.en`) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). Default `"whisper"`. |
+| `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in this source's sound: `en` (default) or `id`. Default `"en"`. |
+| `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the captions are translated into: `id` (default) or `en`. Default `"id"`. |
+| `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence, slower but cleaner). Default `"opus"`. |
+
+## SubtitlesAsr
+
+Speech-to-text engine for the `subtitles` audio filter.
+
+One of:
+
+- `"whisper"`: Local whisper.cpp `small.en` (fast, default).
+- `"trelis"`: Trelis streaming-transcription-1 (20 languages, slow model load).
+
+## SubtitlesLanguage
+
+Spoken or caption language for the `subtitles` audio filter.
+
+One of: `"en"`, `"id"`.
+
+## SubtitlesTranslator
+
+Translation engine for the `subtitles` audio filter.
+
+One of:
+
+- `"opus"`: Local OPUS-MT (fast, default).
+- `"foundation"`: Apple Foundation Models (macOS 26+, slower, cleaner).
 
 ## SourceEncoder
 
