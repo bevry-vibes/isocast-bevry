@@ -452,11 +452,26 @@ def load(
     snap = model_id if os.path.isdir(model_id) else snapshot_download(model_id, revision=revision)
     with open(os.path.join(snap, "config.json")) as f:
         cfg = build_config(json.load(f))
+    with torch.device("meta"):
+        model = Qwen3ASRForConditionalGeneration(cfg)
     sd: dict[str, torch.Tensor] = {}
     for sf_path in sorted(glob.glob(os.path.join(snap, "*.safetensors"))):
         sd.update(remap_state_dict(load_file(sf_path, device="cpu")))
-    model = Qwen3ASRForConditionalGeneration(cfg).to(dtype)
-    model.load_state_dict(sd, strict=True)
+    for key in list(sd):
+        value = sd[key]
+        if value.dtype != dtype:
+            sd[key] = value.to(dtype)
+    model.load_state_dict(sd, strict=True, assign=True)
+    del sd
+    # Meta construction leaves non-persistent buffers empty; rebuild them on CPU.
+    lm = model.model.language_model
+    lm.rotary_emb = type(lm.rotary_emb)(lm.config)
+    at = model.model.audio_tower
+    at.positional_embedding = type(at.positional_embedding)(
+        at.positional_embedding.length,
+        at.positional_embedding.channels,
+        at.positional_embedding.max_timescale,
+    )
     model = model.to(device_obj).eval()
     fe = WhisperFeatureExtractor.from_pretrained(snap)
     tok = AutoTokenizer.from_pretrained(snap)
