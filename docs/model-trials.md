@@ -1,0 +1,20 @@
+# Alternate model trials (2026-12-23)
+
+This page records the other repositories trialled alongside the Trelis models. All measurements are on the target M1 Mac mini (16 GB) unless stated.
+
+## BreadGenie/dodo (MicroMatte-v3)
+
+- Repository: https://github.com/BreadGenie/dodo (code MIT; encoder initialized from torchvision MobileNetV3-Large BSD-3-Clause).
+- Core model: 2,602,368-byte FP16 bundle (`micromatte-v3.fp16.bin`, 1,301,156 params, manifest with fused conv2d ops and recurrent GRU states). Architecture: MobileNetV3 features + LRASPP context + dual DSConvGRU temporal recurrence + full-res alpha/foreground residual head, then browser compositor RGB Fast Guided Filter, island suppression and temporal alpha stabilizer. Tier `high` runs 320×192 inference with 640×360 FGF guide.
+- Trial: cloned to `<SCRATCH_VOLUME>/Projects/isocast/tools/dodo`, verified manifest and SHA-256, and ran the upstream CPU reference implementation (`src/inference/referenceCpu.ts`) under Deno on 320×192 frames from the Genesis reading fixture (times 1.5 s, 5.0 s and 7.0 s). CPU reference speed: 1.57–1.73 s/frame in JS (not realtime; browser WebGPU is the intended runtime and was not benchmarked here). Applied sigmoid alpha, then the upstream differentiable RGB Fast Guided Filter (radius 2, eps 2e-3, linear-light sqrt guide) in PyTorch/NumPy and composited over the stage background.
+- Result: `samples/expected/dodo-matte-comparison.jpg` shows soft wall/hair halo around the curls and shoulders on all three frames; the residue is visibly weaker than MODNet at 320×192 with threshold 0.60 (see `floating-full-matte.jpg` / `floating-full-matte-wide.jpg`). The 2.6 MB model and temporal GRU idea are attractive, but the current Python/CPU path cannot replace the realtime 30 fps MODNet helper and the quality did not win. Not integrated; revisit only if a native wgpu/WebGPU port plus island/temporal tests materially improves edges.
+
+## NeuTTS (neuphonic/neutts)
+
+- Repository: https://github.com/neuphonic/neutts. Python package `neutts` installs and imports (NeuTTSMini, NeuTTS-2E, etc.). NeuTTS Mini 1 is ~37M params / 80 MB, nine languages (English, French, German, Spanish, Portuguese, Italian, Korean, Chinese, Japanese), voice cloning and word timings.
+- Blocker: the Hugging Face repositories are gated (`gated=auto` for `neuphonic/neutts-mini-1`, `neutts-2e`, `neutts-air`, `neutts-nano`, `neucodec`) and require accepting terms with an account token; there is no token/cache on this machine (offline instantiate fails with `LocalEntryNotFoundError`). The weights use the NeuTTS Open License v1.1 with commercial restrictions (not an OSI open-source licence), and there is no Indonesian language. Per the fork rule to exclude gated models and non-open licences, it was not integrated or downloaded. If those constraints change, NeuTTS Mini 1 would be a fast small TTS candidate for its nine languages.
+
+## higurashi-ai/Haru
+
+- Repository: https://github.com/higurashi-ai/Haru (Apache-2.0). Haru-4B is a 4B-parameter full-duplex spoken-dialogue model (10.54 GB `model.safetensors`): every 133 ms it consumes audio and emits audio + text, with nine languages (English, Spanish, Portuguese, German, French, Chinese, Japanese, Russian, Korean; no Indonesian) and voice reference conditioning.
+- Trial: cloned to `<SCRATCH_VOLUME>/Projects/isocast/tools/Haru`, inspected PyTorch and MLX packages, and ran the MLX test suite on the M1 with tiny random-weight configs (no 4B checkpoint download): `uv run --project . --with pytest pytest -q tests/test_imports.py tests/test_prompt.py tests/test_audio.py tests/test_sampling.py tests/test_model.py` passed 39 tests, 3 skipped in 25.99 s. Real 4B checkpoint inference was not run (10.5 GB download on a 16 GB machine, disk budget ~20 GB, and no Indonesian/full-duplex dialogue is not the stage dubbing task). Not integrated; remains a future optional full-duplex character/voice-agent comparison if hardware and an Indonesian-capable Haru variant are available.

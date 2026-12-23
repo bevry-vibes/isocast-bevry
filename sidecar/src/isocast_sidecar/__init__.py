@@ -33,6 +33,20 @@ DEFAULT_ECAPA_MODEL = os.environ.get(
 DEFAULT_TIRON_MODEL = os.environ.get(
     "ISOCAST_TIRON_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/tiron"
 )
+DEFAULT_TRELIS_ASR_MODEL = os.environ.get(
+    "ISOCAST_TRELIS_ASR_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/trelis-asr"
+)
+DEFAULT_TRELIS_TTS_MODEL = os.environ.get(
+    "ISOCAST_TRELIS_TTS_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/trelis-tts"
+)
+TRELIS_TTS_LANGUAGES = {
+    "en": "English",
+    "fr": "French",
+    "de": "German",
+    "es": "Spanish",
+    "pt": "Portuguese",
+    "it": "Italian",
+}
 TRANSLATION_MODELS = {
     ("en", "id"): "Helsinki-NLP/opus-mt-en-id",
     ("id", "en"): "Helsinki-NLP/opus-mt-id-en",
@@ -567,6 +581,134 @@ class WhisperServer:
             self.log = None
 
 
+class TrelisAsrServer:
+    """Warm helper client for Trelis/streaming-transcription-1 (Apache-2.0)."""
+
+    def __init__(
+        self,
+        model: str = DEFAULT_TRELIS_ASR_MODEL,
+        work: Path | None = None,
+        *,
+        language: str = "en",
+        device: str = "auto",
+        dtype: str = "fp16",
+        max_new_tokens: int = 256,
+    ) -> None:
+        self.model = str(model)
+        self.language = language
+        self.max_new_tokens = max_new_tokens
+        self.work = work or Path(DEFAULT_LIVE_WORK) / "trelis-asr"
+        self.work.mkdir(parents=True, exist_ok=True)
+        uv = find_uv()
+        if not uv:
+            raise RuntimeError("uv is needed to run the Trelis ASR helper")
+        script = Path(__file__).resolve().parents[2] / "trelis" / "trelis_asr_service.py"
+        if not script.exists():
+            raise RuntimeError(f"Trelis ASR helper not found: {script}")
+        self.log = open(self.work / "trelis-asr.log", "wb")
+        self.process = subprocess.Popen(
+            [
+                uv, "run", "--quiet", "--no-project",
+                "--with", "transformers==5.27.1",
+                "--with", "torch",
+                "--with", "soundfile",
+                "--with", "numpy",
+                "--with", "safetensors",
+                "--with", "huggingface_hub",
+                "--with", "scipy",
+                "python", str(script),
+                "--model", self.model,
+                "--device", device,
+                "--dtype", dtype,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.log,
+            text=True,
+            bufsize=1,
+        )
+        ready = self.process.stdout.readline() if self.process.stdout else ""
+        if not ready:
+            tail = ""
+            try:
+                tail = (self.work / "trelis-asr.log").read_text(errors="replace")[-400:]
+            except Exception:
+                pass
+            self.close()
+            raise RuntimeError(f"Trelis ASR helper did not start: {tail.strip()}")
+        document = json.loads(ready)
+        if "error" in document:
+            self.close()
+            raise RuntimeError(str(document["error"]))
+        self.load_ms = float(document.get("load_ms", 0.0))
+        self.last_ms = 0.0
+
+    def transcribe(self, wav: Path) -> str:
+        if self.process is None or self.process.stdin is None or self.process.stdout is None:
+            raise RuntimeError("Trelis ASR server is closed")
+        self.process.stdin.write(
+            json.dumps(
+                {
+                    "audio": str(wav),
+                    "language": self.language,
+                    "max_new_tokens": self.max_new_tokens,
+                }
+            )
+            + "\n"
+        )
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError("Trelis ASR helper stopped")
+        document = json.loads(line)
+        if not document.get("ok"):
+            raise RuntimeError(str(document.get("error", "Trelis ASR failed")))
+        self.last_ms = float(document.get("ms", 0.0))
+        return str(document.get("text", "")).strip()
+
+    def close(self) -> None:
+        if self.process is not None:
+            try:
+                if self.process.stdin is not None:
+                    self.process.stdin.close()
+            except Exception:
+                pass
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+            self.process = None
+        if self.log is not None:
+            self.log.close()
+            self.log = None
+
+
+def make_asr_server(
+    engine: str,
+    *,
+    whisper_model: Path,
+    work: Path,
+    language: str,
+    whisper_url: str = "",
+    trelis_model: str = DEFAULT_TRELIS_ASR_MODEL,
+    trelis_device: str = "mps",
+    trelis_dtype: str = "fp16",
+) -> Any:
+    if engine == "trelis":
+        return TrelisAsrServer(
+            trelis_model,
+            work / "trelis-asr",
+            language=language,
+            device=trelis_device,
+            dtype=trelis_dtype,
+        )
+    return WhisperServer(whisper_model, work / "whisper-live", language=language, url=whisper_url)
+
+
 class LiveAudioTap:
     """Read `isocast listen` PCM and cut speech utterances with an RMS VAD."""
 
@@ -884,6 +1026,8 @@ def default_dub_voice(engine: str, index: int = 0) -> str:
     """Default voice per engine; ArboTTS alternates Nina/Omar for multi-speaker stages."""
     if engine == "arbo":
         return "nina" if index % 2 == 0 else "omar"
+    if engine == "trelis":
+        return "en-us-female"
     return "Damayanti"
 
 
@@ -997,6 +1141,110 @@ class ArboLiveRenderer:
             self.log = None
 
 
+class TrelisTtsRenderer:
+    """Render speech with Trelis/streaming-text-to-speech-1 (Qwen3-TTS 0.6B, 6 languages)."""
+
+    def __init__(
+        self,
+        work: Path,
+        *,
+        model: str = DEFAULT_TRELIS_TTS_MODEL,
+        device: str = "auto",
+        dtype: str = "fp32",
+        rate: int = 48000,
+    ) -> None:
+        self.model = str(model)
+        self.work = work
+        self.work.mkdir(parents=True, exist_ok=True)
+        uv = find_uv()
+        if not uv:
+            raise RuntimeError("uv is needed to run the Trelis TTS helper")
+        script = Path(__file__).resolve().parents[2] / "trelis" / "trelis_tts_service.py"
+        if not script.exists():
+            raise RuntimeError(f"Trelis TTS helper not found: {script}")
+        self.log = open(self.work / "trelis-tts.log", "wb")
+        self.process = subprocess.Popen(
+            [
+                uv, "run", "--quiet", "--no-project",
+                "--with", "qwen-tts",
+                "--with", "torch",
+                "--with", "soundfile",
+                "--with", "scipy",
+                "python", str(script),
+                "--model", self.model,
+                "--device", device,
+                "--dtype", dtype,
+                "--rate", str(rate),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.log,
+            text=True,
+            bufsize=1,
+        )
+        ready = self.process.stdout.readline() if self.process.stdout else ""
+        if not ready:
+            tail = ""
+            try:
+                tail = (self.work / "trelis-tts.log").read_text(errors="replace")[-500:]
+            except Exception:
+                pass
+            self.close()
+            raise RuntimeError(f"Trelis TTS helper did not start: {tail.strip()}")
+        document = json.loads(ready)
+        if "error" in document:
+            self.close()
+            raise RuntimeError(str(document["error"]))
+        self.load_ms = float(document.get("load_ms", 0.0))
+
+    def render(
+        self,
+        text: str,
+        output_wav: Path,
+        *,
+        language: str = "en",
+        voice: str = "en-us-female",
+    ) -> dict[str, Any]:
+        if self.process is None or self.process.stdin is None or self.process.stdout is None:
+            raise RuntimeError("Trelis TTS renderer is closed")
+        output_wav.parent.mkdir(parents=True, exist_ok=True)
+        self.process.stdin.write(
+            json.dumps(
+                {"text": text, "language": language, "voice": voice, "output": str(output_wav)},
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError("Trelis TTS helper stopped")
+        document = json.loads(line)
+        if not document.get("ok"):
+            raise RuntimeError(str(document.get("error", "Trelis TTS synthesis failed")))
+        return document
+
+    def close(self) -> None:
+        if self.process is not None:
+            try:
+                if self.process.stdin is not None:
+                    self.process.stdin.close()
+            except Exception:
+                pass
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+            self.process = None
+        if self.log is not None:
+            self.log.close()
+            self.log = None
+
+
 class LiveCaptioner:
     """Turn the live program mix into captions, translations, and live dub clips."""
 
@@ -1012,6 +1260,9 @@ class LiveCaptioner:
         source_language: str = "en",
         target_language: str = "id",
         translator_backend: str = "opus",
+        asr_engine: str = "whisper",
+        trelis_asr_model: str = DEFAULT_TRELIS_ASR_MODEL,
+        trelis_asr_device: str = "mps",
         en_key: str = "caption.en",
         id_key: str = "caption.id",
         dub_source: str = "dub",
@@ -1034,6 +1285,9 @@ class LiveCaptioner:
         self.source_language = source_language
         self.target_language = target_language
         self.translator_backend = translator_backend
+        self.asr_engine = asr_engine
+        self.trelis_asr_model = trelis_asr_model
+        self.trelis_asr_device = trelis_asr_device
         self.en_key = en_key
         self.id_key = id_key
         self.dub_source = dub_source
@@ -1041,6 +1295,7 @@ class LiveCaptioner:
         self.tts_voice = tts_voice or default_dub_voice(dub_engine)
         self.siri: SiriLiveRenderer | None = None
         self.arbo: ArboLiveRenderer | None = None
+        self.trelis: TrelisTtsRenderer | None = None
         self.stopping = threading.Event()
         self.utterances: queue.Queue[tuple[Path, float]] = queue.Queue(maxsize=12)
         self.audio = LiveAudioTap(
@@ -1210,7 +1465,11 @@ class LiveCaptioner:
             path = self.dub_dir / f"dub-{self.dub_counter:05d}.wav"
             started = time.perf_counter()
             try:
-                if self.dub_engine == "arbo":
+                if self.dub_engine == "trelis":
+                    if self.trelis is None:
+                        self.trelis = TrelisTtsRenderer(self.work)
+                    self.trelis.render(text, path, language=self.target_language, voice=self.tts_voice)
+                elif self.dub_engine == "arbo":
                     if self.arbo is None:
                         self.arbo = ArboLiveRenderer(self.work, self.tts_voice)
                     self.arbo.render(text, path)
@@ -1296,11 +1555,14 @@ class LiveCaptioner:
     def _run(self) -> None:
         try:
             started = time.perf_counter()
-            self.server = WhisperServer(
-                self.whisper_model,
-                self.work / "whisper-live",
+            self.server = make_asr_server(
+                self.asr_engine,
+                whisper_model=self.whisper_model,
+                work=self.work,
                 language=self.source_language,
-                url=self.whisper_url,
+                whisper_url=self.whisper_url,
+                trelis_model=self.trelis_asr_model,
+                trelis_device=self.trelis_asr_device,
             )
             server_ms = (time.perf_counter() - started) * 1000.0
             mt_ms = 0.0
@@ -1389,6 +1651,9 @@ class LiveCaptioner:
         if self.arbo is not None:
             self.arbo.close()
             self.arbo = None
+        if self.trelis is not None:
+            self.trelis.close()
+            self.trelis = None
 
 
 class LiveMultiCaptioner:
@@ -1406,6 +1671,9 @@ class LiveMultiCaptioner:
         source_language: str = "en",
         target_language: str = "id",
         translator_backend: str = "opus",
+        asr_engine: str = "whisper",
+        trelis_asr_model: str = DEFAULT_TRELIS_ASR_MODEL,
+        trelis_asr_device: str = "mps",
         dub_engine: str = "arbo",
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
@@ -1421,6 +1689,9 @@ class LiveMultiCaptioner:
         self.source_language = source_language
         self.target_language = target_language
         self.translator_backend = translator_backend
+        self.asr_engine = asr_engine
+        self.trelis_asr_model = trelis_asr_model
+        self.trelis_asr_device = trelis_asr_device
         self.dub_engine = dub_engine
         self.vad_threshold = vad_threshold
         self.stopping = threading.Event()
@@ -1430,6 +1701,7 @@ class LiveMultiCaptioner:
         self.foundation: FoundationLiveTranslator | None = None
         self.siri_by_voice: dict[str, SiriLiveRenderer] = {}
         self.arbo_by_voice: dict[str, ArboLiveRenderer] = {}
+        self.trelis_by_voice: dict[str, TrelisTtsRenderer] = {}
         self.thread: threading.Thread | None = None
         self.dub_thread: threading.Thread | None = None
         self.active_thread: threading.Thread | None = None
@@ -1667,7 +1939,13 @@ class LiveMultiCaptioner:
             try:
                 engine = str(speaker.get("dub_engine", self.dub_engine))
                 voice = speaker["dub_voice"]
-                if engine == "arbo":
+                if engine == "trelis":
+                    trelis = self.trelis_by_voice.get(voice)
+                    if trelis is None:
+                        trelis = TrelisTtsRenderer(self.work)
+                        self.trelis_by_voice[voice] = trelis
+                    trelis.render(text, path, language=self.target_language, voice=voice)
+                elif engine == "arbo":
                     arbo = self.arbo_by_voice.get(voice)
                     if arbo is None:
                         arbo = ArboLiveRenderer(self.work, voice)
@@ -1764,11 +2042,14 @@ class LiveMultiCaptioner:
     def _run(self) -> None:
         try:
             started = time.perf_counter()
-            self.server = WhisperServer(
-                self.whisper_model,
-                self.work / "whisper-live",
+            self.server = make_asr_server(
+                self.asr_engine,
+                whisper_model=self.whisper_model,
+                work=self.work,
                 language=self.source_language,
-                url=self.whisper_url,
+                whisper_url=self.whisper_url,
+                trelis_model=self.trelis_asr_model,
+                trelis_device=self.trelis_asr_device,
             )
             server_ms = (time.perf_counter() - started) * 1000.0
             mt_ms = 0.0
@@ -1872,6 +2153,9 @@ class LiveMultiCaptioner:
         for arbo in self.arbo_by_voice.values():
             arbo.close()
         self.arbo_by_voice.clear()
+        for trelis in self.trelis_by_voice.values():
+            trelis.close()
+        self.trelis_by_voice.clear()
 
 
 class SpeechSpeakerEmbedder:
@@ -1959,6 +2243,9 @@ class LiveSharedMicCaptioner:
         source_language: str = "en",
         target_language: str = "id",
         translator_backend: str = "opus",
+        asr_engine: str = "whisper",
+        trelis_asr_model: str = DEFAULT_TRELIS_ASR_MODEL,
+        trelis_asr_device: str = "mps",
         dub_engine: str = "arbo",
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
@@ -1976,6 +2263,9 @@ class LiveSharedMicCaptioner:
         self.source_language = source_language
         self.target_language = target_language
         self.translator_backend = translator_backend
+        self.asr_engine = asr_engine
+        self.trelis_asr_model = trelis_asr_model
+        self.trelis_asr_device = trelis_asr_device
         self.dub_engine = dub_engine
         self.ecapa_model = ecapa_model
         self.diarizer_threshold = float(shared.get("threshold", diarizer_threshold))
@@ -1996,6 +2286,7 @@ class LiveSharedMicCaptioner:
         self.diarizer: OnlineSpeakerDiarizer
         self.siri_by_voice: dict[str, SiriLiveRenderer] = {}
         self.arbo_by_voice: dict[str, ArboLiveRenderer] = {}
+        self.trelis_by_voice: dict[str, TrelisTtsRenderer] = {}
         self.speakers: list[dict[str, Any]] = []
         specs = shared.get("speakers")
         if not isinstance(specs, list) or not specs:
@@ -2119,7 +2410,13 @@ class LiveSharedMicCaptioner:
             try:
                 engine = str(speaker.get("dub_engine", self.dub_engine))
                 voice = speaker["dub_voice"]
-                if engine == "arbo":
+                if engine == "trelis":
+                    trelis = self.trelis_by_voice.get(voice)
+                    if trelis is None:
+                        trelis = TrelisTtsRenderer(self.work)
+                        self.trelis_by_voice[voice] = trelis
+                    trelis.render(text, path, language=self.target_language, voice=voice)
+                elif engine == "arbo":
                     arbo = self.arbo_by_voice.get(voice)
                     if arbo is None:
                         arbo = ArboLiveRenderer(self.work, voice)
@@ -2189,11 +2486,14 @@ class LiveSharedMicCaptioner:
     def _run(self) -> None:
         try:
             started = time.perf_counter()
-            self.server = WhisperServer(
-                self.whisper_model,
-                self.work / "whisper-live",
+            self.server = make_asr_server(
+                self.asr_engine,
+                whisper_model=self.whisper_model,
+                work=self.work,
                 language=self.source_language,
-                url=self.whisper_url,
+                whisper_url=self.whisper_url,
+                trelis_model=self.trelis_asr_model,
+                trelis_device=self.trelis_asr_device,
             )
             server_ms = (time.perf_counter() - started) * 1000.0
             mt_ms = 0.0
@@ -2292,6 +2592,9 @@ class LiveSharedMicCaptioner:
         for arbo in self.arbo_by_voice.values():
             arbo.close()
         self.arbo_by_voice.clear()
+        for trelis in self.trelis_by_voice.values():
+            trelis.close()
+        self.trelis_by_voice.clear()
 
 
 class StageController:
@@ -2617,6 +2920,9 @@ def command_stage(args: argparse.Namespace) -> int:
             "source_language": args.source_lang,
             "target_language": args.target_lang,
             "translator_backend": args.live_translator,
+            "asr_engine": args.asr_engine,
+            "trelis_asr_model": args.trelis_asr_model,
+            "trelis_asr_device": args.trelis_asr_device,
             "dub_engine": args.dub_engine,
             "vad_threshold": args.vad_threshold,
             "vad_silence": args.vad_silence,
@@ -2723,6 +3029,83 @@ def command_diarize(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_transcribe(args: argparse.Namespace) -> int:
+    """Transcribe one audio/video file with Whisper or Trelis streaming-transcription-1."""
+    input_path = Path(args.input).expanduser()
+    if not input_path.exists():
+        raise SystemExit(f"input not found: {input_path}")
+    work = Path(args.work).expanduser() if args.work else input_path.parent / f"{input_path.stem}-transcribe"
+    work.mkdir(parents=True, exist_ok=True)
+    wav16 = work / "audio-16k.wav"
+    if input_path.suffix.lower() == ".wav":
+        run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(input_path), str(wav16)])
+    else:
+        extracted = extract_audio(input_path, work)
+        run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(extracted), str(wav16)])
+    started = time.perf_counter()
+    if args.backend == "trelis":
+        server: Any = TrelisAsrServer(
+            args.model,
+            work / "asr",
+            language=args.language,
+            device=args.device,
+            dtype=args.dtype,
+            max_new_tokens=args.max_new_tokens,
+        )
+    else:
+        server = WhisperServer(Path(args.whisper_model).expanduser(), work / "whisper", language=args.language)
+    load_ms = (time.perf_counter() - started) * 1000.0
+    try:
+        started = time.perf_counter()
+        text = server.transcribe(wav16)
+        transcribe_ms = (time.perf_counter() - started) * 1000.0
+    finally:
+        server.close()
+    output = {
+        "backend": "Trelis/streaming-transcription-1" if args.backend == "trelis" else "whisper.cpp",
+        "model": args.model if args.backend == "trelis" else args.whisper_model,
+        "language": args.language,
+        "text": text,
+        "load_ms": round(load_ms, 1),
+        "transcribe_ms": round(transcribe_ms, 1),
+        "audio": str(wav16),
+    }
+    out_path = Path(args.out).expanduser() if args.out else work / "transcript.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(output, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(
+        f"[transcribe] backend={args.backend} language={args.language} load={load_ms:.0f}ms "
+        f"transcribe={transcribe_ms:.0f}ms text={text!r}",
+        flush=True,
+    )
+    print(f"[transcribe] wrote {out_path}", flush=True)
+    return 0
+
+
+def command_speak(args: argparse.Namespace) -> int:
+    """Synthesize speech with Trelis streaming-text-to-speech-1 (6 languages)."""
+    out_path = Path(args.out).expanduser() if args.out else Path(args.work or ".").expanduser() / "trelis-tts.wav"
+    work = Path(args.work).expanduser() if args.work else out_path.parent / f"{out_path.stem}-trelis-tts"
+    renderer = TrelisTtsRenderer(
+        work,
+        model=args.model,
+        device=args.device,
+        dtype=args.dtype,
+        rate=args.rate,
+    )
+    try:
+        document = renderer.render(args.text, out_path, language=args.language, voice=args.voice)
+    finally:
+        renderer.close()
+    print(
+        f"[speak] backend=trelis voice={document.get('voice')} language={document.get('language')} "
+        f"load={renderer.load_ms:.0f}ms synth={float(document.get('ms', 0.0)):.0f}ms "
+        f"duration={document.get('duration')}s rate={document.get('sample_rate')} out={out_path}",
+        flush=True,
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="isocast-sidecar")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2758,6 +3141,29 @@ def build_parser() -> argparse.ArgumentParser:
     fallback.add_argument("--isocast", default="", help="Path to the isocast CLI.")
     fallback.add_argument("--interval", type=float, default=0.25)
     fallback.set_defaults(func=command_fallback)
+    transcribe = sub.add_parser("transcribe", help="Transcribe one audio/video file with Trelis streaming-transcription-1 or Whisper.")
+    transcribe.add_argument("input", help="Audio or video file.")
+    transcribe.add_argument("--out", default="", help="Output JSON path. Defaults to WORK/transcript.json.")
+    transcribe.add_argument("--work", default="", help="Work folder.")
+    transcribe.add_argument("--backend", choices=("trelis", "whisper"), default="trelis")
+    transcribe.add_argument("--model", default=DEFAULT_TRELIS_ASR_MODEL, help="Trelis streaming-transcription-1 model folder/id.")
+    transcribe.add_argument("--device", choices=("mps", "cpu", "auto", "cuda"), default="mps")
+    transcribe.add_argument("--dtype", choices=("fp16", "bf16", "fp32", "auto"), default="fp16")
+    transcribe.add_argument("--language", default="en", help="Language code such as en or id.")
+    transcribe.add_argument("--max-new-tokens", type=int, default=256)
+    transcribe.add_argument("--whisper-model", default=DEFAULT_WHISPER_MODEL)
+    transcribe.set_defaults(func=command_transcribe)
+    speak = sub.add_parser("speak", help="Synthesize speech with Trelis streaming-text-to-speech-1 (en, fr, de, es, pt, it).")
+    speak.add_argument("text", help="Text to speak.")
+    speak.add_argument("--out", default="", help="Output WAV path.")
+    speak.add_argument("--work", default="", help="Work folder.")
+    speak.add_argument("--model", default=DEFAULT_TRELIS_TTS_MODEL, help="Trelis streaming-text-to-speech-1 model folder.")
+    speak.add_argument("--voice", default="en-us-female", help="Voice id or dialect from voices/catalog.json.")
+    speak.add_argument("--language", default="en", help="en, fr, de, es, pt, or it.")
+    speak.add_argument("--device", choices=("auto", "mps", "cpu", "cuda"), default="auto")
+    speak.add_argument("--dtype", choices=("fp32", "bf16", "fp16"), default="fp32")
+    speak.add_argument("--rate", type=int, default=48000)
+    speak.set_defaults(func=command_speak)
     diarize = sub.add_parser("diarize", help="Batch multi-speaker transcription and diarization with Trelis Tiron (open weights, Apple Silicon/CPU/GPU).")
     diarize.add_argument("input", help="Multi-speaker audio or video file.")
     diarize.add_argument("--out", default="", help="Output JSON path. Defaults to WORK/diarized.json.")
@@ -2785,11 +3191,14 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--source-lang", default="en")
     stage.add_argument("--target-lang", default="id")
     stage.add_argument("--live-translator", choices=("opus", "foundation"), default="opus")
+    stage.add_argument("--asr-engine", choices=("whisper", "trelis"), default="whisper", help="Live ASR backend: whisper (default) or Trelis streaming-transcription-1 (slow model load, 20 languages).")
+    stage.add_argument("--trelis-asr-model", default=DEFAULT_TRELIS_ASR_MODEL)
+    stage.add_argument("--trelis-asr-device", choices=("mps", "cpu", "auto"), default="mps")
     stage.add_argument("--en-key", default="caption.en")
     stage.add_argument("--id-key", default="caption.id")
     stage.add_argument("--dub-source", default="dub", help="Live setup source whose files are replaced with each new dub clip.")
     stage.add_argument("--dub-voice", default="", help="Voice for live dubbing. Defaults per engine: nina (arbo, open-weight; omar is the male voice), Damayanti (say/siri). Siri also accepts a say-voice alias/identifier.")
-    stage.add_argument("--dub-engine", choices=("arbo", "say", "siri"), default="arbo", help="Live dubbing voice engine: arbo (open-weight ArboTTS Nina/Omar ONNX via a warm helper, default), say (macOS say, e.g. Damayanti), or siri (AVSpeechSynthesizer via say-voice resolution).")
+    stage.add_argument("--dub-engine", choices=("arbo", "say", "siri", "trelis"), default="arbo", help="Live dubbing voice engine: arbo (open-weight ArboTTS Nina/Omar ONNX via a warm helper, default), say (macOS say, e.g. Damayanti), siri (AVSpeechSynthesizer via say-voice resolution), or trelis (Trelis streaming TTS, 6 languages, slow on M1).")
     stage.add_argument("--vad-threshold", type=float, default=0.02)
     stage.add_argument("--vad-silence", type=float, default=0.45)
     stage.add_argument("--vad-max-speech", type=float, default=6.0)

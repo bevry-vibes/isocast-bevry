@@ -28,14 +28,29 @@ isocast-sidecar diarize <SCRATCH_VOLUME>/Projects/isocast/tiron-test/shared-mic.
 
 Measured on the M1 Mac mini (16 GB), MPS fp16, default grammar-constrained decoding, 15.79 s two-voice mix: model load 36.0 s, transcription 36.5 s (0.43× realtime), 2 speakers (`SPEAKER_00`, `SPEAKER_01`), 7 segments with alternating speaker attribution correct (for example `[2.85-4.13] SPEAKER_01: Thanks for having me.`, `[6.33-9.13] SPEAKER_00: Today we are testing ... microphone ...`). It is too slow on this M1 for per-utterance live captions, so live diarization uses the ECAPA online path above; Tiron is available as a batch/whole-meeting diarization command and comparison backend.
 
+## Streaming transcription (Trelis/streaming-transcription-1)
+
+- Model: Apache-2.0, 20 languages **including Indonesian**, 480 ms block-causal Qwen3-ASR (2.04B params; ~4.4 GiB safetensors downloaded to `<SCRATCH_VOLUME>/Projects/isocast/models/trelis-asr`).
+- Implementation: vendored `trelis_streaming.py` from `huggingface/open_asr_leaderboard` (Apache-2.0, see `LICENSE-open_asr_leaderboard`) and persistent `trelis_asr_service.py` via uv with `transformers==5.27.1`. Sidecar commands:
+  - `isocast-sidecar transcribe <file> --backend trelis [--language en|id] [--device mps] [--dtype fp16]` (also `--backend whisper`).
+  - `isocast-sidecar stage ... --live --asr-engine trelis` opts the live captioners into this backend.
+- Measured on M1: `transcribe a1.wav --backend trelis` (2.5 s clip, English) gave exact text "Hello everyone, welcome to the show." with helper/model load 122.9 s (first uv env plus model load), transcribe 1.31 s; Whisper backend on the same clip load 1.25 s + transcribe 0.49 s. A 7 s live `floating.toml` run with `--live --asr-engine trelis` loaded in 85.1 s, then transcribed 5 utterances in 1.21–2.04 s (MT 194–377 ms), published the correct English/Indonesian pairs, and recorded 210 frames/file with 0 drops and 0 audio dropouts. Too slow to replace Whisper as the default live path, but implemented and verified as an optional 20-language ASR (including Indonesian) backend.
+
+## Streaming TTS (Trelis/streaming-text-to-speech-1)
+
+- Model: Apache-2.0, Qwen3-TTS 12 Hz 0.6B fine-tune (1.83 GB safetensors) plus 17 bundled reference voices in 6 languages (en, fr, de, es, pt, it; **no Indonesian**) and paired `Qwen/Qwen3-TTS-Tokenizer-12Hz` (682 MB, symlinked as `speech_tokenizer`).
+- Implementation: `trelis_tts_service.py` runs via uv with `qwen-tts` and loads the Trelis weights through `Qwen3TTSModel.from_pretrained` (MPS fp32 or CPU), using `generate_voice_clone` with a bundled catalog voice. Sidecar command `isocast-sidecar speak TEXT --voice en-us-female --language en --out file.wav` (optional `--dub-engine trelis` for supported target languages; Indonesian target is rejected).
+- Measured on M1 with `speak`: model load 6.54 s, synthesis 10.29 s for 2.40 s of 48 kHz audio (`samples/expected/trelis-tts-sample.wav`); direct generation tests ranged 13.2 s MPS fp32 / 30.0 s CPU fp32 for 2.7–5.4 s clips. MPS fp16 produced non-finite probabilities. Useful only as an optional offline/English-or-European TTS path on this M1; ArboTTS remains the Indonesian live dubbing engine.
+
 ## Reviewed, not integrated
 
 | Model | License / size | Why not integrated now |
 | --- | --- | --- |
 | `Trelis/streaming-multispeaker-transcription-1` | Apache-2.0, 4.08 GB `model.safetensors` + 47.8 MB FDDT modules | Strong 480 ms streaming diarization, but only hosted-API docs/weights are published; local FDDT inference modules/config are not shipped as runnable code, and the card lists en/es/pt/fr/de/ar/hi/ja/zh (no Indonesian). |
 | `Trelis/speaker-separation-1` | Apache-2.0, 48 kHz separation, 9 languages | Custom `FastDialogueSidonV3` architecture with no published local inference runtime; languages exclude Indonesian. |
-| `Trelis/streaming-transcription-1` | Apache-2.0, Qwen3-ASR, includes Indonesian | Viable future streaming ASR comparison; current Whisper small.en + OPUS-MT already meets live latency and is the default. |
-| `Trelis/streaming-text-to-speech-1` | Apache-2.0, Qwen3-TTS 0.6B, voice catalog six languages | Voice catalog does not include Indonesian; ArboTTS Nina/Omar remains the Indonesian live dubbing engine. |
-| `Trelis/voice-isolator`, `barge-in-detector`, `duplex-*` | Apache-2.0 or research | Voice isolation/barge-in/duplex voice-agent models, not speaker-attributed transcription for this stage. |
+| `Trelis/voice-isolator` | Apache-2.0, 23.6 MB | README requires x86-64 Linux glibc and the downloaded `libweya_nc.so` is ELF x86-64, so it cannot run on the arm64 macOS target; it also suppresses competing speakers rather than separating them. |
+| `Trelis/barge-in-detector`, `duplex-*` | Apache-2.0 or research | Voice-agent barge-in / duplex dialogue models; not speaker-attributed transcription or Indonesian dubbing for the stage. |
+
+Other repositories trialled (dodo, NeuTTS, Haru) are recorded in `docs/model-trials.md`.
 
 Model files and caches live outside the repo under `<SCRATCH_VOLUME>/Projects/isocast/models/` (`tiron` 2.9 GiB, `ecapa`, `arbotts`); `ISOCAST_TIRON_MODEL` and `ISOCAST_ECAPA_MODEL` override their locations.

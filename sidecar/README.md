@@ -9,7 +9,8 @@ Local open-weight captions, translation, and caption playback for the Isocast Sp
 - `avconvert` and `afconvert` from macOS for video audio extraction and 48 kHz to 16 kHz utterance conversion.
 - For live dubbing, default open-weight path: `uv` (which fetches `onnxruntime`, `scipy`, `phonemizer`, and `espeakng-loader` for the ArboTTS helper) and network access on first use to download the Apache-2.0 ArboTTS Nina/Omar weights into `~/.cache/isocast/arbotts` (or `ISOCAST_ARBOTTS_DIR`). Optional comparisons: macOS `say` with Indonesian voice `Damayanti` (`id_ID`), or `bevry-vibes/say-voice` with an installed Siri voice.
 - Optional: `bevry-vibes/say-voice` and an installed Siri voice for `--dub-engine siri`.
-- Shared-microphone diarization: SpeechBrain ECAPA-VoxCeleb and the Trelis Tiron harness (pinned in `uv.lock`; `trelis/README.md`). This machine has English Siri voices only; no Indonesian Siri voice is installed.
+- Shared-microphone diarization: SpeechBrain ECAPA-VoxCeleb and the Trelis Tiron harness (pinned in `uv.lock`; `trelis/README.md`).
+- Optional Trelis helpers (`transcribe --backend trelis`, `stage --asr-engine trelis`, `speak`, `diarize`): `uv` fetches the helper environments on demand (`transformers==5.27.1` for ASR, `qwen-tts` for TTS, the pinned Tiron harness for diarization). Trelis model files live under `<SCRATCH_VOLUME>/Projects/isocast/models/` (`trelis-asr`, `trelis-tts`, `tiron`) and can be overridden with `ISOCAST_TRELIS_ASR_MODEL`, `ISOCAST_TRELIS_TTS_MODEL`, and `ISOCAST_TIRON_MODEL`. This machine has English Siri voices only; no Indonesian Siri voice is installed.
 - Python 3.12 through `uv`. The local translation model is `Helsinki-NLP/opus-mt-en-id` or `Helsinki-NLP/opus-mt-id-en` (Apache-2.0, about 300 MB). Set `HF_HOME=<SCRATCH_VOLUME>/Projects/isocast/hf` to keep the Hugging Face cache on <SCRATCH_VOLUME>.
 
 ## Commands
@@ -88,6 +89,32 @@ Cautions and alternatives from these tests:
 ### Multi-speaker live tracks
 
 `multi-toggles.json` contains a `live` list with one entry per speaker: `audio_target`, `en_key`, `id_key`, `dub_source`, and optional `dub_voice` (the sample uses `nina` for Speaker A and `omar` for Speaker B). With `--live`, `stage` creates one audio tap and queue per entry, shares one warm Whisper server and one OPUS-MT translator across them, pre-warms one ArboTTS voice per speaker, and updates `caption.a.en`/`caption.a.id` and `dub-a` separately from `caption.b.en`/`caption.b.id` and `dub-b`. A 16 s release run with both sources playing the reading sample produced captions and generated WAV clips for both speakers (`speaker-a-*.wav` in Nina, `speaker-b-*.wav` in Omar; warm synthesis 28–428 ms), both dub sources were patched live, pacing waits of 235–3093 ms kept clips uncut, and the recording produced 480 frames per file with 0 drops and 0 audio dropouts. The live worker also tracks per-tap RMS and updates active speaker emphasis: the loudest speaking source stays at full color while other speakers' `dim` color-correction filters are enabled (console logs `[active] speaker=...`; 1.5× lead hysteresis plus 0.15 s confirmation avoids flicker). Two release runs with `multi.toml` and `multi-toggles.json` verified Speaker B active while A is silent and Speaker A active while B is silent (240–330 frames per file, 0 drops, 0 audio dropouts; `samples/expected/multi-active-a.jpg` and `multi-active-b.jpg`), and a two-source WAV test with speech moving from A to B logged `Speaker A` then `Speaker B` in one run. For one shared microphone, use an object `"shared_mic"` in the toggle config instead of the per-source `"live"` list (see `examples/speaker-stage/shared-mic-toggles.json`): `audio_target` names the mixed source, each speaker entry has `name`, `target` (for active-speaker emphasis), `en_key`, `id_key`, `dub_source`, and optional `dub_voice`, and optional `threshold` sets the cosine cutoff (default 0.45). `LiveSharedMicCaptioner` embeds each VAD utterance with SpeechBrain ECAPA-VoxCeleb (Apache-2.0), clusters speakers online with normalized cosine similarity, then routes the warm Whisper transcript, OPUS-MT translation, ArboTTS dub, and active-speaker `dim` state to the assigned speaker slot. Speaker slots are numbered in first-heard order; reference-voice enrollment is not implemented. A 15 s release run on the Nina/Omar conversation fixture produced consistent two-speaker attribution for 8 utterances (embed 27–146 ms, ASR 784–965 ms, MT 226–364 ms, warm ArboTTS 80–139 ms), switched active speaker between slots, recorded 450 frames with 0 drops and 0 audio dropouts, and cleared captions/active speaker on stop; a 17 s run with dubbing replacing the original matched the generated dub clips in the recorded program audio at 0.816–0.980 correlation with 510 frames, 0 drops, 0 dropouts. See `trelis/README.md` for the Trelis model evaluation: Tiron batch diarization is available as `isocast-sidecar diarize` (MPS fp16: 36.0 s load, 36.5 s for 15.79 s audio, 2 speakers, 7 segments), while Trelis streaming-multispeaker/speaker-separation weights lack published local inference code.
+
+## Trelis ASR, TTS, and diarization
+
+Optional open-weight Trelis models are implemented in `trelis/` (see `trelis/README.md` for model cards, licences and full measurements):
+
+```sh
+# Trelis/streaming-transcription-1: 20 languages including Indonesian, 480 ms block-causal Qwen3-ASR
+isocast-sidecar transcribe clip.wav --backend trelis --language en --device mps --dtype fp16
+
+# Use it instead of Whisper for live captions (slow model load on M1)
+isocast-sidecar stage config.json --live --asr-engine trelis --work WORK
+
+# Trelis/streaming-text-to-speech-1: Qwen3-TTS 0.6B, en/fr/de/es/pt/it voices
+isocast-sidecar speak "Hello everyone, welcome to the show." --voice en-us-female --language en --out clip.wav
+
+# Trelis Tiron: batch multi-speaker diarization (Whisper large-v3 architecture + speaker tokens)
+isocast-sidecar diarize meeting.wav --device mps --language en --out diarized.json
+```
+
+Measured on the M1 Mac mini on 2026-12-23:
+
+- Trelis ASR `transcribe` on the 2.5 s English fixture gave exact text with helper/model load 122.9 s and transcription 1.31 s (Whisper on the same clip: load 1.25 s, transcribe 0.49 s). Live `--asr-engine trelis` on `floating.toml` loaded in 85.1 s, then transcribed 5 utterances in 1.21–2.04 s each with MT 194–377 ms and recorded 210 frames/file with 0 drops and 0 dropouts. The model loads slowly and is not the default live ASR; it adds Indonesian and 19 other languages when selected.
+- Trelis TTS `speak` produced 2.40 s of 48 kHz audio (`samples/expected/trelis-tts-sample.wav`) in 10.29 s after a 6.54 s load. MPS fp32 works; MPS fp16 produced non-finite probabilities; CPU fp32 took 30.0 s for 5.36 s. The model has 6 languages and no Indonesian, so ArboTTS stays the live Indonesian dubbing default.
+- Trelis Tiron `diarize` (`Trelis/tiron`, Apache-2.0, 3.09 GB) on a 15.8 s two-voice fixture: load 36.0 s, transcription 36.5 s on MPS fp16, 2 speakers and 7 segments with correct alternating attribution. Too slow for per-utterance live captions, so live shared-mic diarization uses ECAPA online clustering while Tiron provides batch diarization and a quality reference.
+
+Reviewed but not integrated: `streaming-multispeaker-transcription-1` and `speaker-separation-1` lack published local inference runtimes (and Indonesian), `voice-isolator`'s `libweya_nc.so` is x86-64 Linux only, and `barge-in-detector`/`duplex-*` target voice-agent turn-taking rather than the speaker stage. Other trials (dodo, NeuTTS, Haru) are in `../docs/model-trials.md`.
 
 ## Dubbing
 
