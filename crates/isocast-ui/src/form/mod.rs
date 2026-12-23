@@ -108,6 +108,17 @@ fn trailing(f: &Field, current: &Value) -> bool {
             && matches!(f.ty, FieldType::Color | FieldType::Enum(_)))
 }
 
+/// A clearer label for known choices whose raw values are model or mode ids.
+fn enum_option_label(field: &str, value: &str) -> String {
+    match (field, value) {
+        ("backend", "modnet") => "MODNet (realtime)".into(),
+        ("backend", "pphumanseg") => "PP-HumanSeg (legacy)".into(),
+        ("mode", "follow") => "Follow (stable)".into(),
+        ("mode", "locked") => "Locked (still)".into(),
+        _ => humanize(value),
+    }
+}
+
 /// A JSON value as the interface writes it in a field.
 pub fn text_of(value: &Value) -> String {
     match value {
@@ -267,7 +278,13 @@ fn control(
             }
             row.options = options
                 .iter()
-                .map(|o| (text_of(o), humanize(&text_of(o)), String::new()))
+                .map(|o| {
+                    (
+                        text_of(o),
+                        enum_option_label(&f.name, &text_of(o)),
+                        String::new(),
+                    )
+                })
                 .collect();
         }
         FieldType::Number { integer, min, max } => {

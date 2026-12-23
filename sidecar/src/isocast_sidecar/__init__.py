@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import queue
@@ -19,7 +20,7 @@ import urllib.request
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 DEFAULT_WHISPER_MODEL = (
@@ -2912,6 +2913,105 @@ class StageController:
             time.sleep(0.25)
 
 
+STAGE_ENGINE_OPTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "asr_engine",
+        "Captions ASR",
+        (
+            ("whisper", "Whisper small.en (default, fast)"),
+            ("trelis", "Trelis streaming-transcription-1 (slow model load, 20 languages)"),
+        ),
+    ),
+    (
+        "translator_backend",
+        "Caption translation",
+        (
+            ("opus", "OPUS-MT English to Indonesian (default, fast)"),
+            ("foundation", "Apple Foundation Models (optional, slower, cleaner)"),
+        ),
+    ),
+    (
+        "dub_engine",
+        "Dubbing voice",
+        (
+            ("arbo", "ArboTTS Nina/Omar (default, open-weight Indonesian)"),
+            ("say", "macOS say Damayanti (Indonesian)"),
+            ("siri", "Siri voice (English only)"),
+            ("trelis", "Trelis streaming TTS (slow, six languages, no Indonesian)"),
+        ),
+    ),
+)
+
+
+class LiveStageManager:
+    """Own the live caption/dub pipeline and switch its optional engines."""
+
+    def __init__(self, factory: Callable[[dict[str, str]], Any], settings: dict[str, str]) -> None:
+        self.factory = factory
+        self.settings = dict(settings)
+        self.lock = threading.RLock()
+        self.live: Any = None
+
+    def describe(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "live": self.live is not None,
+                "engines": [
+                    {
+                        "id": key,
+                        "label": label,
+                        "value": self.settings.get(key, options[0][0]),
+                        "options": [{"value": value, "label": text} for value, text in options],
+                    }
+                    for key, label, options in STAGE_ENGINE_OPTIONS
+                ],
+            }
+
+    def start(self) -> None:
+        with self.lock:
+            if self.live is not None:
+                return
+            self.live = self.factory(self.settings)
+            if self.live is not None:
+                self.live.start()
+
+    def stop(self) -> None:
+        with self.lock:
+            live, self.live = self.live, None
+        if live is not None:
+            try:
+                live.stop()
+            except Exception as error:
+                print(f"[live] stop failed: {error}", flush=True)
+
+    def set_engine(self, key: str, value: str) -> dict[str, Any]:
+        options = {k: {v for v, _ in opts} for k, _, opts in STAGE_ENGINE_OPTIONS}
+        if key not in options:
+            raise KeyError(f"unknown engine setting {key!r}")
+        if value not in options[key]:
+            raise ValueError(f"{key} must be one of: {', '.join(sorted(options[key]))}")
+        with self.lock:
+            if self.settings.get(key) == value:
+                return self.describe()
+            self.settings[key] = value
+            if self.live is not None:
+                old, self.live = self.live, None
+                try:
+                    old.stop()
+                except Exception as error:
+                    print(f"[live] stop failed while switching engines: {error}", flush=True)
+                self.live = self.factory(self.settings)
+                if self.live is not None:
+                    self.live.start()
+            print(
+                f"[live] engines asr={self.settings.get('asr_engine')} "
+                f"translator={self.settings.get('translator_backend')} "
+                f"dub={self.settings.get('dub_engine')}",
+                flush=True,
+            )
+            return self.describe()
+
+
 STAGE_HTML = """<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -2923,13 +3023,21 @@ main { max-width: 640px; margin: 0 auto; }
 h1 { font-size: 24px; margin: 0 0 8px; }
 p { color: #a9b7d0; margin: 0 0 24px; }
 label { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin: 8px 0; background: #1b2740; border-radius: 10px; cursor: pointer; }
+label.engine { justify-content: space-between; cursor: default; }
+select { background: #121a2a; color: #eef3ff; border: 1px solid #344a6b; border-radius: 8px; padding: 8px 10px; font: inherit; max-width: 340px; }
 input[type=checkbox] { width: 20px; height: 20px; accent-color: #6cc5ff; }
 #status { min-height: 24px; color: #8fd3a8; }
+h2 { font-size: 16px; margin: 24px 0 4px; }
+.hint { font-size: 13px; margin: 0 0 12px; }
 </style>
 <main>
   <h1>Speaker Stage</h1>
   <p>Live toggles for the Isocast Speaker Stage.</p>
   <div id="status">Loading...</div>
+  <h2>Models and engines</h2>
+  <p class="hint">Changes restart the live caption and dubbing pipeline and reload its models.</p>
+  <div id="engines"></div>
+  <h2>Live toggles</h2>
   <div id="toggles"></div>
 </main>
 <script>
@@ -2945,7 +3053,43 @@ async function postToggle(id, on) {
     status.textContent = 'Error: ' + error.message;
   }
 }
+async function postEngine(id, value) {
+  const status = document.getElementById('status');
+  status.textContent = 'Applying engine change...';
+  try {
+    const response = await fetch('/api/engine?id=' + encodeURIComponent(id) + '&value=' + encodeURIComponent(value), { method: 'POST' });
+    if (!response.ok) throw new Error(await response.text());
+    status.textContent = 'Applied ' + id + ' = ' + value;
+    render(await response.json());
+  } catch (error) {
+    status.textContent = 'Error: ' + error.message;
+  }
+}
+function renderEngines(state) {
+  const root = document.getElementById('engines');
+  if (!root) return;
+  root.textContent = '';
+  for (const engine of state.engines || []) {
+    const label = document.createElement('label');
+    label.className = 'engine';
+    const text = document.createElement('span');
+    text.textContent = engine.label;
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', engine.label);
+    for (const option of engine.options) {
+      const item = document.createElement('option');
+      item.value = option.value;
+      item.textContent = option.label;
+      if (option.value === engine.value) item.selected = true;
+      select.append(item);
+    }
+    select.addEventListener('change', () => postEngine(engine.id, select.value));
+    label.append(text, select);
+    root.append(label);
+  }
+}
 function render(state) {
+  renderEngines(state);
   const root = document.getElementById('toggles');
   root.textContent = '';
   for (const toggle of state.toggles) {
@@ -2975,7 +3119,13 @@ setInterval(refresh, 2000);
 """
 
 
-def make_stage_handler(controller: StageController):
+def make_stage_handler(controller: StageController, live_manager: LiveStageManager | None = None):
+    def snapshot() -> dict[str, Any]:
+        state = controller.snapshot()
+        if live_manager is not None:
+            state.update(live_manager.describe())
+        return state
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -2992,8 +3142,25 @@ def make_stage_handler(controller: StageController):
                 toggle_id = query["id"][0]
                 on = query.get("on", ["1"])[0].lower() not in ("0", "false", "off", "no")
                 with controller.lock:
-                    snapshot = controller.set_toggle(toggle_id, on)
-                body = json.dumps(snapshot).encode("utf-8")
+                    controller.set_toggle(toggle_id, on)
+                body = json.dumps(snapshot()).encode("utf-8")
+                self.send_body(200, "application/json", body)
+            except Exception as error:
+                self.send_body(400, "text/plain", str(error).encode("utf-8"))
+
+        def handle_engine(self, query: dict[str, list[str]]) -> None:
+            if live_manager is None:
+                self.send_body(
+                    400,
+                    "text/plain",
+                    b"live pipeline is not enabled; start the sidecar with --live",
+                )
+                return
+            try:
+                key = query["id"][0]
+                value = query["value"][0]
+                live_manager.set_engine(key, value)
+                body = json.dumps(snapshot()).encode("utf-8")
                 self.send_body(200, "application/json", body)
             except Exception as error:
                 self.send_body(400, "text/plain", str(error).encode("utf-8"))
@@ -3004,10 +3171,12 @@ def make_stage_handler(controller: StageController):
                 self.send_body(200, "text/html; charset=utf-8", STAGE_HTML.encode("utf-8"))
             elif parsed.path == "/api/state":
                 with controller.lock:
-                    body = json.dumps(controller.snapshot()).encode("utf-8")
+                    body = json.dumps(snapshot()).encode("utf-8")
                 self.send_body(200, "application/json", body)
             elif parsed.path == "/api/toggle":
                 self.handle_toggle(parse_qs(parsed.query))
+            elif parsed.path == "/api/engine":
+                self.handle_engine(parse_qs(parsed.query))
             else:
                 self.send_body(404, "text/plain", b"not found")
 
@@ -3015,6 +3184,8 @@ def make_stage_handler(controller: StageController):
             parsed = urlparse(self.path)
             if parsed.path == "/api/toggle":
                 self.handle_toggle(parse_qs(parsed.query))
+            elif parsed.path == "/api/engine":
+                self.handle_engine(parse_qs(parsed.query))
             else:
                 self.send_body(404, "text/plain", b"not found")
 
@@ -3038,34 +3209,49 @@ def command_stage(args: argparse.Namespace) -> int:
         print(f"initial sync warning: {error}", flush=True)
     thread = threading.Thread(target=controller.poll_faces, daemon=True)
     thread.start()
-    live: LiveCaptioner | LiveMultiCaptioner | LiveSharedMicCaptioner | None = None
+    live_manager: LiveStageManager | None = None
     if getattr(args, "live", False):
         work = Path(args.work).expanduser() if args.work else Path(
             os.environ.get("ISOCAST_LIVE_WORK", DEFAULT_LIVE_WORK)
         )
-        common = {
-            "whisper_model": Path(args.whisper_model).expanduser(),
-            "whisper_url": args.whisper_url,
-            "source_language": args.source_lang,
-            "target_language": args.target_lang,
-            "translator_backend": args.live_translator,
-            "asr_engine": args.asr_engine,
-            "trelis_asr_model": args.trelis_asr_model,
-            "trelis_asr_device": args.trelis_asr_device,
-            "dub_engine": args.dub_engine,
-            "vad_threshold": args.vad_threshold,
-            "vad_silence": args.vad_silence,
-            "vad_max_speech": args.vad_max_speech,
-            "partial_interval": args.partial_interval,
-        }
         configured = config.get("live")
         shared = config.get("shared_mic")
-        if isinstance(shared, dict) and shared.get("speakers"):
-            live = LiveSharedMicCaptioner(isocast, controller, work, shared, **common)
-        elif isinstance(configured, list) and configured:
-            live = LiveMultiCaptioner(isocast, controller, work, configured, **common)
-        else:
-            live = LiveCaptioner(
+        initial_dub_engine = args.dub_engine
+
+        def make_live(settings: dict[str, str]) -> Any:
+            common = {
+                "whisper_model": Path(args.whisper_model).expanduser(),
+                "whisper_url": args.whisper_url,
+                "source_language": args.source_lang,
+                "target_language": args.target_lang,
+                "translator_backend": settings.get("translator_backend", args.live_translator),
+                "asr_engine": settings.get("asr_engine", args.asr_engine),
+                "trelis_asr_model": args.trelis_asr_model,
+                "trelis_asr_device": args.trelis_asr_device,
+                "dub_engine": settings.get("dub_engine", args.dub_engine),
+                "vad_threshold": args.vad_threshold,
+                "vad_silence": args.vad_silence,
+                "vad_max_speech": args.vad_max_speech,
+                "partial_interval": args.partial_interval,
+            }
+            # A panel engine switch should use that engine's own default voices
+            # instead of carrying another engine's per-speaker voice names.
+            changed_dub = common["dub_engine"] != initial_dub_engine
+            if isinstance(shared, dict) and shared.get("speakers"):
+                spec = copy.deepcopy(shared)
+                if changed_dub:
+                    for speaker in spec.get("speakers", []):
+                        speaker.pop("dub_voice", None)
+                        speaker.pop("dub_engine", None)
+                return LiveSharedMicCaptioner(isocast, controller, work, spec, **common)
+            if isinstance(configured, list) and configured:
+                specs = copy.deepcopy(configured)
+                if changed_dub:
+                    for speaker in specs:
+                        speaker.pop("dub_voice", None)
+                        speaker.pop("dub_engine", None)
+                return LiveMultiCaptioner(isocast, controller, work, specs, **common)
+            return LiveCaptioner(
                 isocast,
                 controller,
                 work,
@@ -3073,12 +3259,23 @@ def command_stage(args: argparse.Namespace) -> int:
                 en_key=args.en_key,
                 id_key=args.id_key,
                 dub_source=args.dub_source,
-                tts_voice=args.dub_voice,
+                tts_voice=args.dub_voice if not changed_dub else "",
                 **common,
             )
-        live.start()
+
+        live_manager = LiveStageManager(
+            make_live,
+            {
+                "asr_engine": args.asr_engine,
+                "translator_backend": args.live_translator,
+                "dub_engine": args.dub_engine,
+            },
+        )
+        live_manager.start()
         print(f"Speaker Stage live pipeline started (work {work})", flush=True)
-    server = ThreadingHTTPServer((args.host, args.port), make_stage_handler(controller))
+    server = ThreadingHTTPServer(
+        (args.host, args.port), make_stage_handler(controller, live_manager)
+    )
     print(f"Speaker Stage toggles: http://{args.host}:{args.port}/", flush=True)
 
     def stop_from_signal(signum: int, frame: Any) -> None:
@@ -3092,8 +3289,8 @@ def command_stage(args: argparse.Namespace) -> int:
         pass
     finally:
         server.server_close()
-        if live is not None:
-            live.stop()
+        if live_manager is not None:
+            live_manager.stop()
     return 0
 
 
