@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
-          persist-credentials: false
+          persist-credentials: ${{ github.event_name == 'push' }}
       - id: gate
         env:
           GH_TOKEN: ${{ github.token }}
