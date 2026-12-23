@@ -49,7 +49,9 @@ PY
 # rebuild. Falls back to ad-hoc when the identity is absent.
 identity="${ISOCAST_BEVRY_SIGN_IDENTITY:-Bevry Self-Signing}"
 keychain="$HOME/Library/Keychains/login.keychain-db"
-if security find-identity -v -p codesigning "$keychain" 2>/dev/null | grep -Fq "\"$identity\""; then
+# Follow macos-tcc: find-certificate finds the shared self-signed identity
+# even when `security find-identity` does not list it.
+if security find-certificate -c "$identity" -p "$keychain" >/dev/null 2>&1; then
   echo "bevry-app: signing with $identity"
   sign() {
     codesign --force --sign "$identity" --keychain "$keychain" --timestamp=none --options runtime "$@"
@@ -69,5 +71,7 @@ codesign --verify --deep --strict --verbose=2 "$built"
 mkdir -p "$(dirname "$dest")"
 rm -rf "$dest"
 ditto "$built" "$dest"
+lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+[ -x "$lsregister" ] && "$lsregister" -f "$dest" || true
 echo "bevry-app: installed $dest"
 echo "bevry-app: support folder $support"
