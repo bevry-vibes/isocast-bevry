@@ -1,6 +1,6 @@
 """Persistent MODNet person-matte worker for Isocast.
 
-Reads 224x128 letterboxed BGRA frames from stdin and writes 192x192 8-bit alpha masks
+Reads 320x192 letterboxed BGRA frames from stdin and writes 192x192 8-bit alpha masks
 to stdout. Uses ONNX Runtime on CPU for low latency (about 80 ms warm on an
 M1), with the open-weight MODNet photographic model (Apache-2.0).
 """
@@ -12,10 +12,10 @@ import sys
 import numpy as np
 import onnxruntime as ort
 
-WIDTH = 224
-HEIGHT = 128
-CONTENT_Y = 1
-CONTENT_H = 126
+WIDTH = 320
+HEIGHT = 192
+CONTENT_Y = 6
+CONTENT_H = 180
 OUT = 192
 
 

@@ -826,10 +826,9 @@ pub struct MatteFilter {
     /// low-confidence background halo; 0.5 keeps the raw soft mask.
     #[serde(default = "matte_threshold")]
     pub threshold: f32,
-    /// Segmentation backend: `pphumanseg` (default), `modnet` (higher
-    /// quality open-weight portrait matting, 512 × 512), or `vision`
-    /// (optional macOS Apple Vision worker, falling back to PPHumanSeg
-    /// when unavailable).
+    /// Segmentation backend: `modnet` (default; realtime open-weight
+    /// portrait matting through the ONNX Runtime helper, letterboxed 16:9
+    /// capture) or `pphumanseg` (legacy open-weight fallback through tract).
     #[serde(default)]
     pub backend: MatteBackend,
 }
@@ -837,23 +836,21 @@ pub struct MatteFilter {
 /// Person segmentation backend for the native `matte` filter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum MatteBackend {
-    /// PP-HumanSeg via tract, bundled and cross-platform.
-    #[default]
+    /// PP-HumanSeg via tract, bundled and cross-platform legacy fallback.
     #[serde(rename = "pphumanseg")]
     PpHumanSeg,
-    /// MODNet photographic portrait matting via tract (512 × 512, Apache-2.0).
+    /// MODNet photographic portrait matting via the realtime ONNX Runtime
+    /// helper, with a tract fallback (Apache-2.0).
+    #[default]
     #[serde(rename = "modnet")]
     ModNet,
-    /// Apple Vision person segmentation through a persistent local Swift worker.
-    #[serde(rename = "vision")]
-    Vision,
 }
 
 fn matte_fps() -> u32 {
-    8
+    30
 }
 fn matte_temporal() -> f32 {
-    0.5
+    1.0
 }
 fn matte_feather() -> f32 {
     0.06

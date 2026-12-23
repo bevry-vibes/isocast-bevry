@@ -1182,15 +1182,15 @@ One of:
 
 ## MatteFilter
 
-A native human matte backed by the bundled PP-HumanSeg model (default) or an optional macOS Apple Vision person-segmentation worker. It replaces the source background with transparent alpha using a reduced-rate soft mask, optional temporal blending, edge feathering, and a probability threshold. Put the matte before `face_crop` in the chain so the mask follows the crop.
+A native realtime human matte backed by open-weight MODNet (default, Apache-2.0, through a persistent ONNX Runtime helper) or the bundled PP-HumanSeg legacy backend (via tract). It replaces the source background with transparent alpha using a soft mask, temporal blending, edge feathering, and a probability threshold. Put the matte before `face_crop` in the chain so the mask follows the crop. The matte is frame-aligned: each mask is paired with the copied frame it was computed from, and the matted source is presented with its mask so fast motion does not leave halo or ghost patches. The mask pipeline adds a few frames of delay on that source.
 
 | Field | Type | Description |
 |---|---|---|
-| `backend` | string | `"pphumanseg"` (default, bundled open-weight model), `"modnet"` (MODNet portrait matting, Apache-2.0, 512×288 input), or `"vision"` (optional Apple Vision worker on macOS; falls back to PP-HumanSeg if the helper cannot start). |
+| `backend` | string | `"modnet"` (default; MODNet portrait matting, Apache-2.0, 320×192 letterboxed 16:9 capture through the ONNX Runtime helper with tract fallback, about 33 ms warm) or `"pphumanseg"` (bundled legacy model via tract). The rejected Apple Vision matte backend was removed. |
 | `feather` | number | Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5. Default `0.06`. |
-| `fps` | integer | Detections per second, 1 to 30. Default `8`. |
-| `temporal` | number | Weight of each new mask in the temporal blend, 0.05 to 1.0. Default `0.5`. |
-| `threshold` | number | Person probability threshold, 0.1 to 0.9. Default `0.5`; sample setups use `0.60`. Higher values remove low-confidence halo but can cut highlights or hair if raised too far. |
+| `fps` | integer | Detections per second, 1 to 30. Default `30` (realtime). |
+| `temporal` | number | Weight of each new mask in the temporal blend, 0.05 to 1.0. Default `1.0` (no lag). |
+| `threshold` | number | Person probability threshold, 0.1 to 0.9. Default `0.5`; the MODNet sample setups use `0.60` to reject low-confidence background halo. Higher values remove low-confidence halo but can cut highlights or hair if raised too far. |
 
 ## FaceCropFilter
 
