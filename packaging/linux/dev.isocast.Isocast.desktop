@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Isocast
+Name=Isocast (Bevry)
 GenericName=Screen and camera recorder
 Comment=Record scenes, and every source as its own file
 Exec=isocast-ui
