@@ -1,8 +1,9 @@
 """Persistent MODNet person-matte worker for Isocast.
 
 Reads 320x192 letterboxed BGRA frames from stdin and writes 192x192 8-bit alpha masks
-to stdout. Uses ONNX Runtime on CPU for low latency (about 80 ms warm on an
-M1), with the open-weight MODNet photographic model (Apache-2.0).
+to stdout. Uses ONNX Runtime on CPU for low latency (22.6 ms warm at 320x192 on
+x86-64 Fedora / about 33 ms warm on an M1), with the open-weight MODNet
+photographic model (Apache-2.0).
 """
 
 from __future__ import annotations

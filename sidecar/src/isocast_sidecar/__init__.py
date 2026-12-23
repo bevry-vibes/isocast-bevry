@@ -23,11 +23,65 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
-DEFAULT_WHISPER_MODEL = (
-    "<SCRATCH_VOLUME>/Projects/isocast/models/whisper/ggml-small.en-q5_1.bin"
-)
+IS_MACOS = sys.platform == "darwin"
+
+
+def cache_root() -> Path:
+    """Root for generated Isocast models, work files, and helper caches."""
+    override = os.environ.get("ISOCAST_CACHE_DIR")
+    if override:
+        return Path(override).expanduser()
+    if IS_MACOS:
+        return Path("<SCRATCH_VOLUME>/Projects/isocast")
+    base = os.environ.get("XDG_CACHE_HOME")
+    root = Path(base).expanduser() if base else Path.home() / ".cache"
+    return root / "isocast"
+
+
+def default_model_path(env_name: str, *parts: str) -> Path:
+    override = os.environ.get(env_name)
+    if override:
+        return Path(override).expanduser()
+    if IS_MACOS:
+        scratch = Path("<SCRATCH_VOLUME>/Projects/isocast/models").joinpath(*parts)
+        if scratch.exists():
+            return scratch
+    return cache_root() / "models" / Path(*parts)
+
+
+def default_whisper_model() -> Path:
+    return default_model_path(
+        "ISOCAST_WHISPER_MODEL", "whisper", "ggml-small.en-q5_1.bin"
+    )
+
+
 def default_isocast() -> str:
-    """The Isocast CLI to drive: the Bevry fork app when installed, else upstream."""
+    """The Isocast CLI to drive: an explicit binary, repo build, app, or PATH."""
+    override = os.environ.get("ISOCAST_BIN")
+    if override and Path(override).expanduser().exists():
+        return str(Path(override).expanduser())
+    if IS_MACOS:
+        for candidate in (
+            Path.home() / "Applications/Isocast (Bevry).app/Contents/MacOS/isocast",
+            Path("/Applications/Isocast (Bevry).app/Contents/MacOS/isocast"),
+            Path("/Applications/Isocast.app/Contents/MacOS/isocast"),
+        ):
+            if candidate.exists():
+                return str(candidate)
+    repo = Path(__file__).resolve().parents[2]
+    target_dirs = []
+    cargo_target = os.environ.get("CARGO_TARGET_DIR")
+    if cargo_target:
+        target_dirs.append(Path(cargo_target).expanduser())
+    target_dirs.append(repo / "target")
+    for target_dir in target_dirs:
+        for profile in ("release", "debug"):
+            candidate = target_dir / profile / "isocast"
+            if candidate.is_file():
+                return str(candidate)
+    found = shutil.which("isocast")
+    if found:
+        return found
     for candidate in (
         Path.home() / "Applications/Isocast (Bevry).app/Contents/MacOS/isocast",
         Path("/Applications/Isocast (Bevry).app/Contents/MacOS/isocast"),
@@ -35,22 +89,23 @@ def default_isocast() -> str:
     ):
         if candidate.exists():
             return str(candidate)
-    return "/Applications/Isocast.app/Contents/MacOS/isocast"
+    return "isocast"
 
 
+DEFAULT_WHISPER_MODEL = str(default_whisper_model())
 DEFAULT_ISOCAST = default_isocast()
-DEFAULT_LIVE_WORK = "<SCRATCH_VOLUME>/Projects/isocast/live"
-DEFAULT_ECAPA_MODEL = os.environ.get(
-    "ISOCAST_ECAPA_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/ecapa"
+DEFAULT_LIVE_WORK = str(
+    Path("<SCRATCH_VOLUME>/Projects/isocast/live")
+    if IS_MACOS
+    else cache_root() / "live"
 )
-DEFAULT_TIRON_MODEL = os.environ.get(
-    "ISOCAST_TIRON_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/tiron"
+DEFAULT_ECAPA_MODEL = str(default_model_path("ISOCAST_ECAPA_MODEL", "ecapa"))
+DEFAULT_TIRON_MODEL = str(default_model_path("ISOCAST_TIRON_MODEL", "tiron"))
+DEFAULT_TRELIS_ASR_MODEL = str(
+    default_model_path("ISOCAST_TRELIS_ASR_MODEL", "trelis-asr")
 )
-DEFAULT_TRELIS_ASR_MODEL = os.environ.get(
-    "ISOCAST_TRELIS_ASR_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/trelis-asr"
-)
-DEFAULT_TRELIS_TTS_MODEL = os.environ.get(
-    "ISOCAST_TRELIS_TTS_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/trelis-tts"
+DEFAULT_TRELIS_TTS_MODEL = str(
+    default_model_path("ISOCAST_TRELIS_TTS_MODEL", "trelis-tts")
 )
 TRELIS_TTS_LANGUAGES = {
     "en": "English",
@@ -72,28 +127,55 @@ def run(command: list[str], *, quiet: bool = False) -> subprocess.CompletedProce
     return subprocess.run(command, check=True, text=True, capture_output=True)
 
 
+def convert_wav(
+    source: Path,
+    output: Path,
+    *,
+    rate: int = 16000,
+    channels: int = 1,
+) -> Path:
+    """Convert audio to a 16-bit PCM WAV with ffmpeg, or macOS afconvert."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        result = subprocess.run(
+            [
+                ffmpeg,
+                "-nostdin",
+                "-v", "error",
+                "-y",
+                "-i", str(source),
+                "-ar", str(rate),
+                "-ac", str(channels),
+                "-sample_fmt", "s16",
+                str(output),
+            ],
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.strip() or result.stdout.strip() or "ffmpeg failed"
+            raise RuntimeError(f"audio conversion failed for {source}: {detail}")
+        return output
+    if IS_MACOS and shutil.which("afconvert"):
+        run([
+            "afconvert",
+            "-f", "WAVE",
+            "-d", f"LEI16@{rate}",
+            str(source),
+            str(output),
+        ])
+        return output
+    raise RuntimeError(
+        "audio conversion needs ffmpeg (or macOS afconvert); install ffmpeg on Linux"
+    )
+
+
 def extract_audio(source: Path, work: Path) -> Path:
-    """Return a 16 kHz mono WAV for whisper-cli."""
-    if source.suffix.lower() == ".wav":
-        return source
+    """Return a 16 kHz mono WAV for whisper-cli and the Trelis/Tiron helpers."""
     work.mkdir(parents=True, exist_ok=True)
-    m4a = work / "audio.m4a"
     wav = work / "audio-16k.wav"
-    run([
-        "avconvert",
-        "--source", str(source),
-        "--preset", "PresetAppleM4A",
-        "--output", str(m4a),
-        "--replace",
-    ])
-    run([
-        "afconvert",
-        "-f", "WAVE",
-        "-d", "LEI16@16000",
-        str(m4a),
-        str(wav),
-    ])
-    return wav
+    return convert_wav(source, wav, rate=16000, channels=1)
 
 
 def transcribe(
@@ -167,6 +249,10 @@ class FoundationLiveTranslator:
     """Keep one Apple Foundation Models session warm for live caption lines."""
 
     def __init__(self, work: Path) -> None:
+        if not IS_MACOS:
+            raise RuntimeError(
+                "Apple Foundation Models translation requires macOS 26+ with Apple Intelligence; use OPUS-MT on Linux"
+            )
         self.script = Path(__file__).resolve().parents[2] / "apple" / "foundation_translate_service.swift"
         if not self.script.exists():
             raise RuntimeError(f"Foundation translation service not found: {self.script}")
@@ -252,6 +338,10 @@ def translate_foundation(
     target_language: str,
     work: Path,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if not IS_MACOS:
+        raise SystemExit(
+            "Apple Foundation Models translation requires macOS 26+ with Apple Intelligence; use the opus backend on Linux"
+        )
     if (source_language, target_language) != ("en", "id"):
         raise SystemExit("Apple Foundation translation prototype supports en -> id only")
     script = Path(__file__).resolve().parents[2] / "apple" / "foundation_translate_json.swift"
@@ -604,7 +694,7 @@ class TrelisAsrServer:
         *,
         language: str = "en",
         device: str = "auto",
-        dtype: str = "fp16",
+        dtype: str = "auto",
         max_new_tokens: int = 256,
     ) -> None:
         self.model = str(model)
@@ -708,8 +798,8 @@ def make_asr_server(
     language: str,
     whisper_url: str = "",
     trelis_model: str = DEFAULT_TRELIS_ASR_MODEL,
-    trelis_device: str = "mps",
-    trelis_dtype: str = "fp16",
+    trelis_device: str = "auto",
+    trelis_dtype: str = "auto",
 ) -> Any:
     if engine == "trelis":
         return TrelisAsrServer(
@@ -824,12 +914,7 @@ class LiveAudioTap:
                 sink.setframerate(48000)
                 sink.writeframes(pcm16.tobytes())
             try:
-                subprocess.run(
-                    ["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(raw_path), str(path)],
-                    check=True,
-                    capture_output=True,
-                    timeout=10,
-                )
+                convert_wav(raw_path, path, rate=16000, channels=1)
             except Exception:
                 raw_path.replace(path)
             raw_path.unlink(missing_ok=True)
@@ -951,6 +1036,8 @@ class SiriLiveRenderer:
     """Render Indonesian or other text with an installed Siri voice via a warm Swift helper."""
 
     def __init__(self, work: Path, voice: str) -> None:
+        if not IS_MACOS:
+            raise RuntimeError("Siri voices via AVSpeechSynthesizer require macOS; use arbo on Linux")
         self.voice = resolve_siri_voice(voice)
         self.script = Path(__file__).resolve().parents[2] / "apple" / "siri_tts_service.swift"
         if not self.script.exists():
@@ -984,12 +1071,7 @@ class SiriLiveRenderer:
         if "error" in document:
             raise RuntimeError(str(document["error"]))
         try:
-            subprocess.run(
-                ["afconvert", "-f", "WAVE", "-d", "LEI16@48000", str(caf), str(output_wav)],
-                check=True,
-                capture_output=True,
-                timeout=15,
-            )
+            convert_wav(caf, output_wav, rate=48000, channels=1)
         finally:
             caf.unlink(missing_ok=True)
         return float(document.get("ms", 0.0))
@@ -1033,6 +1115,19 @@ ARBO_VOICE_ALIASES = {
     "omar-v3": "omar",
     "male": "omar",
 }
+
+
+def validate_platform_engines(
+    *, translator_backend: str = "opus", dub_engine: str = "arbo"
+) -> None:
+    if not IS_MACOS and translator_backend == "foundation":
+        raise RuntimeError(
+            "Apple Foundation Models translation requires macOS 26+ with Apple Intelligence; use opus on Linux"
+        )
+    if not IS_MACOS and dub_engine in ("say", "siri"):
+        raise RuntimeError(
+            f"dubbing engine {dub_engine!r} requires macOS; use arbo or trelis on Linux"
+        )
 
 
 def default_dub_voice(engine: str, index: int = 0) -> str:
@@ -1275,7 +1370,7 @@ class LiveCaptioner:
         translator_backend: str = "opus",
         asr_engine: str = "whisper",
         trelis_asr_model: str = DEFAULT_TRELIS_ASR_MODEL,
-        trelis_asr_device: str = "mps",
+        trelis_asr_device: str = "auto",
         en_key: str = "caption.en",
         id_key: str = "caption.id",
         dub_source: str = "dub",
@@ -1289,6 +1384,9 @@ class LiveCaptioner:
         self.isocast = isocast
         self.controller = controller
         self.work = work
+        validate_platform_engines(
+            translator_backend=translator_backend, dub_engine=dub_engine
+        )
         self.partial_interval = partial_interval
         self.partials: queue.Queue[tuple[Path, float, int]] = queue.Queue()
         self.publish_seq = 0
@@ -1392,14 +1490,7 @@ class LiveCaptioner:
     def _process_partial(self, path: Path, duration: float, seq: int) -> None:
         wav16 = path.with_name(path.stem + "-16k.wav")
         try:
-            afconvert = subprocess.run(
-                ["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(path), str(wav16)],
-                check=True,
-                capture_output=True,
-                timeout=10,
-            )
-            if afconvert.returncode != 0:
-                return
+            convert_wav(path, wav16, rate=16000, channels=1)
             started = time.perf_counter()
             text = self.server.transcribe(wav16) if self.server else ""
             asr_ms = (time.perf_counter() - started) * 1000.0
@@ -1470,7 +1561,7 @@ class LiveCaptioner:
         print("[live] captions cleared", flush=True)
 
     def _synthesize_dub(self, text: str) -> None:
-        if not text or not self.controller.is_on("dubbing"):
+        if not text or not self.dub_engine or not self.controller.is_on("dubbing"):
             return
         self.dub_dir.mkdir(parents=True, exist_ok=True)
         with self.tts_lock:
@@ -1491,6 +1582,8 @@ class LiveCaptioner:
                         self.siri = SiriLiveRenderer(self.work, self.tts_voice)
                     self.siri.render(text, path)
                 else:
+                    if not IS_MACOS:
+                        raise RuntimeError("say dubbing requires macOS; use arbo or trelis on Linux")
                     result = subprocess.run(
                         [
                             "say",
@@ -1536,7 +1629,7 @@ class LiveCaptioner:
                 print(f"[dub] failed: {error}", flush=True)
 
     def _warm_tts(self) -> None:
-        if self.dub_engine == "say":
+        if self.dub_engine in ("say", ""):
             return
         warm = self.work / "dub" / "warmup.wav"
         warm.parent.mkdir(parents=True, exist_ok=True)
@@ -1553,15 +1646,26 @@ class LiveCaptioner:
                     self.siri.render("Halo.", warm)
                     print(f"[dub] warm siri voice={self.tts_voice}", flush=True)
             except Exception as error:
-                print(f"[dub] warm {self.dub_engine} failed ({error}); falling back to say Damayanti", flush=True)
-                if self.arbo is not None:
-                    self.arbo.close()
-                    self.arbo = None
-                if self.siri is not None:
-                    self.siri.close()
-                    self.siri = None
-                self.dub_engine = "say"
-                self.tts_voice = "Damayanti"
+                if IS_MACOS:
+                    print(f"[dub] warm {self.dub_engine} failed ({error}); falling back to say Damayanti", flush=True)
+                    if self.arbo is not None:
+                        self.arbo.close()
+                        self.arbo = None
+                    if self.siri is not None:
+                        self.siri.close()
+                        self.siri = None
+                    self.dub_engine = "say"
+                    self.tts_voice = "Damayanti"
+                else:
+                    print(f"[dub] warm {self.dub_engine} failed ({error}); dubbing disabled", flush=True)
+                    if self.arbo is not None:
+                        self.arbo.close()
+                        self.arbo = None
+                    if self.siri is not None:
+                        self.siri.close()
+                        self.siri = None
+                    self.dub_engine = ""
+                    self.tts_voice = ""
             finally:
                 warm.unlink(missing_ok=True)
 
@@ -1686,7 +1790,7 @@ class LiveMultiCaptioner:
         translator_backend: str = "opus",
         asr_engine: str = "whisper",
         trelis_asr_model: str = DEFAULT_TRELIS_ASR_MODEL,
-        trelis_asr_device: str = "mps",
+        trelis_asr_device: str = "auto",
         dub_engine: str = "arbo",
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
@@ -1696,6 +1800,9 @@ class LiveMultiCaptioner:
         self.isocast = isocast
         self.controller = controller
         self.work = work
+        validate_platform_engines(
+            translator_backend=translator_backend, dub_engine=dub_engine
+        )
         self.partial_interval = partial_interval
         self.whisper_model = whisper_model
         self.whisper_url = whisper_url
@@ -1727,6 +1834,10 @@ class LiveMultiCaptioner:
         self.speakers: list[dict[str, Any]] = []
         for index, spec in enumerate(speakers):
             speaker_engine = str(spec.get("dub_engine", self.dub_engine))
+            if not IS_MACOS and speaker_engine in ("say", "siri"):
+                raise RuntimeError(
+                    f"dubbing engine {speaker_engine!r} requires macOS; use arbo or trelis on Linux"
+                )
             speaker: dict[str, Any] = {
                 "name": str(spec.get("name") or spec.get("audio_target") or f"speaker-{index + 1}"),
                 "audio_target": str(spec.get("audio_target", "program")),
@@ -1820,12 +1931,7 @@ class LiveMultiCaptioner:
     def _process_partial(self, speaker: dict[str, Any], path: Path, duration: float, seq: int) -> None:
         wav16 = path.with_name(path.stem + "-16k.wav")
         try:
-            subprocess.run(
-                ["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(path), str(wav16)],
-                check=True,
-                capture_output=True,
-                timeout=10,
-            )
+            convert_wav(path, wav16, rate=16000, channels=1)
             started = time.perf_counter()
             text = self.server.transcribe(wav16) if self.server else ""
             asr_ms = (time.perf_counter() - started) * 1000.0
@@ -1951,6 +2057,8 @@ class LiveMultiCaptioner:
             started = time.perf_counter()
             try:
                 engine = str(speaker.get("dub_engine", self.dub_engine))
+                if not engine:
+                    return
                 voice = speaker["dub_voice"]
                 if engine == "trelis":
                     trelis = self.trelis_by_voice.get(voice)
@@ -1972,6 +2080,8 @@ class LiveMultiCaptioner:
                         self.siri_by_voice[voice] = renderer
                     renderer.render(text, path)
                 else:
+                    if not IS_MACOS:
+                        raise RuntimeError("say dubbing requires macOS; use arbo or trelis on Linux")
                     result = subprocess.run(
                         [
                             "say",
@@ -2043,12 +2153,20 @@ class LiveMultiCaptioner:
                         renderer.render("Halo.", warm)
                         print(f"[dub:{speaker['name']}] warm siri voice={voice}", flush=True)
                 except Exception as error:
-                    print(
-                        f"[dub:{speaker['name']}] warm {engine} failed ({error}); falling back to say Damayanti",
-                        flush=True,
-                    )
-                    speaker["dub_engine"] = "say"
-                    speaker["dub_voice"] = "Damayanti"
+                    if IS_MACOS:
+                        print(
+                            f"[dub:{speaker['name']}] warm {engine} failed ({error}); falling back to say Damayanti",
+                            flush=True,
+                        )
+                        speaker["dub_engine"] = "say"
+                        speaker["dub_voice"] = "Damayanti"
+                    else:
+                        print(
+                            f"[dub:{speaker['name']}] warm {engine} failed ({error}); dubbing disabled",
+                            flush=True,
+                        )
+                        speaker["dub_engine"] = ""
+                        speaker["dub_voice"] = ""
                 finally:
                     warm.unlink(missing_ok=True)
 
@@ -2258,7 +2376,7 @@ class LiveSharedMicCaptioner:
         translator_backend: str = "opus",
         asr_engine: str = "whisper",
         trelis_asr_model: str = DEFAULT_TRELIS_ASR_MODEL,
-        trelis_asr_device: str = "mps",
+        trelis_asr_device: str = "auto",
         dub_engine: str = "arbo",
         vad_threshold: float = 0.02,
         vad_silence: float = 0.45,
@@ -2271,6 +2389,9 @@ class LiveSharedMicCaptioner:
         self.controller = controller
         self.work = work
         self.shared = shared
+        validate_platform_engines(
+            translator_backend=translator_backend, dub_engine=dub_engine
+        )
         self.whisper_model = whisper_model
         self.whisper_url = whisper_url
         self.source_language = source_language
@@ -2306,6 +2427,10 @@ class LiveSharedMicCaptioner:
             raise RuntimeError("shared_mic needs a non-empty speakers list")
         for index, spec in enumerate(specs):
             engine = str(spec.get("dub_engine", self.dub_engine))
+            if not IS_MACOS and engine in ("say", "siri"):
+                raise RuntimeError(
+                    f"dubbing engine {engine!r} requires macOS; use arbo or trelis on Linux"
+                )
             speaker: dict[str, Any] = {
                 "name": str(spec.get("name") or f"Speaker {index + 1}"),
                 "target": str(spec.get("target") or spec.get("audio_target") or f"speaker-{index + 1}"),
@@ -2402,12 +2527,20 @@ class LiveSharedMicCaptioner:
                         renderer.render("Halo.", warm)
                         print(f"[dub:{speaker['name']}] warm siri voice={voice}", flush=True)
                 except Exception as error:
-                    print(
-                        f"[dub:{speaker['name']}] warm {engine} failed ({error}); falling back to say Damayanti",
-                        flush=True,
-                    )
-                    speaker["dub_engine"] = "say"
-                    speaker["dub_voice"] = "Damayanti"
+                    if IS_MACOS:
+                        print(
+                            f"[dub:{speaker['name']}] warm {engine} failed ({error}); falling back to say Damayanti",
+                            flush=True,
+                        )
+                        speaker["dub_engine"] = "say"
+                        speaker["dub_voice"] = "Damayanti"
+                    else:
+                        print(
+                            f"[dub:{speaker['name']}] warm {engine} failed ({error}); dubbing disabled",
+                            flush=True,
+                        )
+                        speaker["dub_engine"] = ""
+                        speaker["dub_voice"] = ""
                 finally:
                     warm.unlink(missing_ok=True)
 
@@ -2422,6 +2555,8 @@ class LiveSharedMicCaptioner:
             started = time.perf_counter()
             try:
                 engine = str(speaker.get("dub_engine", self.dub_engine))
+                if not engine:
+                    return
                 voice = speaker["dub_voice"]
                 if engine == "trelis":
                     trelis = self.trelis_by_voice.get(voice)
@@ -2443,6 +2578,8 @@ class LiveSharedMicCaptioner:
                         self.siri_by_voice[voice] = renderer
                     renderer.render(text, path)
                 else:
+                    if not IS_MACOS:
+                        raise RuntimeError("say dubbing requires macOS; use arbo or trelis on Linux")
                     result = subprocess.run(
                         [
                             "say", "-v", voice,
@@ -2941,6 +3078,21 @@ STAGE_ENGINE_OPTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] =
         ),
     ),
 )
+MACOS_ONLY_ENGINES = frozenset(("foundation", "say", "siri"))
+TRANSLATOR_CHOICES = ("opus", "foundation") if IS_MACOS else ("opus",)
+DUB_ENGINE_CHOICES = (
+    ("arbo", "say", "siri", "trelis") if IS_MACOS else ("arbo", "trelis")
+)
+
+
+def stage_engine_options() -> tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...]:
+    """Engine options for the current platform: Apple-only engines stay on macOS."""
+    options = []
+    for key, label, choices in STAGE_ENGINE_OPTIONS:
+        if not IS_MACOS:
+            choices = tuple(item for item in choices if item[0] not in MACOS_ONLY_ENGINES)
+        options.append((key, label, choices))
+    return tuple(options)
 
 
 class LiveStageManager:
@@ -2963,7 +3115,7 @@ class LiveStageManager:
                         "value": self.settings.get(key, options[0][0]),
                         "options": [{"value": value, "label": text} for value, text in options],
                     }
-                    for key, label, options in STAGE_ENGINE_OPTIONS
+                    for key, label, options in stage_engine_options()
                 ],
             }
 
@@ -2985,7 +3137,7 @@ class LiveStageManager:
                 print(f"[live] stop failed: {error}", flush=True)
 
     def set_engine(self, key: str, value: str) -> dict[str, Any]:
-        options = {k: {v for v, _ in opts} for k, _, opts in STAGE_ENGINE_OPTIONS}
+        options = {k: {v for v, _ in opts} for k, _, opts in stage_engine_options()}
         if key not in options:
             raise KeyError(f"unknown engine setting {key!r}")
         if value not in options[key]:
@@ -3303,12 +3455,7 @@ def command_diarize(args: argparse.Namespace) -> int:
         raise SystemExit(f"input not found: {input_path}")
     work = Path(args.work).expanduser() if args.work else input_path.parent / f"{input_path.stem}-diarize"
     work.mkdir(parents=True, exist_ok=True)
-    wav16 = work / "audio-16k.wav"
-    if input_path.suffix.lower() != ".wav":
-        source = extract_audio(input_path, work)
-        run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(source), str(wav16)])
-    else:
-        run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(input_path), str(wav16)])
+    wav16 = extract_audio(input_path, work)
     started = time.perf_counter()
     engine = TironEngine(
         args.model,
@@ -3362,12 +3509,7 @@ def command_transcribe(args: argparse.Namespace) -> int:
         raise SystemExit(f"input not found: {input_path}")
     work = Path(args.work).expanduser() if args.work else input_path.parent / f"{input_path.stem}-transcribe"
     work.mkdir(parents=True, exist_ok=True)
-    wav16 = work / "audio-16k.wav"
-    if input_path.suffix.lower() == ".wav":
-        run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(input_path), str(wav16)])
-    else:
-        extracted = extract_audio(input_path, work)
-        run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(extracted), str(wav16)])
+    wav16 = extract_audio(input_path, work)
     started = time.perf_counter()
     if args.backend == "trelis":
         server: Any = TrelisAsrServer(
@@ -3443,14 +3585,14 @@ def build_parser() -> argparse.ArgumentParser:
     captions.add_argument("--whisper-cli", default="")
     captions.add_argument("--source-lang", default="en")
     captions.add_argument("--target-lang", default="id")
-    captions.add_argument("--translator", choices=("opus", "foundation"), default="opus", help="Translation backend. foundation uses on-device Apple Foundation Models.")
+    captions.add_argument("--translator", choices=TRANSLATOR_CHOICES, default="opus", help="Translation backend. foundation uses on-device Apple Foundation Models.")
     captions.add_argument("--print", action="store_true", help="Print the caption lines.")
     captions.set_defaults(func=command_captions)
     translate_cmd = sub.add_parser("translate", help="Translate an existing captions JSON file.")
     translate_cmd.add_argument("captions", help="Captions JSON file.")
     translate_cmd.add_argument("--out", default="", help="Output JSON path. Defaults to updating the input.")
     translate_cmd.add_argument("--work", default="", help="Work folder for backend scratch files.")
-    translate_cmd.add_argument("--backend", choices=("opus", "foundation"), default="opus")
+    translate_cmd.add_argument("--backend", choices=TRANSLATOR_CHOICES, default="opus")
     translate_cmd.add_argument("--source-lang", default="")
     translate_cmd.add_argument("--target-lang", default="")
     translate_cmd.set_defaults(func=command_translate)
@@ -3473,8 +3615,8 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--work", default="", help="Work folder.")
     transcribe.add_argument("--backend", choices=("trelis", "whisper"), default="trelis")
     transcribe.add_argument("--model", default=DEFAULT_TRELIS_ASR_MODEL, help="Trelis streaming-transcription-1 model folder/id.")
-    transcribe.add_argument("--device", choices=("mps", "cpu", "auto", "cuda"), default="mps")
-    transcribe.add_argument("--dtype", choices=("fp16", "bf16", "fp32", "auto"), default="fp16")
+    transcribe.add_argument("--device", choices=("auto", "mps", "cpu", "cuda"), default="auto")
+    transcribe.add_argument("--dtype", choices=("auto", "fp16", "bf16", "fp32"), default="auto")
     transcribe.add_argument("--language", default="en", help="Language code such as en or id.")
     transcribe.add_argument("--max-new-tokens", type=int, default=256)
     transcribe.add_argument("--whisper-model", default=DEFAULT_WHISPER_MODEL)
@@ -3516,15 +3658,15 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--audio-target", default="program", help="Audio tap target: program mix or a source id before the mix (e.g. reading).")
     stage.add_argument("--source-lang", default="en")
     stage.add_argument("--target-lang", default="id")
-    stage.add_argument("--live-translator", choices=("opus", "foundation"), default="opus")
+    stage.add_argument("--live-translator", choices=TRANSLATOR_CHOICES, default="opus")
     stage.add_argument("--asr-engine", choices=("whisper", "trelis"), default="whisper", help="Live ASR backend: whisper (default) or Trelis streaming-transcription-1 (slow model load, 20 languages).")
     stage.add_argument("--trelis-asr-model", default=DEFAULT_TRELIS_ASR_MODEL)
-    stage.add_argument("--trelis-asr-device", choices=("mps", "cpu", "auto"), default="mps")
+    stage.add_argument("--trelis-asr-device", choices=("auto", "mps", "cpu", "cuda"), default="auto")
     stage.add_argument("--en-key", default="caption.en")
     stage.add_argument("--id-key", default="caption.id")
     stage.add_argument("--dub-source", default="dub", help="Live setup source whose files are replaced with each new dub clip.")
     stage.add_argument("--dub-voice", default="", help="Voice for live dubbing. Defaults per engine: nina (arbo, open-weight; omar is the male voice), Damayanti (say/siri). Siri also accepts a say-voice alias/identifier.")
-    stage.add_argument("--dub-engine", choices=("arbo", "say", "siri", "trelis"), default="arbo", help="Live dubbing voice engine: arbo (open-weight ArboTTS Nina/Omar ONNX via a warm helper, default), say (macOS say, e.g. Damayanti), siri (AVSpeechSynthesizer via say-voice resolution), or trelis (Trelis streaming TTS, 6 languages, slow on M1).")
+    stage.add_argument("--dub-engine", choices=DUB_ENGINE_CHOICES, default="arbo", help="Live dubbing voice engine: arbo (open-weight ArboTTS Nina/Omar ONNX via a warm helper, default), say (macOS say, e.g. Damayanti), siri (AVSpeechSynthesizer via say-voice resolution), or trelis (Trelis streaming TTS, 6 languages, slow on M1).")
     stage.add_argument("--vad-threshold", type=float, default=0.02)
     stage.add_argument("--vad-silence", type=float, default=0.45)
     stage.add_argument("--vad-max-speech", type=float, default=6.0)

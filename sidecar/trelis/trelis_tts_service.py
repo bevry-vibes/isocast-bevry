@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sys
 import time
 import wave
@@ -25,7 +26,21 @@ from pathlib import Path
 import numpy as np
 import torch
 
-DEFAULT_MODEL = "<SCRATCH_VOLUME>/Projects/isocast/models/trelis-tts"
+
+def default_model() -> str:
+    override = os.environ.get("ISOCAST_TRELIS_TTS_MODEL")
+    if override:
+        return override
+    if sys.platform == "darwin":
+        scratch = Path("<SCRATCH_VOLUME>/Projects/isocast/models/trelis-tts")
+        if scratch.exists():
+            return str(scratch)
+    base = os.environ.get("XDG_CACHE_HOME")
+    root = Path(base).expanduser() if base else Path.home() / ".cache"
+    return str(root / "isocast" / "models" / "trelis-tts")
+
+
+DEFAULT_MODEL = default_model()
 LANGUAGES = {
     "en": "English",
     "english": "English",

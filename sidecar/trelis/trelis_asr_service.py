@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -28,7 +29,20 @@ if str(ROOT) not in sys.path:
 
 from trelis_streaming import load  # noqa: E402
 
-DEFAULT_MODEL = "<SCRATCH_VOLUME>/Projects/isocast/models/trelis-asr"
+def default_model() -> str:
+    override = os.environ.get("ISOCAST_TRELIS_ASR_MODEL")
+    if override:
+        return override
+    if sys.platform == "darwin":
+        scratch = Path("<SCRATCH_VOLUME>/Projects/isocast/models/trelis-asr")
+        if scratch.exists():
+            return str(scratch)
+    base = os.environ.get("XDG_CACHE_HOME")
+    root = Path(base).expanduser() if base else Path.home() / ".cache"
+    return str(root / "isocast" / "models" / "trelis-asr")
+
+
+DEFAULT_MODEL = default_model()
 
 
 def read_audio(path: str) -> np.ndarray:
@@ -43,15 +57,22 @@ def read_audio(path: str) -> np.ndarray:
 def main() -> int:
     parser = argparse.ArgumentParser(prog="trelis_asr_service")
     parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--device", choices=("auto", "mps", "cpu", "cuda"), default="mps")
-    parser.add_argument("--dtype", choices=("auto", "fp16", "bf16", "fp32"), default="fp16")
+    parser.add_argument("--device", choices=("auto", "mps", "cpu", "cuda"), default="auto")
+    parser.add_argument("--dtype", choices=("auto", "fp16", "bf16", "fp32"), default="auto")
     parser.add_argument("--clean-mode", action="store_true")
     args = parser.parse_args()
     device = args.device
     if device == "auto":
-        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
     dtype = {
-        "auto": torch.float16 if device == "mps" else torch.float32,
+        "auto": torch.float16
+        if device == "mps"
+        else (torch.bfloat16 if device in ("cpu", "cuda") else torch.float32),
         "fp16": torch.float16,
         "bf16": torch.bfloat16,
         "fp32": torch.float32,
