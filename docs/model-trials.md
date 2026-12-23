@@ -1,6 +1,6 @@
 # Alternate model trials (2026-12-23)
 
-This page records the other repositories trialled alongside the Trelis models. All measurements are on the target M1 Mac mini (16 GB) unless stated.
+This page records the other repositories trialled alongside the Trelis models. All measurements are on the target M1 Mac mini (16 GB) unless stated. For the full option matrix, realtime hardware floor, and Framework 13 Fedora checklist, see [options-and-hardware.md](options-and-hardware.md).
 
 ## BreadGenie/dodo (MicroMatte-v3)
 
