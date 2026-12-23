@@ -36,9 +36,9 @@ Non-goals:
 
 | Part | Choice | Reason |
 | --- | --- | --- |
-| Base engine | Fork of `anomalyco/isocast` at commit `60d13ab` (v0.0.12) | MIT OR Apache-2.0, Rust, wgpu compositor, scenes as data, ISO recording, multi-canvas, CLI, and MCP. |
+| Base engine | Fork of `anomalyco/isocast`, initially at commit `60d13ab` (v0.0.12), merged with upstream 0.0.16 at `52be36d` (merge `84f7aa3`) | MIT OR Apache-2.0, Rust, wgpu compositor, scenes as data, ISO recording, multi-canvas, CLI, and MCP. |
 | Local fork | `bevry-vibes/isocast-bevry` | Keeps upstream reachable as `upstream`; new work stays in this fork under RPL-1.5. |
-| App for real runs | Installed signed Isocast 0.0.12 at `/Applications/Isocast.app` | Isocast Engine holds the macOS TCC grants and turns the setup into captures and outputs. |
+| App for real runs | Installed signed `Isocast (Bevry).app` (fork 0.0.16) at `~/Applications`; original `/Applications/Isocast.app` stays untouched | Isocast Engine holds the macOS TCC grants and turns the setup into captures and outputs. |
 | Permissions | Isocast Engine (`dev.isocast.isocastd`): Screen Recording, Camera, Microphone, System Audio Recording granted 2026-12-23 | Task-specific app holds the grants. No terminal or harness receives broad permissions. |
 | Test fixtures | `samples/speaker-sample-720p.m4v`, `samples/genesis-reading-720p.m4v`, `samples/avatar.jpeg` | Owner-provided real face, avatar, and English reading for repeatable tests. Committed 720p proxies keep files under GitHub's 100 MB cap; full originals stay local in ignored `samples/originals/`. |
 | Control plane | Isocast CLI, JSON-RPC, MCP, setup documents, and data store | One method table drives the app, tests, and agents. Runtime values stay out of setup history. |
@@ -153,6 +153,7 @@ The fork therefore adds small engine modules, one feature per slice:
 | RPL-1.5 for new work, upstream licences for inherited code | Follows Bevry licence policy without removing upstream terms. | Owner changes the licence policy. |
 | Committed 720p proxies; originals local | Public forks cannot upload new Git LFS objects, and GitHub caps files at 100 MB. | A non-fork release needs full-resolution fixtures, or LFS works. |
 | Start with sample media, then live devices | Samples are deterministic and need no capture permissions; live camera tests follow after the pipeline is stable. | Sample tests no longer represent capture edge cases. |
+| Keep the fork's Slint app (`isocast-ui`) after upstream removed the Slint app in 0.0.16 | The fork's Filters, Subtitles, Follow scene UI, and TCC identity live in `isocast-ui`; upstream's Rune app is schema-driven and should render the protocol's new filter fields, but it lacks the subtitles sidecar lifecycle, auto-added microphone scene item, and Follow scene control. | Rune reaches parity with those fork features, or the fork ports them and switches `scripts/release.sh` and `scripts/bevry-app.sh` to `isocast-rune`. |
 
 ## 6. Open items
 
