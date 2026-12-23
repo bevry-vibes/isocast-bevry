@@ -118,6 +118,7 @@ impl<P: Platform> Graphics<P> {
         };
         let mut ids = NodeIds::default();
         let mut scenes = setup.scenes.clone();
+        crate::record::scenes::add_subtitle_overlays(&mut scenes, setup);
         let mut contents = Contents::default();
         contents.begin();
         Layouter::default().resolve(

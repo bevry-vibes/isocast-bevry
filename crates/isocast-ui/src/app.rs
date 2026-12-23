@@ -77,6 +77,8 @@ pub struct App {
     pub remote: areas::remote::Remote,
     /// The menu bar drawn in the window (Linux), from ui/app.slint's.
     pub menubar: areas::menubar::MenuBar,
+    /// Runs the caption sidecar for an enabled subtitles audio filter.
+    pub subtitles: crate::subtitles::Subtitles,
     /// `--drag-test`: how long each flush (the areas showing a change) and
     /// each update from the daemon took on the window's thread.
     pub work_log: RefCell<Option<WorkLog>>,
@@ -147,6 +149,7 @@ impl App {
             projectors: areas::projectors::Projectors::default(),
             remote: areas::remote::Remote::default(),
             menubar: areas::menubar::MenuBar::default(),
+            subtitles: crate::subtitles::Subtitles::default(),
         });
         window.set_version(env!("CARGO_PKG_VERSION").into());
         if !mode.offscreen {
@@ -683,6 +686,9 @@ impl App {
         self.show_ui(&window, changed);
         for area in self.areas() {
             area.update(self, &window, changed);
+        }
+        if changed.any(Changed::SETUP | Changed::LINK) {
+            self.subtitles.sync(self);
         }
         if let Some(log) = self.work_log.borrow_mut().as_mut() {
             log.flushes.push(started.elapsed());

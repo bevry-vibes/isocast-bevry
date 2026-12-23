@@ -19,10 +19,10 @@ import { AudioRow, MixerArea } from "state.slint";
 // before the name, 12px after it, 4px at the end). In a narrow window the
 // name gives way first (to 80), then Balance and Audio Monitoring.
 global Columns {
-    out property <length> dialog: 1116px;
+    out property <length> dialog: 1204px;
     out property <length> gap: 12px;
     property <length> table: min(root.dialog, Viewport.width - 40px) - 2px - 2 * Theme.sheet-pad;
-    property <length> fixed: 104px + 44px + 44px + 170px + 108px + 200px + 136px + 6 * 12px;
+    property <length> fixed: 104px + 44px + 44px + 84px + 170px + 108px + 200px + 136px + 7 * 12px;
     property <length> insets: Theme.space-3 + 12px + Theme.space-1;
     property <length> deficit: max(0px, 80px + root.fixed + root.insets - root.table);
     out property <length> name-w: max(80px, root.table - root.fixed - root.insets);
@@ -94,6 +94,16 @@ component AudioTableRow inherits GroupRow {
                 tooltip: "Downmix to mono in the program and monitoring; ISO files keep it as captured";
                 checked: root.audio.mono;
                 toggled(on) => { MixerArea.set-mono(root.audio.id, on); }
+            }
+        }
+        HorizontalLayout {
+            width: 84px;
+            alignment: center;
+            Checkbox {
+                label: "Follow scene for " + root.audio.name;
+                tooltip: "Hear this source only while a visible item of it is on air (for example only in scenes that show its microphone or clip)";
+                checked: root.audio.follow-scene;
+                toggled(on) => { MixerArea.set-follow-scene(root.audio.id, on); }
             }
         }
         HorizontalLayout {
@@ -212,6 +222,11 @@ export component MixerDialogs inherits Rectangle {
                     Head {
                         width: 44px;
                         text: "Mono";
+                        horizontal-alignment: center;
+                    }
+                    Head {
+                        width: 84px;
+                        text: "Follow scene";
                         horizontal-alignment: center;
                     }
                     Head {

@@ -620,6 +620,79 @@ macro_rules! audio_filter_kinds {
     };
 }
 
+/// Live captions from this source's sound: speech recognition and
+/// optional translation publish live text to the program's `caption.en`
+/// and `caption.id` data keys. The audio itself passes through unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Subtitles {
+    /// Speech recognition engine: `whisper` (default; local whisper.cpp
+    /// `small.en`) or `trelis` (Trelis streaming-transcription-1, 20
+    /// languages including Indonesian, slower to load).
+    #[serde(default)]
+    pub asr_engine: SubtitlesAsr,
+    /// Translation engine: `opus` (default; local OPUS-MT) or
+    /// `foundation` (Apple Foundation Models, macOS 26+ with Apple
+    /// Intelligence, slower but cleaner).
+    #[serde(default)]
+    pub translator_backend: SubtitlesTranslator,
+    /// Spoken language in this source's sound: `en` (default) or `id`.
+    #[serde(default)]
+    pub source_language: SubtitlesLanguage,
+    /// Language the captions are translated into: `id` (default) or `en`.
+    #[serde(default = "subtitles_target_language")]
+    pub target_language: SubtitlesLanguage,
+}
+
+/// Speech-to-text engine for the `subtitles` audio filter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitlesAsr {
+    /// Local whisper.cpp `small.en` (fast, default).
+    #[default]
+    Whisper,
+    /// Trelis streaming-transcription-1 (20 languages, slow model load).
+    Trelis,
+}
+
+/// Translation engine for the `subtitles` audio filter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitlesTranslator {
+    /// Local OPUS-MT (fast, default).
+    #[default]
+    Opus,
+    /// Apple Foundation Models (macOS 26+, slower, cleaner).
+    Foundation,
+}
+
+/// Spoken or caption language for the `subtitles` audio filter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitlesLanguage {
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "id")]
+    Indonesian,
+}
+
+fn subtitles_target_language() -> SubtitlesLanguage {
+    SubtitlesLanguage::Indonesian
+}
+
+impl Default for Subtitles {
+    fn default() -> Self {
+        Self {
+            asr_engine: SubtitlesAsr::Whisper,
+            translator_backend: SubtitlesTranslator::Opus,
+            source_language: SubtitlesLanguage::English,
+            target_language: SubtitlesLanguage::Indonesian,
+        }
+    }
+}
+
+impl Check for Subtitles {}
+
 audio_filter_kinds! {
     "gain" => Gain(Gain),
     "invert_polarity" => InvertPolarity(InvertPolarity),
@@ -630,6 +703,7 @@ audio_filter_kinds! {
     "expander" => Expander(Expander),
     "upward_compressor" => UpwardCompressor(UpwardCompressor),
     "equalizer" => Equalizer(Equalizer),
+    "subtitles" => Subtitles(Subtitles),
 }
 
 #[cfg(test)]

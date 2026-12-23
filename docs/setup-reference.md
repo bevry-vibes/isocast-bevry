@@ -1194,7 +1194,7 @@ A native realtime human matte backed by open-weight MODNet (default, Apache-2.0,
 
 ## FaceCropFilter
 
-A native face-following crop driven by the bundled YuNet detector. The filter detects faces in a small capture at a reduced rate, eases a normalized crop rectangle toward the primary face, and returns to the full frame after the face is lost for the hold time. The crop rectangle always has the source aspect ratio: it only cuts away pixels and zooms, never stretches or bends the person. In `follow` mode the crop target ignores detector changes smaller than `deadband`, so a still face stays still instead of jittering; `locked` keeps the first crop once a face is found. It publishes `stage.face.<source>.found`, `.score`, `.x`, `.y`, `.w`, and `.h` data keys.
+A native face-following crop driven by the bundled YuNet detector. The filter detects faces in a small capture at a reduced rate, eases a normalized crop rectangle toward the primary face, and returns to the full frame after the face is lost for the hold time. The crop rectangle always has the source aspect ratio: it only cuts away pixels and zooms, never stretches or bends the person. It centers horizontally on the midpoint between YuNet's eye landmarks (falling back to the box), so a sideways or angled face stays centered instead of drifting with the detection box; the crop target ignores detector changes smaller than `deadband`. `sitting` (default; older `follow` loads here) is deliberately relaxed: smaller movements are corrected over seconds while larger posture shifts still converge smoothly. `standing` follows responsively, and `locked` keeps the first crop once a face is found. It publishes `stage.face.<source>.found`, `.score`, `.x`, `.y`, `.w`, and `.h` data keys.
 
 | Field | Type | Description |
 |---|---|---|
@@ -1202,13 +1202,13 @@ A native face-following crop driven by the bundled YuNet detector. The filter de
 | `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
 | `face_fraction` | number | Fraction of the output height the detected face box should fill, 0.1 to 0.9. Default `0.6`. |
 | `hold_ms` | integer | Time to hold the last crop after the face disappears, in milliseconds, 0 to 5000. Default `500`. |
-| `mode` | string | `"follow"` (default: smooth tracking in a deadband) or `"locked"` (keep the first face crop, still even if the face moves or is lost). |
-| `smoothing` | number | Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0. Default `0.12`. |
+| `mode` | string | `"sitting"` (default: slow, relaxed tracking in a deadband; older `"follow"` loads as this), `"standing"` (responsive tracking) or `"locked"` (keep the first face crop, still even if the face moves or is lost). |
+| `smoothing` | number | Base easing toward the target crop at 30 fps, 0.01 to 1.0; `sitting` and `standing` slow this further for small movements. Default `0.12`. |
 | `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
 
 ## SpectrumFilter
 
-A live circular audio spectrum drawn from the mixer's FFT bands. It replaces the source's picture with transparent space and radial bars, so attach it to a colour source placed behind or around the speaker.
+A live circular audio spectrum drawn from the mixer's FFT bands, overlaid on the source's picture. On a transparent colour source only the radial bars show; on a camera or face-cropped source the picture stays underneath the bars, so add it after `face_crop` and `shape_mask` on the camera source to draw the ring around the speaker.
 
 | Field | Type | Description |
 |---|---|---|
@@ -1438,6 +1438,7 @@ Plus one of these, chosen by its tag:
 - `kind = "expander"`: [Expander](#expander)
 - `kind = "upward_compressor"`: [UpwardCompressor](#upwardcompressor)
 - `kind = "equalizer"`: [Equalizer](#equalizer)
+- `kind = "subtitles"`: [Subtitles](#subtitles)
 
 ## Gain
 
@@ -1537,6 +1538,17 @@ Turns the lows, mids and highs up or down (OBS's 3-Band Equalizer). The bands me
 | `high_db` | number | −20 to 20 dB above 4 kHz. Default `0.0`. |
 | `low_db` | number | −20 to 20 dB below 250 Hz. Default `0.0`. |
 | `mid_db` | number | −20 to 20 dB from 250 Hz to 4 kHz. Default `0.0`. |
+
+## Subtitles
+
+Turns speech from this source's sound (usually a microphone) into live captions. Speech is recognized and translated by the local Speaker Stage sidecar; the `Isocast (Bevry)` app starts and stops that sidecar automatically for the first enabled `subtitles` audio filter in the setup. Captions write per-source data keys `caption.<source>.en` and `caption.<source>.id`, and are overlaid on every scene where the source is visible (unless that scene already has a text item bound to those keys). The source's audio passes through unchanged.
+
+| Field | Type | Description |
+|---|---|---|
+| `asr_engine` | string | `whisper` (default; local whisper.cpp `small.en`) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). |
+| `source_language` | string | `en` (default) or `id`. |
+| `target_language` | string | `id` (default) or `en`. |
+| `translator_backend` | string | `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence). |
 
 ## SourceEncoder
 

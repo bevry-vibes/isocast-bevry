@@ -49,12 +49,6 @@ pub const STATES: &[&str] = &[
     "filter-choose:LIST:KEY:ID",
     "anchor:ALIGN",
     "add-menu",
-    "transform",
-    "transform-filter:KEY",
-    "effect:add:KIND",
-    "effect:remove:KEY",
-    "caption:LANG:on|off",
-    "caption-set:LANG:TEXT",
 ];
 
 #[derive(Default)]
@@ -397,43 +391,6 @@ impl Area for Sources {
         wire!(area, app, on_transform_action, |app, w, action| {
             app.sources.dialogs.transform_action(&app, &w, &action)
         });
-        wire!(area, app, on_transform_filter_select, |app, w, key| {
-            app.sources.dialogs.transform_filter_select(&app, &w, &key)
-        });
-        wire!(area, app, on_transform_filter_toggle, |app, w, key, on| {
-            app.sources
-                .dialogs
-                .transform_filter_toggle(&app, &w, &key, on)
-        });
-        wire!(
-            area,
-            app,
-            on_transform_filter_add,
-            |app, _w, x, y, width, height| {
-                let menu = app.sources.dialogs.transform_filter_menu(&app);
-                app.show_menu("transform:add:filters", menu, [x, y, width, height]);
-            }
-        );
-        wire!(area, app, on_transform_filter_remove, |app, w, key| {
-            app.sources.dialogs.transform_filter_remove(&app, &w, &key)
-        });
-        wire!(area, app, on_transform_filter_move, |app, w, key, by| {
-            app.sources
-                .dialogs
-                .transform_filter_move(&app, &w, &key, by)
-        });
-        wire!(area, app, on_transform_filter_defaults, |app, w| {
-            app.sources.dialogs.transform_filter_defaults(&app, &w)
-        });
-        wire!(area, app, on_captions_toggle, |app, w, lang, on| {
-            app.sources.dialogs.captions_toggle(&app, &w, &lang, on)
-        });
-        wire!(area, app, on_captions_remove, |app, w, lang| {
-            app.sources.dialogs.captions_remove(&app, &w, &lang)
-        });
-        wire!(area, app, on_caption_text, |app, _w, lang, text| {
-            app.sources.dialogs.caption_text(&app, &lang, &text)
-        });
         wire!(area, app, on_rename_accept, |app, w| app
             .sources
             .dialogs
@@ -666,12 +623,6 @@ impl Area for Sources {
     }
 
     fn menu_chosen(&self, app: &Rc<App>, owner: &str, id: &str) -> bool {
-        if owner == "transform:add:filters" {
-            if let (Some(kind), Some(window)) = (id.strip_prefix("add:"), app.window()) {
-                self.dialogs.transform_filter_add(app, &window, kind);
-            }
-            return true;
-        }
         if let Some(list) = owner.strip_prefix("filters:add:") {
             if let (Some(kind), Some(window)) = (id.strip_prefix("add:"), app.window()) {
                 self.dialogs.filter_add(app, &window, list, kind);
@@ -884,25 +835,6 @@ impl Area for Sources {
             }
             // Edit Transform's positional alignment.
             "anchor" => self.dialogs.transform_choose(app, window, "anchor", arg),
-            // Edit Transform open, its chosen effect, and adding/removing
-            // effects and subtitle items there.
-            "transform" => app.open_dialog("transform", ""),
-            "transform-filter" => self.dialogs.transform_filter_select(app, window, arg),
-            "effect" => match arg.split_once(':') {
-                Some(("add", kind)) => self.dialogs.transform_filter_add(app, window, kind),
-                Some(("remove", key)) => self.dialogs.transform_filter_remove(app, window, key),
-                _ => {
-                    return Some(Err(anyhow::anyhow!("effect takes add:KIND or remove:KEY")));
-                }
-            },
-            "caption" => {
-                let (lang, on) = arg.split_once(':').unwrap_or((arg, "on"));
-                self.dialogs.captions_toggle(app, window, lang, on != "off");
-            }
-            "caption-set" => {
-                let (lang, text) = arg.split_once(':').unwrap_or((arg, ""));
-                self.dialogs.caption_text(app, lang, text);
-            }
             // The Add menu, hanging from + under Sources (as a click opens it).
             "add-menu" => {
                 let ui = window.global::<Ui>();

@@ -45,6 +45,42 @@ impl FaceBox {
     }
 }
 
+/// One normalized YuNet landmark.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FacePoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// The five YuNet facial landmarks (right eye, left eye, nose, right mouth
+/// corner, left mouth corner) in normalized source coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaceLandmarks {
+    pub right_eye: FacePoint,
+    pub left_eye: FacePoint,
+    pub nose: FacePoint,
+    pub right_mouth: FacePoint,
+    pub left_mouth: FacePoint,
+}
+
+impl FaceLandmarks {
+    /// The head's horizontal center: the midpoint between the eyes. Unlike
+    /// the detection box, this stays centered when the speaker turns
+    /// sideways, because YuNet's box slides toward the visible side of the
+    /// face while the eyes remain on the head. The vertical center follows
+    /// the box, which already covers eyes to chin.
+    pub fn center(&self, bbox: &FaceBox) -> (f32, f32) {
+        let (box_x, box_y) = bbox.center();
+        let eye_x = (self.right_eye.x + self.left_eye.x) * 0.5;
+        let cx = if eye_x.is_finite() {
+            eye_x.clamp(bbox.x, bbox.x + bbox.width)
+        } else {
+            box_x
+        };
+        (cx, box_y)
+    }
+}
+
 fn intersection(a: &FaceBox, b: &FaceBox) -> f32 {
     let x1 = a.x.max(b.x);
     let y1 = a.y.max(b.y);
@@ -63,6 +99,8 @@ fn iou(a: &FaceBox, b: &FaceBox) -> f32 {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FaceState {
     pub bbox: Option<FaceBox>,
+    /// Crop center from the landmarks (falls back to the box center).
+    pub center: Option<(f32, f32)>,
     pub score: f32,
     pub last_seen: Option<Instant>,
 }
@@ -91,13 +129,21 @@ impl FaceTracker {
                     let Some(loaded) = model.as_mut() else {
                         continue;
                     };
-                    let Some((bbox, score)) = detect(loaded, &bgra, threshold) else {
+                    let Some((bbox, landmarks, score)) = detect(loaded, &bgra, threshold) else {
+                        let mut latest = worker_state.lock();
+                        latest.bbox = None;
+                        latest.center = None;
+                        latest.score = 0.0;
+                        latest.last_seen = None;
+                        drop(latest);
                         publish(&source, &data, None, 0.0);
                         continue;
                     };
+                    let center = landmarks.center(&bbox);
                     {
                         let mut latest = worker_state.lock();
                         latest.bbox = Some(bbox);
+                        latest.center = Some(center);
                         latest.score = score;
                         latest.last_seen = Some(Instant::now());
                     }
@@ -150,7 +196,11 @@ fn load_model() -> TractResult<impl Runnable> {
         .into_runnable()
 }
 
-fn detect(model: &mut impl Runnable, bgra: &[u8], threshold: f32) -> Option<(FaceBox, f32)> {
+fn detect(
+    model: &mut impl Runnable,
+    bgra: &[u8],
+    threshold: f32,
+) -> Option<(FaceBox, FaceLandmarks, f32)> {
     if bgra.len() < INPUT_WIDTH * INPUT_HEIGHT * 4 {
         return None;
     }
@@ -178,7 +228,8 @@ fn detect(model: &mut impl Runnable, bgra: &[u8], threshold: f32) -> Option<(Fac
     let cls = [floats(0)?, floats(1)?, floats(2)?];
     let obj = [floats(3)?, floats(4)?, floats(5)?];
     let bbox = [floats(6)?, floats(7)?, floats(8)?];
-    let mut candidates: Vec<(FaceBox, f32)> = Vec::new();
+    let kps = [floats(9)?, floats(10)?, floats(11)?];
+    let mut candidates: Vec<(FaceBox, FaceLandmarks, f32)> = Vec::new();
     for (level, stride) in STRIDES.into_iter().enumerate() {
         let cols = INPUT_WIDTH / stride;
         let rows = INPUT_HEIGHT / stride;
@@ -188,6 +239,7 @@ fn detect(model: &mut impl Runnable, bgra: &[u8], threshold: f32) -> Option<(Fac
                 if index >= cls[level].len()
                     || index >= obj[level].len()
                     || index * 4 + 3 >= bbox[level].len()
+                    || index * 10 + 9 >= kps[level].len()
                 {
                     continue;
                 }
@@ -209,18 +261,34 @@ fn detect(model: &mut impl Runnable, bgra: &[u8], threshold: f32) -> Option<(Fac
                     width: (width / INPUT_WIDTH as f32).clamp(0.0, 1.0),
                     height: (height / INPUT_HEIGHT as f32).clamp(0.0, 1.0),
                 };
+                let mut points = [FacePoint::default(); 5];
+                for (point, slot) in points.iter_mut().enumerate() {
+                    *slot = FacePoint {
+                        x: (col as f32 + kps[level][index * 10 + point * 2]) * stride as f32
+                            / INPUT_WIDTH as f32,
+                        y: (row as f32 + kps[level][index * 10 + point * 2 + 1]) * stride as f32
+                            / INPUT_HEIGHT as f32,
+                    };
+                }
+                let landmarks = FaceLandmarks {
+                    right_eye: points[0],
+                    left_eye: points[1],
+                    nose: points[2],
+                    right_mouth: points[3],
+                    left_mouth: points[4],
+                };
                 if boxed.width > 0.0 && boxed.height > 0.0 {
-                    candidates.push((boxed, score));
+                    candidates.push((boxed, landmarks, score));
                 }
             }
         }
     }
-    candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let mut kept: Vec<(FaceBox, f32)> = Vec::new();
+    candidates.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    let mut kept: Vec<(FaceBox, FaceLandmarks, f32)> = Vec::new();
     for candidate in candidates {
         if kept
             .iter()
-            .all(|(boxed, _)| iou(boxed, &candidate.0) < NMS_IOU)
+            .all(|(boxed, _, _)| iou(boxed, &candidate.0) < NMS_IOU)
         {
             kept.push(candidate);
             if kept.len() >= 8 {
@@ -231,8 +299,8 @@ fn detect(model: &mut impl Runnable, bgra: &[u8], threshold: f32) -> Option<(Fac
     // Choose the largest face among the strong detections. For one speaker
     // this is the primary face; a small background face does not steal the crop.
     kept.into_iter().max_by(|a, b| {
-        (a.0.area() * a.1)
-            .partial_cmp(&(b.0.area() * b.1))
+        (a.0.area() * a.2)
+            .partial_cmp(&(b.0.area() * b.2))
             .unwrap_or(std::cmp::Ordering::Equal)
     })
 }
@@ -261,11 +329,44 @@ mod tests {
             }
         }
         let mut model = load_model().expect("YuNet loads in tract");
-        let (face, score) = detect(&mut model, &bgra, 0.6).expect("face detected");
+        let (face, landmarks, score) = detect(&mut model, &bgra, 0.6).expect("face detected");
         assert!(score > 0.7, "score {score}");
         assert!(face.width > 0.15 && face.height > 0.25, "box {face:?}");
-        let (cx, cy) = face.center();
+        let (cx, cy) = landmarks.center(&face);
         assert!((0.35..=0.65).contains(&cx), "center x {cx}");
         assert!((0.3..=0.75).contains(&cy), "center y {cy}");
+        assert!(
+            landmarks.right_eye.y < landmarks.right_mouth.y,
+            "landmarks {landmarks:?}"
+        );
+        assert!(
+            landmarks.left_eye.y < landmarks.left_mouth.y,
+            "landmarks {landmarks:?}"
+        );
+    }
+
+    #[test]
+    fn landmark_center_stays_centered_when_the_box_shifts_in_profile() {
+        let bbox = FaceBox {
+            x: 0.20,
+            y: 0.25,
+            width: 0.30,
+            height: 0.45,
+        };
+        let landmarks = FaceLandmarks {
+            right_eye: FacePoint { x: 0.40, y: 0.38 },
+            left_eye: FacePoint { x: 0.50, y: 0.38 },
+            nose: FacePoint { x: 0.47, y: 0.47 },
+            right_mouth: FacePoint { x: 0.41, y: 0.58 },
+            left_mouth: FacePoint { x: 0.49, y: 0.58 },
+        };
+        let (cx, cy) = landmarks.center(&bbox);
+        assert!(
+            (cx - 0.45).abs() < 0.001,
+            "eye center {cx} vs box {}",
+            bbox.center().0
+        );
+        assert_eq!(cy, bbox.center().1);
+        assert!(cx > bbox.center().0 + 0.05);
     }
 }

@@ -345,7 +345,11 @@ fn spectrum(in: Varyings) -> @location(0) vec4<f32> {
     let t = clamp((radius - inner) / max(length_max, 1e-4), 0.0, 1.0);
     let tint = mix(p[2], p[3], t);
     let alpha = clamp(radial * angular + ring * p[1].y, 0.0, 1.0) * p[4].x;
-    return vec4<f32>(tint.rgb * alpha, alpha);
+    // Overlay the bars on the input picture: a transparent input (a colour
+    // source like the ring bubble) yields only the bars, while a camera or
+    // face-cropped circle keeps its picture underneath.
+    let base = textureSampleLevel(input, smp, in.uv, 0.0);
+    return vec4<f32>(tint.rgb * alpha, alpha) + base * (1.0 - alpha);
 }
 
 // Keep the person and remove the background using the live mask in
@@ -1058,7 +1062,7 @@ impl Filters {
                 now.duration_since(seen) <= Duration::from_millis(u64::from(entry.hold_ms))
             })
         });
-        let goal = face_crop_target(bbox, entry.face_fraction, size);
+        let goal = face_crop_target_at(bbox, state.center, entry.face_fraction, size);
         let (target, locked) = stabilize_face_target(
             entry.mode,
             entry.target,
@@ -1075,7 +1079,12 @@ impl Filters {
             now.duration_since(last).as_secs_f32().clamp(0.001, 0.25)
         });
         entry.last_frame = Some(now);
-        let alpha = 1.0 - (1.0 - entry.smoothing).clamp(0.0, 1.0).powf(dt * 30.0);
+        let tau = face_crop_time_constant(
+            entry.mode,
+            entry.smoothing,
+            face_crop_error(entry.current, target),
+        );
+        let alpha = 1.0 - (-dt / tau).exp();
         for (slot, goal) in entry.current.iter_mut().zip(target) {
             let next = *slot + (goal - *slot) * alpha;
             // Settle exactly on the target so a still face stops moving
@@ -2568,9 +2577,10 @@ fn hue_rotation(degrees: f32) -> [[f32; 4]; 3] {
 
 /// Draw `frame` into a small BGRA texture, copy it to a mappable buffer,
 /// and start an asynchronous map. The caller polls later.
-/// The crop target after tracking-mode stability rules: `follow` keeps the
-/// current target until the face moves more than `deadband` (a fraction of
-/// the frame) in center or zoom, while `locked` fixes the first face crop.
+/// The crop target after tracking-mode stability rules: `sitting` and
+/// `standing` keep the current target until the face moves more than
+/// `deadband` (a fraction of the frame) in center or zoom, while `locked`
+/// fixes the first face crop.
 fn stabilize_face_target(
     mode: FaceCropMode,
     target: [f32; 4],
@@ -2581,7 +2591,7 @@ fn stabilize_face_target(
     force: bool,
 ) -> ([f32; 4], bool) {
     match mode {
-        FaceCropMode::Follow => {
+        FaceCropMode::Sitting | FaceCropMode::Standing => {
             if force || face_target_moved(target, goal, deadband) {
                 (goal, false)
             } else {
@@ -2612,23 +2622,70 @@ fn face_target_moved(target: [f32; 4], goal: [f32; 4], deadband: f32) -> bool {
         || (goal[2] - target[2]).abs() > deadband
 }
 
+/// Distance between two crop rectangles in normalized frame fractions:
+/// the largest of the center shift and zoom change.
+fn face_crop_error(current: [f32; 4], target: [f32; 4]) -> f32 {
+    let center = |r: [f32; 4]| (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+    let (cx, cy) = center(current);
+    let (tx, ty) = center(target);
+    (tx - cx)
+        .abs()
+        .max((ty - cy).abs())
+        .max((target[2] - current[2]).abs())
+        .max((target[3] - current[3]).abs())
+}
+
+/// Time constant in seconds for easing from `smoothing` at 30 fps. Smaller
+/// `smoothing` values mean a slower, smoother response.
+fn face_base_tau(smoothing: f32) -> f32 {
+    let s = smoothing.clamp(0.01, 0.99);
+    (-1.0 / (30.0 * (1.0 - s).ln())).clamp(0.02, 4.0)
+}
+
+/// How slowly the crop should move toward its target. Sitting is deliberately
+/// relaxed: a movement of 1% of the frame takes seconds, while a larger
+/// posture shift still converges smoothly. Standing is responsive but still
+/// slows down for tiny movements.
+fn face_crop_time_constant(mode: FaceCropMode, smoothing: f32, movement: f32) -> f32 {
+    let base = face_base_tau(smoothing);
+    let m = movement.max(0.005);
+    let gain = match mode {
+        FaceCropMode::Sitting => (0.50 / m).clamp(2.0, 40.0),
+        FaceCropMode::Standing => (0.08 / m).clamp(0.5, 4.0),
+        FaceCropMode::Locked => 1.0,
+    };
+    (base * gain).clamp(0.02, 8.0)
+}
+
 /// An aspect-preserving zoom in normalized source coordinates around
 /// `bbox`: both normalized sides are equal, so the source-shaped output
 /// texture keeps the source aspect ratio. Without a face, the whole frame is used.
-fn face_crop_target(bbox: Option<FaceBox>, face_fraction: f32, _size: (u32, u32)) -> [f32; 4] {
+#[cfg(test)]
+fn face_crop_target(bbox: Option<FaceBox>, face_fraction: f32, size: (u32, u32)) -> [f32; 4] {
+    face_crop_target_at(bbox, None, face_fraction, size)
+}
+
+/// Like [`face_crop_target`], centered on the landmark-derived `center`
+/// when available (so sideways faces stay centered), else the box center.
+fn face_crop_target_at(
+    bbox: Option<FaceBox>,
+    center: Option<(f32, f32)>,
+    face_fraction: f32,
+    size: (u32, u32),
+) -> [f32; 4] {
     let Some(bbox) = bbox else {
         return [0.0, 0.0, 1.0, 1.0];
     };
     let fraction = face_fraction.clamp(0.1, 0.9);
     // Normalized height such that the face fills `fraction` of output height.
     // The face width in height units keeps very wide detections inside too.
-    let (width, height) = _size;
+    let (width, height) = size;
     let aspect = width.max(1) as f32 / height.max(1) as f32;
     let width_in_height = bbox.width * aspect;
     let zoom = (bbox.height / fraction)
         .max(width_in_height)
         .clamp(0.02, 1.0);
-    let (cx, cy) = bbox.center();
+    let (cx, cy) = center.unwrap_or_else(|| bbox.center());
     let left = (cx - zoom * 0.5).clamp(0.0, 1.0 - zoom);
     let top = (cy - zoom * 0.5).clamp(0.0, 1.0 - zoom);
     [left, top, zoom, zoom]
@@ -2772,7 +2829,7 @@ mod tests {
     }
 
     #[test]
-    fn face_crop_deadband_ignores_small_detector_jitter() {
+    fn face_crop_sitting_mode_ignores_small_detector_jitter() {
         let base = FaceBox {
             x: 0.35,
             y: 0.25,
@@ -2781,7 +2838,7 @@ mod tests {
         };
         let goal = face_crop_target(Some(base), 0.6, (1280, 720));
         let (target, locked) = stabilize_face_target(
-            FaceCropMode::Follow,
+            FaceCropMode::Sitting,
             [0.0, 0.0, 1.0, 1.0],
             false,
             goal,
@@ -2803,7 +2860,7 @@ mod tests {
             };
             let noisy_goal = face_crop_target(Some(noisy), 0.6, (1280, 720));
             let (next, _) = stabilize_face_target(
-                FaceCropMode::Follow,
+                FaceCropMode::Sitting,
                 target,
                 locked,
                 noisy_goal,
@@ -2819,7 +2876,7 @@ mod tests {
         };
         let moved_goal = face_crop_target(Some(moved), 0.6, (1280, 720));
         let (next, _) = stabilize_face_target(
-            FaceCropMode::Follow,
+            FaceCropMode::Sitting,
             target,
             locked,
             moved_goal,
@@ -2829,8 +2886,15 @@ mod tests {
         );
         assert_eq!(next, moved_goal);
         // A changed face fraction applies inside the deadband.
-        let (forced, _) =
-            stabilize_face_target(FaceCropMode::Follow, target, locked, goal, true, 0.03, true);
+        let (forced, _) = stabilize_face_target(
+            FaceCropMode::Sitting,
+            target,
+            locked,
+            goal,
+            true,
+            0.03,
+            true,
+        );
         assert_eq!(forced, goal);
     }
 
@@ -2879,6 +2943,44 @@ mod tests {
         );
         assert_eq!(target, goal);
         assert!(locked);
+    }
+
+    #[test]
+    fn face_crop_sitting_is_slower_than_standing_and_scales_with_movement() {
+        let small = face_crop_time_constant(FaceCropMode::Sitting, 0.2, 0.01);
+        let medium = face_crop_time_constant(FaceCropMode::Sitting, 0.2, 0.04);
+        let large = face_crop_time_constant(FaceCropMode::Sitting, 0.2, 0.20);
+        assert!(
+            small > 2.0,
+            "small sitting movement should take seconds: {small}"
+        );
+        assert!(small > medium && medium > large, "{small} {medium} {large}");
+        let standing_small = face_crop_time_constant(FaceCropMode::Standing, 0.2, 0.01);
+        let standing_large = face_crop_time_constant(FaceCropMode::Standing, 0.2, 0.20);
+        assert!(standing_small < small, "{standing_small} < {small}");
+        assert!(
+            standing_large < standing_small,
+            "{standing_large} < {standing_small}"
+        );
+        assert!(
+            face_crop_time_constant(FaceCropMode::Locked, 0.2, 0.2) < 1.0,
+            "locked uses the base smoothing"
+        );
+    }
+
+    #[test]
+    fn face_crop_center_uses_landmark_center_when_given() {
+        let bbox = FaceBox {
+            x: 0.30,
+            y: 0.30,
+            width: 0.15,
+            height: 0.20,
+        };
+        let boxed = face_crop_target_at(Some(bbox), None, 0.4, (1280, 720));
+        let centered = face_crop_target_at(Some(bbox), Some((0.45, 0.40)), 0.4, (1280, 720));
+        let center_x = |r: [f32; 4]| r[0] + r[2] * 0.5;
+        assert!((center_x(centered) - 0.45).abs() < 0.001);
+        assert!(center_x(centered) > center_x(boxed) + 0.05);
     }
 
     #[test]

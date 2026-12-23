@@ -225,34 +225,6 @@ export global SourcesArea {
     in property <[DropdownOption]> align-options;
     in property <[DropdownOption]> fit-options;
 
-    // ---- Edit Transform → Effects: the selected item's video source or
-    // nested scene filters, the chosen one and its settings form.
-    in property <bool> transform-has-effects;
-    in property <string> transform-effects-name;
-    in property <[FilterRow]> transform-filters;
-    in property <string> transform-filter-key;
-    in property <string> transform-filter-heading;
-    in property <bool> transform-filter-off;
-    in property <int> transform-filter-index: -1;
-    in property <int> transform-filter-count;
-    in property <[FormGroup]> transform-filter-form;
-
-    // ---- Edit Transform → Subtitles: the scene being edited's caption
-    // items (caption.en and caption.id), their visibility, style and the
-    // data values they show.
-    in property <string> transform-scene-name;
-    in-out property <bool> captions-en-visible;
-    in-out property <bool> captions-id-visible;
-    in property <bool> captions-en-item;
-    in property <bool> captions-id-item;
-    in-out property <string> caption-en-text;
-    in-out property <string> caption-id-text;
-    in property <float> caption-size: 32;
-    in property <string> caption-color;
-    in property <color> caption-swatch;
-    in property <string> caption-background;
-    in property <color> caption-background-swatch;
-
     // ---- Choose screens and windows ("choose-screens")
     in property <[UnchosenRow]> unchosen;
     // The source whose sharing dialog is open ("" for none; one at a time).
@@ -317,17 +289,4 @@ export global SourcesArea {
     callback rename-accept();
 
     callback transform-pick-color(string, string);
-    // Edit Transform → Effects: choose, turn on/off, add (menu anchor),
-    // remove, reorder, reset the chosen effect to its defaults.
-    callback transform-filter-select(string);
-    callback transform-filter-toggle(string, bool);
-    callback transform-filter-add(length, length, length, length);
-    callback transform-filter-remove(string);
-    callback transform-filter-move(string, int);
-    callback transform-filter-defaults();
-    // Edit Transform → Subtitles: show/hide (adding the item if absent),
-    // remove, and set a caption data key's text now.
-    callback captions-toggle(string, bool);
-    callback captions-remove(string);
-    callback caption-text(string, string);
 }

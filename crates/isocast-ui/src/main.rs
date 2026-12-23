@@ -69,6 +69,7 @@ mod quit;
 // Filters, Transition Properties) move onto it next.
 #[allow(dead_code)]
 mod session;
+mod subtitles;
 mod toasts;
 mod update;
 #[cfg(any(target_os = "macos", windows))]

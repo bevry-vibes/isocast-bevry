@@ -45,7 +45,7 @@ mod program;
 pub(crate) use program::CanvasPasses;
 pub mod recovery;
 mod scene_feeds;
-mod scenes;
+pub(crate) mod scenes;
 mod shared_frames;
 mod tap;
 mod timings;

@@ -252,6 +252,9 @@ fn stop_and_quit(app: &Rc<App>) {
 }
 
 fn leave() {
+    if let Some(app) = APP.with(|a| a.borrow().upgrade()) {
+        app.subtitles.stop();
+    }
     LEAVING.with(|l| l.set(true));
     let _ = slint::quit_event_loop();
 }

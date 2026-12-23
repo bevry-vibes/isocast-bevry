@@ -810,7 +810,7 @@ impl Check for RenderDelay {
     }
 }
 
-/// A native human matte backed by PP-HumanSeg.
+/// A native human matte backed by MODNet (default) or PP-HumanSeg.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MatteFilter {
     /// Detections per second, 1 to 30.
@@ -883,7 +883,7 @@ impl Check for MatteFilter {
 /// A native face-following crop driven by the YuNet detector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FaceCropFilter {
-    /// How the crop follows the face: `follow` moves smoothly in a deadband (default), `locked` keeps the first crop once a face is found.
+    /// How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found. Older setups using `follow` load as `sitting`.
     #[serde(default)]
     pub mode: FaceCropMode,
     /// Fraction of the output height the detected face box should fill, 0.1 to 0.9.
@@ -910,9 +910,12 @@ pub struct FaceCropFilter {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FaceCropMode {
-    /// Follow the face smoothly, ignoring detector movements below the deadband.
+    /// Very relaxed follow for a seated speaker: small movements are corrected over seconds, and larger movements are still caught smoothly. Older `follow` setups load as `sitting`.
     #[default]
-    Follow,
+    #[serde(alias = "follow")]
+    Sitting,
+    /// Responsive follow for a standing or moving speaker: small movements ease in under a second and larger movements are tracked quickly.
+    Standing,
     /// Keep the first crop once a face is found; the crop stays still even if the face moves or is lost.
     Locked,
 }
@@ -939,7 +942,7 @@ fn face_hold_ms() -> u32 {
 impl Default for FaceCropFilter {
     fn default() -> Self {
         Self {
-            mode: FaceCropMode::Follow,
+            mode: FaceCropMode::Sitting,
             face_fraction: face_fraction(),
             threshold: face_threshold(),
             detect_fps: face_detect_fps(),
@@ -968,7 +971,9 @@ impl Check for FaceCropFilter {
     }
 }
 
-/// A live circular audio spectrum drawn from the mixer's FFT bands.
+/// A live circular audio spectrum drawn from the mixer's FFT bands,
+/// overlaid on the source's picture. On a transparent colour source only
+/// the bars show; on a camera or face crop the picture stays beneath them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SpectrumFilter {
     /// Source id whose audio drives the bars, or "program" for the program mix.
@@ -1379,9 +1384,31 @@ mod tests {
         let FilterKind::FaceCrop(face) = filter.kind else {
             panic!("expected a face crop filter");
         };
-        assert_eq!(face.mode, FaceCropMode::Follow);
+        assert_eq!(face.mode, FaceCropMode::Sitting);
         assert_eq!(face.deadband, 0.03);
         assert_eq!(face.detect_fps, 8);
         assert_eq!(face.smoothing, 0.12);
+    }
+
+    #[test]
+    fn legacy_face_crop_follow_mode_loads_as_sitting() {
+        let filter: Filter = serde_json::from_value(serde_json::json!({
+            "kind": "face_crop",
+            "mode": "follow"
+        }))
+        .unwrap();
+        let FilterKind::FaceCrop(face) = filter.kind else {
+            panic!("expected a face crop filter");
+        };
+        assert_eq!(face.mode, FaceCropMode::Sitting);
+        for mode in [
+            FaceCropMode::Sitting,
+            FaceCropMode::Standing,
+            FaceCropMode::Locked,
+        ] {
+            let roundtrip: FaceCropMode =
+                serde_json::from_value(serde_json::to_value(mode).unwrap()).unwrap();
+            assert_eq!(roundtrip, mode);
+        }
     }
 }

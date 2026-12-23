@@ -53,6 +53,7 @@ fn word(w: &str) -> &str {
         "fps" => "frame rate",
         "url" => "address",
         "css" => "CSS",
+        "asr" => "ASR",
         "id" => "ID",
         "lut" => "LUT",
         "rgb" => "RGB",

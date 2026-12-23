@@ -113,8 +113,17 @@ fn enum_option_label(field: &str, value: &str) -> String {
     match (field, value) {
         ("backend", "modnet") => "MODNet (realtime)".into(),
         ("backend", "pphumanseg") => "PP-HumanSeg (legacy)".into(),
-        ("mode", "follow") => "Follow (stable)".into(),
+        ("mode", "sitting") => "Sitting (chill)".into(),
+        ("mode", "standing") => "Standing (responsive)".into(),
         ("mode", "locked") => "Locked (still)".into(),
+        ("asr_engine", "whisper") => "Whisper small.en (default, fast)".into(),
+        ("asr_engine", "trelis") => {
+            "Trelis streaming-transcription-1 (slow model load, 20 languages)".into()
+        }
+        ("translator_backend", "opus") => "OPUS-MT (default, fast)".into(),
+        ("translator_backend", "foundation") => "Apple Foundation Models (slower, cleaner)".into(),
+        ("source_language" | "target_language", "en") => "English".into(),
+        ("source_language" | "target_language", "id") => "Indonesian".into(),
         _ => humanize(value),
     }
 }

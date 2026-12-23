@@ -238,6 +238,7 @@ impl Mixer {
                     gain_db: audio.gain_db as f32,
                     muted: audio.muted,
                     mono: audio.mono,
+                    follow_scene: audio.follow_scene,
                     balance: audio.balance as f32,
                     balance_text: balance_text(audio.balance).into(),
                     offset_ms: audio.offset_ms as f32,
@@ -748,6 +749,12 @@ impl Area for Mixer {
             &app,
             id,
             json!({ "mono": on }),
+            EditOptions::default()
+        ));
+        on!(on_set_follow_scene, |app, id, on: bool| set_audio(
+            &app,
+            id,
+            json!({ "follow_scene": on }),
             EditOptions::default()
         ));
         on!(on_balance_moved, |app, id, b: f32| set_audio(
