@@ -8,6 +8,6 @@
 
 The bundled copy is used when a `matte` filter sets `backend = "modnet"`. The engine resamples the 16:9 content rows to its 192×192 mask texture. Input dimensions stay multiples of 32; letterboxing preserves the 16:9 source aspect ratio. MODNet is the default matte backend (realtime, fps 30, temporal 1.0); PP-HumanSeg remains available as the legacy `backend = "pphumanseg"`.
 
-Runtime: the engine first starts a persistent Python helper (`sidecar/apple/modnet_onnx_service.py`) through `uv run --with onnxruntime --with numpy`, which ran warm inference in about 33 ms on the M1 (cold start plus first mask 257 ms at the earlier 224x128 probe size). If `uv` or ONNX Runtime is unavailable, it falls back to tract. Capture is 320×192 with 16:9 content letterboxed, so the person's aspect ratio is preserved.
+Runtime: the engine first starts a persistent Python helper (`sidecar/apple/modnet_onnx_service.py`) through `uv run --with onnxruntime --with numpy`, which ran warm inference in about 33 ms on the M1 and 22.6 ms at 320x192 on the Framework 13 Fedora x86-64 CPU (cold 627 ms and 1743 ms under load). If `uv` or ONNX Runtime is unavailable, it falls back to tract. Capture is 320×192 with 16:9 content letterboxed, so the person's aspect ratio is preserved.
 
 See `LICENSE` in this folder for the Apache-2.0 terms from the original repository.

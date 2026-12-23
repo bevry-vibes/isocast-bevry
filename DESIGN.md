@@ -2,7 +2,7 @@ Assisted-by: OpenCode · DeepSeek V4.1 Flash <opencode-opencodego-deepseekv41fla
 
 # DESIGN.md — Isocast Speaker Stage (Bevry fork)
 
-**Status:** evergreen design reference · last revised 2026-12-23 · fork of <https://github.com/anomalyco/isocast>
+**Status:** evergreen design reference · last revised 2026-12-24 · fork of <https://github.com/anomalyco/isocast>
 
 This document records what is true now, why it is true, and what would make the fork revisit a decision. It is not a changelog. Dated work lives in [`.plans/`](.plans/).
 
@@ -139,6 +139,9 @@ The fork therefore adds small engine modules, one feature per slice:
 - **2026-12-23:** Live dubbing default moved to the open-weight path: ArboTTS Nina/Omar v3 (MIT frontend vendored under `sidecar/tts/arbotts`, Apache-2.0 weights downloaded once and SHA-256 checked) via a persistent helper. Warm synthesis is 29–405 ms instead of `say`'s 0.9–1.8 s; Whisper multilingual transcription of generated clips matched Nina 4/5 sentences vs `say` 2/5. Startup pre-warm avoids a cold first-clip lag, and a queued dubbing worker waits for the current clip on a dub source to finish (`clip + 50 ms`) before patching the next, so later utterances no longer truncate earlier translations. macOS `say` and Siri remain optional comparisons.
 - Isocast browser sources cost about 40% of one core at 1080p30 on M2 in upstream tests. Native FFT, WGSL spectrum, and bound text are the default path.
 - Shared frames are outbound only in stock Isocast. A reverse frame-injection path is not available today.
+- **2026-12-24:** The fork now runs on Fedora 45 x86-64 (Framework 13, Ryzen 5 7640U, Radeon 760M RADV, 14.9 GiB reported RAM, no CUDA). The sidecar uses `ffmpeg` when macOS `afconvert`/`avconvert` are absent, resolves non-macOS model/work paths under `~/.cache/isocast` (or `ISOCAST_CACHE_DIR` and per-model env overrides), defaults Trelis device to `auto` (CUDA, then MPS, then CPU) with bf16 auto dtype on CPU/CUDA, hides and rejects macOS-only engines (`say`, Siri, Apple Foundation Models) on Linux, and resolves the CLI from `ISOCAST_BIN`, the repo/target build, or `PATH`. Measured release runs: 1080p30 floating effects and MODNet/PP-HumanSeg full scenes gave 270 frames/file with 0 drops in 9 s; live Whisper + OPUS-MT + ArboTTS ran 15 s with 0 drops and 5 dub clips (the last truncated by the slower ~2.3 s CPU ASR); shared-mic ECAPA attributed 8 utterances correctly with 478 frames and 2 dropped frames in 16 s. The CPU is slower than M1 for Whisper ASR and faster for the MODNet helper (22.6 ms warm) and Tiron CPU bf16 (1.52× realtime).
+- **2026-12-24:** The Trelis streaming ASR loader was OOM-killed on the 16 GB Fedora machine because it built a float32 model and held a second state-dict copy. It now constructs the model on the PyTorch meta device and assigns bf16 weights directly, then rebuilds the non-persistent positional/RoPE buffers; peak RSS dropped to 5.4 GB and load to 4.6 s.
+- **2026-12-24:** Linux-only and CPU trials: Trelis voice-isolator (x86-64 Linux ELF) loads in 0.12 s and runs at RTF 0.034 (~29× realtime), but is not integrated; Trelis TTS 1 and 2 run on CPU bf16 at 2.7× and 3.2× slower than realtime; Tiron batch diarization runs at 1.52× realtime on CPU bf16; Voxtral Realtime Q4_K_M via voxtral.cpp runs 1.5× slower than realtime on CPU (Vulkan decoder segfaults on RADV); dodo MicroMatte-v3 WebGPU reaches 55.6 fps pipelined on the Radeon 760M. See `docs/model-trials.md`.
 
 ## 5. Decision register
 
@@ -161,6 +164,7 @@ The fork therefore adds small engine modules, one feature per slice:
 - Refine MODNet matte edges further and compare additional open-weight face, matte, ASR, MT, and TTS models.
 - Measure long-duration (10–15 minute) release CPU/memory and thermal behavior with the live pipeline; short clip runs are recorded, long runs are **unmeasured**.
 - Test Isocast Virtual Camera and OBS 33.0.3 compatibility only if needed later.
+- **2026-12-24:** Fedora follow-ups: build and verify `isocast-ui` and `isocast-browser`; improve CPU Whisper latency (about 2.0–2.3 s/utterance versus M1 0.4–0.8 s) and shared-mic frame budget (2 of 480 frames dropped in one 16 s run); decide whether to integrate Trelis voice-isolator as an optional pre-ASR filter, a dodo WebGPU matte path, or Voxtral GGUF (trial only; Voxtral and TTS options lack Indonesian).
 
 
 - **2026-12-23:** Background removal is realtime and clean or it is a failure (owner rule). The asynchronous MODNet mask lagged the live frame by a few frames, so fast head turns exposed poster/wall patches. The matte filter now copies frames into a bounded per-source ring, tags each capture with a sequence number, uploads a mask only when its matching frame is in the ring, and renders that paired delayed frame so mask and picture always line up. Sampled multi-full frames through motion are clean with 0 drops; exact added latency is unmeasured (a few frames at 30 fps). The rejected Apple Vision matte backend, helper, benchmark, and comparison images were removed; protocol matte defaults are now modnet, 30 fps, temporal 1.0.

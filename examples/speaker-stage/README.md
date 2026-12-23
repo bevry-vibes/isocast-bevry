@@ -25,6 +25,8 @@ The first short recording can use:
 /Users/balupton/.cargo/target/debug/isocast start --seconds 5 --folder <SCRATCH_VOLUME>/Projects/isocast/recordings
 ```
 
+On Linux/Fedora, build the release binaries with `cargo build --locked --release -p isocast-cli -p isocast-daemon -p isocast-media`, export `ISOCAST_SOCKET` and `ISOCAST_SETUP`, and use `~/.cargo/target/release/isocast` (or `target/release/isocast`). The sidecar defaults to `~/.cache/isocast/models/` and uses `ffmpeg` when `afconvert`/`avconvert` are absent. See [docs/options-and-hardware.md](../../docs/options-and-hardware.md#framework-13-running-fedora-measured-2026-12-24) for measured Fedora results.
+
 Run the avatar fallback watcher to show a centered avatar when `stage.face.<source>.found` becomes false:
 
 ```sh

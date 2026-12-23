@@ -1,6 +1,6 @@
 # Alternate model trials (2026-12-23)
 
-This page records the models and repositories trialled alongside the implemented defaults. All measurements are on the target M1 Mac mini (16 GB) unless stated. For the full option matrix, realtime hardware floor, and Framework 13 Fedora checklist, see [options-and-hardware.md](options-and-hardware.md).
+This page records the models and repositories trialled alongside the implemented defaults. Measurements are on the target M1 Mac mini (16 GB) unless marked Fedora. The Framework 13 Fedora 45 machine is AMD Ryzen 5 7640U (6 cores, 12 threads, AVX-512 and AVX512-BF16), Radeon 760M integrated graphics (RADV PHOENIX Vulkan), 14.9 GiB reported RAM, no CUDA. For the full option matrix, realtime hardware floor, and Fedora measurements, see [options-and-hardware.md](options-and-hardware.md).
 
 ## BreadGenie/dodo (MicroMatte-v3)
 
@@ -49,3 +49,44 @@ Result: neither Voxtral ASR model is integrated or listed in the model pickers. 
   - The dialect token and bf16 matter: generic `English` with fp32 was roughly 2–3× slower than dialect-token bf16. Even the best configuration is 2.5–3.6× slower than realtime on this M1.
 - Comparison: Trelis TTS 1 (`streaming-text-to-speech-1`) loads in 6.54 s and synthesizes 2.40 s in 10.29 s (4.3× realtime). TTS 2 loads ~3× longer (20.6–20.9 s), synthesizes the short clip in 5.79 s for 2.32 s (2.5×), and uses ~1 GB RSS. Synthesis is faster, load is slower, and both are non-realtime and lack Indonesian. ArboTTS remains the live default (255–831 ms load, 29–405 ms per clip, Indonesian).
 - Decision: trialed, not integrated into `speak`, dubbing, or the pickers. It is Apache-2.0 and usable offline directly via `qwen-tts` (prefer MPS bf16 plus a matching regional dialect token), but the local path has no streaming runtime and is slower than realtime, has no Indonesian, and adds 3.86 GB of weights plus a 20+ s load. Revisit if Trelis publishes a local streaming runtime or adds Indonesian.
+
+## Fedora x86-64 Linux trials (2026-12-24)
+
+These trials ran on the Framework 13 Fedora 45 machine (AMD Ryzen 5 7640U, 6 cores / 12 threads, AVX-512 and AVX512-BF16, Radeon 760M RADV Vulkan, 14.9 GiB reported RAM, no CUDA). Models and tools stay outside the repository under `~/.cache/isocast/`. Runs used `systemd-run --user --scope -p MemoryMax=...` to bound memory on the 16 GB machine.
+
+### Trelis/voice-isolator (x86-64 Linux native)
+
+- Model: https://huggingface.co/Trelis/voice-isolator (Apache-2.0, 14.99 MB `libweya_nc.so` and 8.55 MB `voice-isolator.tar.gz`, `manifest.json` hashes verified). Requires x86-64 Linux glibc; it cannot run on the arm64 macOS M1.
+- Trial: downloaded the model repository and ran `enhance.py` plus the `runtime.HushModel` streaming API with 20 ms chunks (`numpy==2.4.4`, `soundfile==0.13.1`). The 15.0 s Genesis reading clip loaded in 0.118 s and processed in 0.510 s (RTF 0.034, about 29× realtime, 79 MB RSS). The 14.46 s shared-mic conversation processed in 0.518 s (RTF 0.036). The enhanced reading transcript still read: "Alright and this is me moving around while I read the first chapter of Genesis as a test of the audio functionality. So let me just".
+- Result: works well on this CPU (the card lists about 17× realtime on a single 2.6 GHz Xeon thread). It is not integrated into the sidecar: it suppresses background speech/noise but does not identify speakers, and the offline example does not compensate model delay. A future optional pre-ASR filter or shared-mic enhancer is possible. No Indonesian-specific limitation applies because it is language-agnostic enhancement.
+
+### Trelis streaming ASR, TTS, and Tiron on CPU bf16
+
+- `Trelis/streaming-transcription-1` (2.04B, Apache-2.0): the original `load()` built a float32 model before casting and loaded a second state-dict copy, which OOM-killed the process at >9 GB on this 16 GB machine (the systemd scope protected the host). Loading now builds the model on the PyTorch meta device and assigns the bf16 safetensors weights directly (`assign=True`), then rebuilds the two non-persistent positional/RoPE buffers. Peak RSS dropped to 5.4 GB. On a 2.5 s English clip: model load 4.6 s, transcribe 2.85 s, exact text "Hello everyone, welcome to the show." M1 was 122.9 s load including first env + 1.31 s transcribe (or 85.1 s live load + 1.21–2.04 s/utterance). Load is much faster here; per-clip transcribe is about 2.2× slower than M1 MPS fp16.
+- `Trelis/streaming-text-to-speech-1` (Qwen3-TTS 0.6B, Apache-2.0): CPU `bf16` works where M1 MPS fp16 produced non-finite probabilities. On "Hello everyone, welcome to the show.": bf16 load 1.5 s, synthesis 5.4 s for 2.0 s of 48 kHz audio (2.7× realtime), 3.1 GB peak RSS; fp32 load 4.5 s, synthesis 15.7 s for 2.8 s (5.6× realtime), 5.6 GB peak RSS. Multilingual Whisper transcripts matched the text for both. Still not realtime; bf16 is the better CPU setting.
+- `Trelis/streaming-text-to-speech-2` (1.7B CustomVoice, Apache-2.0, trial only): loaded directly with `qwen-tts` on CPU `bf16`, speaker `en-us-female`, language `en-us`, recommended sampling settings. Load 1.44 s; synthesis 11.58 s for 3.6 s of 48 kHz audio (3.2× realtime); 5.1 GB peak RSS; Whisper transcript matched the text. M1 MPS bf16 was 20.6–20.9 s load and 2.5–3.6× realtime. Still buffered, no Indonesian, not integrated.
+- `Trelis/tiron` (Apache-2.0, Whisper-large-v3 based batch diarization): CPU `bf16` on the 14.46 s two-voice fixture gave load 6.5 s, transcribe 9.5 s (1.52× realtime, `realtime_factor=1.52`), 4.3 GB peak RSS, 2 speakers and 5 segments with correct alternating attribution. M1 MPS fp16 was 36.0 s load + 36.5 s for 15.79 s (0.43× realtime). CPU bf16 is about 3.5× faster than M1 MPS at this task, but the batch command still processes the whole recording rather than one live utterance.
+- `Trelis/streaming-multispeaker-transcription-1` and `Trelis/speaker-separation-1`: re-checked model cards on 2026-12-24; both publish hosted APIs and weights, with no local inference runtime code (speaker-separation also names external Nemotron-3-Diarization for voice references). Not runnable locally here and no Indonesian.
+
+### Voxtral Mini 4B Realtime 2602 via GGUF on CPU
+
+- Implementation: cloned https://github.com/andrijdavid/voxtral.cpp (ggml C++ runtime, MIT) and built the CPU backend with `-march=native`; downloaded `andrijdavid/Voxtral-Mini-4B-Realtime-2602-GGUF` Q4_K_M (2.90 GB). This is a new x86-64 Linux path; MLX was Apple-only and previously the M1 used the 4-bit MLX conversion.
+- CPU result (8 threads, `--gpu none`): model load 2.18 s; 8.0 s English clip total 12.15 s processing (encoder 3.43 s, prefill 0.60 s, decode 4.61 s at 41.9 ms/step for 110 steps), 4.4 GB peak RSS. Text: "Alright, and this is me moving around while I read the first chapter." That matches the M1 MLX 4-bit output. It is about 1.5× slower than realtime, versus 3.3× slower on M1 MLX (26.19 s for 8 s), so it is closer but still not realtime. No Indonesian support remains.
+- Vulkan result: rebuilt voxtral.cpp with `-DGGML_VULKAN=ON` (local `glslc`) and ran on the Radeon 760M RADV device. The encoder dropped to 0.64–0.79 s (versus 3.43 s CPU), but the decoder prefill segfaulted with default settings, with cooperative matrix disabled, and with graph fusion/optimization disabled. Not usable on this driver yet.
+- Memory note: a 20 s clip exceeded a 5 GB systemd scope during loading/encoding; peak memory grows with the encoder graph and KV cache. The 8 s run above stayed within 5 GB.
+
+### BreadGenie/dodo MicroMatte-v3 WebGPU
+
+- Previously the M1 trial measured only the Deno/Python CPU reference (1.57–1.73 s/frame) and left the intended WebGPU runtime unmeasured. On this machine, Deno 2.9.8 exposes WebGPU through the Radeon 760M RADV Vulkan adapter (`AMD Radeon 760M Graphics (RADV PHOENIX)`).
+- Trial: imported the dodo TypeScript source directly in Deno, initialized `MicroMatteProvider` on WebGPU with the bundled 2.6 MB FP16 manifest/weights (manifest SHA-256 verified), fed one 320×192 RGBA frame from the Genesis reading fixture, and ran 30 frames. `init` took 15.5 ms; synchronous submit + `onSubmittedWorkDone` per frame averaged 40.7 ms (p50 40.7 ms, p95 42.0 ms, 24.6 fps); queuing 30 frames in one command buffer took 18.0 ms/frame (55.6 fps). Alpha read back from the `rgba16float` output texture had mean 0.268 and 26.5% of pixels above 0.5, so the matte is non-empty. The dodo clone was patched only to allow `COPY_SRC` on the alpha texture for readback; no repository changes.
+- Result: the WebGPU path is realtime on this integrated GPU (pipelined), unlike the 1.57–1.73 s/frame CPU reference. It is still not integrated into the Rust engine (would need a wgpu compute port or an external WebGPU host), and visual quality against MODNet was not compared in this run.
+
+### Haru-4B on Linux
+
+- Cloned https://github.com/higurashi-ai/Haru to inspect the Linux path. The repository now lists PyTorch, vLLM-Omni, llama.cpp, and MLX backends; MLX is Apple-only, while the PyTorch quick start asks for an NVIDIA GPU with about 12 GB VRAM. Haru-4B is 10.54 GB of weights and has no Indonesian. With 14.9 GiB total RAM and desktop apps running, a CPU load would exceed safe memory headroom; no NVIDIA GPU is present. Not run; remains unmeasured and excluded from the stage defaults.
+
+### Other platform notes
+
+- `Trelis/barge-in-detector` and duplex models target voice-agent turn-taking, not speaker-attributed transcription or Indonesian dubbing; not trialled for this stage.
+- `NeuTTS` weights remain gated under a non-OSI licence with no Indonesian; `Voxtral-4B-TTS` remains CC-BY-NC-4.0 with no Indonesian. Both stay excluded.
+- `Chatterbox-TTS-Indonesian` and `dodo` CPU reference were not re-measured on Fedora; they were already possible on M1 and are not part of the Fedora-only implementation list.

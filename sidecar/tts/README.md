@@ -72,3 +72,7 @@ can overlap.
 
 `--dub-engine say` (macOS `say -v Damayanti`) and `--dub-engine siri` remain available as
 Apple comparisons; the live pipeline defaults to the open-weight `arbo` engine.
+
+## Measured on the Framework 13 Fedora 45 machine (2026-12-24)
+
+On the Framework 13 Fedora 45 machine (AMD Ryzen 5 7640U, 14.9 GiB reported RAM, no CUDA): helper load 364–619 ms warm (first weight download excluded), synthesis 37–152 ms per 0.7–3.1 s clip in the live pipeline, 96–207 ms for 2.0–2.9 s clips in the warm helper benchmark, 283 MB RSS. Live startup warmed `nina` in 364 ms and `omar` in 3865 ms (including first Omar weight download); a 15 s floating-stage run recorded 450 frames/file with 0 drops and 0 audio dropouts, and a 16 s shared-mic run recorded 478 frames with 2 dropped frames and 0 audio dropouts. Both voices speak Indonesian on Linux through `espeakng-loader` with no extra system packages.
