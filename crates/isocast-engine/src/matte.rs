@@ -10,6 +10,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 
@@ -273,6 +274,8 @@ pub struct MatteTracker {
     state: Arc<Mutex<MatteMask>>,
     capture: (usize, usize),
     backend: MatteBackend,
+    /// Results older than this generation belong to a cut and are ignored.
+    fresh_from: Arc<AtomicU64>,
 }
 
 impl MatteTracker {
@@ -287,7 +290,9 @@ impl MatteTracker {
             alpha: vec![255; MASK_SIZE * MASK_SIZE],
             generation: 0,
         }));
+        let fresh_from = Arc::new(AtomicU64::new(1));
         let worker_state = state.clone();
+        let worker_fresh = fresh_from.clone();
         thread::Builder::new()
             .name("matte-tracker".into())
             .spawn(move || {
@@ -303,12 +308,20 @@ impl MatteTracker {
                         generation = newer_generation;
                         bgra = newer;
                     }
+                    if generation < worker_fresh.load(Ordering::SeqCst) {
+                        previous = None;
+                        continue;
+                    }
                     let Some(active) = worker.as_mut() else {
                         continue;
                     };
                     let Some(probabilities) = active.infer(&bgra, capture) else {
                         continue;
                     };
+                    if generation < worker_fresh.load(Ordering::SeqCst) {
+                        previous = None;
+                        continue;
+                    }
                     let current: Vec<f32> = match previous.as_mut() {
                         Some(old) => {
                             for (slot, value) in old.iter_mut().zip(&probabilities) {
@@ -336,6 +349,7 @@ impl MatteTracker {
             state,
             capture,
             backend: effective,
+            fresh_from,
         }
     }
 
@@ -349,10 +363,20 @@ impl MatteTracker {
         self.backend == MatteBackend::ModNet
     }
 
+    /// Forget results from before a cut; the next capture generation is next_seq.
+    pub fn reset(&self, next_seq: u64) {
+        self.fresh_from.store(next_seq.max(1), Ordering::SeqCst);
+        let mut state = self.state.lock();
+        state.alpha.fill(0);
+        state.generation = 0;
+    }
+
     /// Copy the newest mask when its generation is newer than `seen`.
     pub fn latest(&self, seen: u64) -> Option<(Vec<u8>, u64)> {
+        let fresh = self.fresh_from.load(Ordering::SeqCst);
         let state = self.state.lock();
-        (state.generation != seen).then(|| (state.alpha.clone(), state.generation))
+        (state.generation >= fresh && state.generation != seen)
+            .then(|| (state.alpha.clone(), state.generation))
     }
 
     /// Send one captured frame, tagged with its sequence number, when the worker is idle.
@@ -521,5 +545,36 @@ mod tests {
         println!("modnet center {center} corner {corner}");
         assert!(center > 0.8, "center alpha {center}");
         assert!(corner < 0.2, "corner alpha {corner}");
+    }
+
+    #[test]
+    fn reset_ignores_generations_from_before_the_cut() {
+        let tracker = MatteTracker {
+            jobs: None,
+            state: Arc::new(Mutex::new(MatteMask {
+                alpha: vec![200; MASK_SIZE * MASK_SIZE],
+                generation: 7,
+            })),
+            capture: (MASK_SIZE, MASK_SIZE),
+            backend: MatteBackend::PpHumanSeg,
+            fresh_from: Arc::new(AtomicU64::new(1)),
+        };
+        assert!(tracker.latest(0).is_some());
+        tracker.reset(8);
+        assert!(tracker.latest(0).is_none());
+        {
+            let mut state = tracker.state.lock();
+            state.alpha.fill(230);
+            state.generation = 7;
+        }
+        assert!(tracker.latest(0).is_none());
+        {
+            let mut state = tracker.state.lock();
+            state.alpha.fill(240);
+            state.generation = 8;
+        }
+        let (alpha, generation) = tracker.latest(0).expect("fresh generation");
+        assert_eq!(generation, 8);
+        assert!(alpha.iter().all(|value| *value == 240));
     }
 }

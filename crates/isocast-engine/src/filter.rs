@@ -1012,6 +1012,20 @@ impl Filters {
         }
         self.shader_feedback.clear();
         self.shader_frames.clear();
+        for entry in self.matte.values_mut() {
+            entry.pending = None;
+            entry.last_capture = None;
+            entry.frames.clear();
+            entry.pair = None;
+            entry.mask = None;
+            entry.mask_generation = 0;
+            entry.uploaded = 0;
+            entry.tracker.reset(entry.next_seq);
+        }
+        for entry in self.trackers.values_mut() {
+            entry.pending = None;
+            entry.last_capture = None;
+        }
     }
 
     /// Release per-source WGSL shader feedback textures, frame counters, and
