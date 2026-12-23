@@ -8,8 +8,14 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "librosa>=0.10.0",
+    "numpy>=1.24.0",
     "sacremoses>=0.2.0",
+    "scipy>=1.10.0",
     "sentencepiece>=0.2.3",
+    "soundfile>=0.12.0",
+    "speechbrain>=1.0.0",
+    "tiron @ git+https://github.com/TrelisResearch/tiron@d249c5a81fc6e0f1ecd34fd30cf2519f06fe671c",
     "torch>=2.16.0",
     "transformers>=4.50,<5",
 ]

@@ -9,7 +9,8 @@
 - `face_crop` filter: bundled YuNet (MIT) face detection, eased GPU crop, hold time, and `stage.face.<source>.*` data keys.
 - `matte` filter: realtime open-weight human alpha matte. Default `backend = "modnet"` (MODNet Apache-2.0 portrait matting through a persistent ONNX Runtime helper, 30 fps, temporal 1.0, feather, threshold); legacy `backend = "pphumanseg"` (bundled PP-HumanSeg via tract) remains available. Used by full-frame background-removal scenes and combines with `face_crop`.
 - `spectrum` filter: 64-band mixer FFT radial audio visualizer.
-- `sidecar/`: local Whisper captions, OPUS-MT English-Indonesian translation, caption playback into Isocast data keys, avatar fallback watcher, and a Chatterbox-TTS-Indonesian dubbing script.
+- `sidecar/`: local Whisper captions, OPUS-MT English-Indonesian translation, interim captions, ArboTTS live dubbing (open-weight Nina/Omar voices), realtime shared-microphone diarization with SpeechBrain ECAPA online clustering, batch Trelis Tiron diarization (`isocast-sidecar diarize`), caption playback into Isocast data keys, and avatar fallback/toggle watchers. See `sidecar/trelis/README.md`.
+- Fork app build: `scripts/bevry-app.sh` builds ad-hoc `Isocast (Bevry).app` with its own bundle id `dev.isocast.bevry`, `CFBundleName`/`CFBundleDisplayName` `Isocast (Bevry)` (Dock/menu-bar name), baked support folder `~/Library/Application Support/Isocast Bevry`, and default creation location `~/Applications/Isocast (Bevry).app`, leaving upstream `/Applications/Isocast.app` and its state/permissions untouched.
 - `samples/`: owner speaker, avatar, and Genesis reading fixtures with measured caption output. See [examples/speaker-stage](examples/speaker-stage/README.md) for a tested setup.
 
 Isocast is a screen recorder and streaming app for macOS on Apple silicon

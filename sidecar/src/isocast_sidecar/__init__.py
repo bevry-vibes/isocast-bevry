@@ -27,6 +27,12 @@ DEFAULT_WHISPER_MODEL = (
 )
 DEFAULT_ISOCAST = "/Applications/Isocast.app/Contents/MacOS/isocast"
 DEFAULT_LIVE_WORK = "<SCRATCH_VOLUME>/Projects/isocast/live"
+DEFAULT_ECAPA_MODEL = os.environ.get(
+    "ISOCAST_ECAPA_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/ecapa"
+)
+DEFAULT_TIRON_MODEL = os.environ.get(
+    "ISOCAST_TIRON_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/tiron"
+)
 TRANSLATION_MODELS = {
     ("en", "id"): "Helsinki-NLP/opus-mt-en-id",
     ("id", "en"): "Helsinki-NLP/opus-mt-id-en",
@@ -1868,6 +1874,426 @@ class LiveMultiCaptioner:
         self.arbo_by_voice.clear()
 
 
+class SpeechSpeakerEmbedder:
+    """Speaker embeddings for realtime shared-microphone diarization.
+
+    Uses SpeechBrain ECAPA-VoxCeleb (Apache-2.0), the same ECAPA embedder the
+    Trelis Tiron harness uses for cross-window speaker linking, on 16 kHz mono
+    speech clips. It is lightweight enough to run once per live utterance.
+    """
+
+    def __init__(self, savedir: str = DEFAULT_ECAPA_MODEL) -> None:
+        from speechbrain.inference.speaker import EncoderClassifier
+
+        self.model = EncoderClassifier.from_hparams(
+            source="speechbrain/spkrec-ecapa-voxceleb",
+            savedir=str(savedir),
+            run_opts={"device": "cpu"},
+        )
+
+    def embed(self, wav: Path) -> Any:
+        import numpy as np
+        import soundfile as sf
+        import torch
+        from scipy.signal import resample_poly
+
+        audio, rate = sf.read(str(wav), dtype="float32")
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+        if rate != 16000:
+            audio = resample_poly(audio, 16000, rate).astype("float32")
+        if len(audio) == 0:
+            raise RuntimeError(f"empty audio clip: {wav}")
+        with torch.no_grad():
+            embedding = self.model.encode_batch(
+                torch.from_numpy(audio).float().unsqueeze(0)
+            )
+        vector = embedding.detach().cpu().numpy().reshape(-1).astype("float32")
+        norm = float(np.linalg.norm(vector))
+        return vector / (norm + 1e-9)
+
+
+class OnlineSpeakerDiarizer:
+    """Assign live shared-mic utterances to speakers with online cosine clustering."""
+
+    def __init__(self, count: int, threshold: float = 0.45) -> None:
+        self.max_speakers = max(1, int(count))
+        self.threshold = float(threshold)
+        self.centroids: list[Any] = []
+        self.counts: list[int] = []
+
+    def assign(self, embedding: Any) -> tuple[int, float, bool]:
+        import numpy as np
+
+        if not self.centroids:
+            self.centroids.append(embedding)
+            self.counts.append(1)
+            return 0, 1.0, True
+        sims = [float(np.dot(centroid, embedding)) for centroid in self.centroids]
+        best = int(np.argmax(sims))
+        best_sim = sims[best]
+        if best_sim < self.threshold and len(self.centroids) < self.max_speakers:
+            self.centroids.append(embedding)
+            self.counts.append(1)
+            return len(self.centroids) - 1, best_sim, True
+        count = self.counts[best]
+        merged = (self.centroids[best] * count + embedding) / (count + 1)
+        norm = float(np.linalg.norm(merged))
+        self.centroids[best] = merged / (norm + 1e-9)
+        self.counts[best] = count + 1
+        return best, best_sim, False
+
+
+class LiveSharedMicCaptioner:
+    """Diarize one shared microphone source into per-speaker captions and dubs."""
+
+    def __init__(
+        self,
+        isocast: str,
+        controller: StageController,
+        work: Path,
+        shared: dict[str, Any],
+        *,
+        whisper_model: Path,
+        whisper_url: str = "",
+        source_language: str = "en",
+        target_language: str = "id",
+        translator_backend: str = "opus",
+        dub_engine: str = "arbo",
+        vad_threshold: float = 0.02,
+        vad_silence: float = 0.45,
+        vad_max_speech: float = 6.0,
+        partial_interval: float = 0.9,
+        ecapa_model: str = DEFAULT_ECAPA_MODEL,
+        diarizer_threshold: float = 0.45,
+    ) -> None:
+        self.isocast = isocast
+        self.controller = controller
+        self.work = work
+        self.shared = shared
+        self.whisper_model = whisper_model
+        self.whisper_url = whisper_url
+        self.source_language = source_language
+        self.target_language = target_language
+        self.translator_backend = translator_backend
+        self.dub_engine = dub_engine
+        self.ecapa_model = ecapa_model
+        self.diarizer_threshold = float(shared.get("threshold", diarizer_threshold))
+        self.stopping = threading.Event()
+        self.ready = threading.Event()
+        self.utterances: queue.Queue[tuple[Path, float]] = queue.Queue(maxsize=12)
+        self.dub_queue: queue.Queue[tuple[dict[str, Any], str]] = queue.Queue()
+        self.dub_next_at: dict[str, float] = {}
+        self.dub_dir = work / "dub"
+        self.dub_counter = 0
+        self.thread: threading.Thread | None = None
+        self.dub_thread: threading.Thread | None = None
+        self.tts_lock = threading.Lock()
+        self.server: WhisperServer | None = None
+        self.translator: OpusTranslator | None = None
+        self.foundation: FoundationLiveTranslator | None = None
+        self.embedder: SpeechSpeakerEmbedder | None = None
+        self.diarizer: OnlineSpeakerDiarizer
+        self.siri_by_voice: dict[str, SiriLiveRenderer] = {}
+        self.arbo_by_voice: dict[str, ArboLiveRenderer] = {}
+        self.speakers: list[dict[str, Any]] = []
+        specs = shared.get("speakers")
+        if not isinstance(specs, list) or not specs:
+            raise RuntimeError("shared_mic needs a non-empty speakers list")
+        for index, spec in enumerate(specs):
+            engine = str(spec.get("dub_engine", self.dub_engine))
+            speaker: dict[str, Any] = {
+                "name": str(spec.get("name") or f"Speaker {index + 1}"),
+                "target": str(spec.get("target") or spec.get("audio_target") or f"speaker-{index + 1}"),
+                "en_key": str(spec.get("en_key", f"caption.{index + 1}.en")),
+                "id_key": str(spec.get("id_key", f"caption.{index + 1}.id")),
+                "dub_source": str(spec.get("dub_source", "dub")),
+                "dub_engine": engine,
+                "dub_voice": str(spec.get("dub_voice") or default_dub_voice(engine, index)),
+                "shown": False,
+                "clear_at": None,
+            }
+            self.speakers.append(speaker)
+        self.audio = LiveAudioTap(
+            isocast,
+            work / "shared-mic",
+            self.enqueue,
+            target=str(shared.get("audio_target", "program")),
+            threshold=vad_threshold,
+            silence_seconds=vad_silence,
+            max_speech_seconds=vad_max_speech,
+        )
+
+    def enqueue(self, path: Path, duration: float) -> None:
+        try:
+            self.utterances.put_nowait((path, duration))
+        except queue.Full:
+            try:
+                self.utterances.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self.utterances.put_nowait((path, duration))
+            except queue.Full:
+                pass
+            print("[live:shared-mic] utterance queue full; dropped oldest", flush=True)
+
+    def start(self) -> None:
+        self.audio.start()
+        self.thread = threading.Thread(target=self._run, name="live-shared-captions", daemon=True)
+        self.thread.start()
+        self.dub_thread = threading.Thread(target=self._dub_run, name="live-shared-dub", daemon=True)
+        self.dub_thread.start()
+
+    def _translate(self, text: str) -> tuple[str, float]:
+        if self.source_language == self.target_language:
+            return text, 0.0
+        started = time.perf_counter()
+        if self.translator_backend == "foundation":
+            if self.foundation is None:
+                self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
+            return self.foundation.translate_text(text), (time.perf_counter() - started) * 1000.0
+        if self.translator is None:
+            self.translator = OpusTranslator(self.source_language, self.target_language)
+        return self.translator.translate_text(text), (time.perf_counter() - started) * 1000.0
+
+    def _clear(self, speaker: dict[str, Any]) -> None:
+        if not speaker["shown"]:
+            speaker["clear_at"] = None
+            return
+        try:
+            isocast_data_set(self.isocast, speaker["en_key"], "")
+            isocast_data_set(self.isocast, speaker["id_key"], "")
+        except Exception as error:
+            print(f"[live:{speaker['name']}] clear failed: {error}", flush=True)
+        speaker["shown"] = False
+        speaker["clear_at"] = None
+        print(f"[live:{speaker['name']}] captions cleared", flush=True)
+
+    def _warm_tts(self) -> None:
+        warm = self.work / "dub" / "warmup.wav"
+        warm.parent.mkdir(parents=True, exist_ok=True)
+        with self.tts_lock:
+            for speaker in self.speakers:
+                engine = speaker["dub_engine"]
+                voice = speaker["dub_voice"]
+                if engine not in ("arbo", "siri"):
+                    continue
+                try:
+                    if engine == "arbo":
+                        arbo = self.arbo_by_voice.get(voice)
+                        if arbo is None:
+                            arbo = ArboLiveRenderer(self.work, voice)
+                            self.arbo_by_voice[voice] = arbo
+                        arbo.render("Halo.", warm)
+                        print(
+                            f"[dub:{speaker['name']}] warm arbo voice={arbo.voice} load={arbo.load_ms:.0f}ms",
+                            flush=True,
+                        )
+                    else:
+                        renderer = self.siri_by_voice.get(voice)
+                        if renderer is None:
+                            renderer = SiriLiveRenderer(self.work, voice)
+                            self.siri_by_voice[voice] = renderer
+                        renderer.render("Halo.", warm)
+                        print(f"[dub:{speaker['name']}] warm siri voice={voice}", flush=True)
+                except Exception as error:
+                    print(
+                        f"[dub:{speaker['name']}] warm {engine} failed ({error}); falling back to say Damayanti",
+                        flush=True,
+                    )
+                    speaker["dub_engine"] = "say"
+                    speaker["dub_voice"] = "Damayanti"
+                finally:
+                    warm.unlink(missing_ok=True)
+
+    def _synthesize_dub(self, speaker: dict[str, Any], text: str) -> None:
+        if not text or not self.controller.is_on("dubbing"):
+            return
+        self.dub_dir.mkdir(parents=True, exist_ok=True)
+        safe = "".join(ch.lower() if ch.isalnum() else "-" for ch in speaker["name"]).strip("-") or "speaker"
+        with self.tts_lock:
+            self.dub_counter += 1
+            path = self.dub_dir / f"{safe}-{self.dub_counter:05d}.wav"
+            started = time.perf_counter()
+            try:
+                engine = str(speaker.get("dub_engine", self.dub_engine))
+                voice = speaker["dub_voice"]
+                if engine == "arbo":
+                    arbo = self.arbo_by_voice.get(voice)
+                    if arbo is None:
+                        arbo = ArboLiveRenderer(self.work, voice)
+                        self.arbo_by_voice[voice] = arbo
+                    arbo.render(text, path)
+                    voice = arbo.voice
+                elif engine == "siri":
+                    renderer = self.siri_by_voice.get(voice)
+                    if renderer is None:
+                        renderer = SiriLiveRenderer(self.work, voice)
+                        self.siri_by_voice[voice] = renderer
+                    renderer.render(text, path)
+                else:
+                    result = subprocess.run(
+                        [
+                            "say", "-v", voice,
+                            "--file-format=WAVE",
+                            "--data-format=LEI16@48000",
+                            "-o", str(path), text,
+                        ],
+                        text=True, capture_output=True, timeout=30,
+                    )
+                    if result.returncode != 0:
+                        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "say failed")
+                elapsed = (time.perf_counter() - started) * 1000.0
+                clip_seconds = wav_duration(path)
+                source_id = speaker["dub_source"]
+                ready_at = self.dub_next_at.get(source_id, 0.0)
+                waited = 0.0
+                while True:
+                    remaining = ready_at - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if self.stopping.is_set() or not self.controller.is_on("dubbing"):
+                        self.dub_next_at[source_id] = 0.0
+                        print(f"[dub:{speaker['name']}] skipped {path.name}: dubbing toggled off", flush=True)
+                        return
+                    time.sleep(min(0.05, remaining))
+                    waited += min(0.05, remaining)
+                with self.controller.lock:
+                    if not self.controller.state.get("dubbing", False):
+                        print(f"[dub:{speaker['name']}] skipped {path.name}: dubbing toggled off", flush=True)
+                        return
+                    self.controller.apply_patch(
+                        {"sources": [{"id": source_id, "files": [str(path)]}]}
+                    )
+                    self.dub_next_at[source_id] = time.monotonic() + clip_seconds + 0.05
+                print(
+                    f"[dub:{speaker['name']}] {path.name} engine={engine} voice={voice} "
+                    f"time={elapsed:.0f}ms wait={waited * 1000.0:.0f}ms clip={clip_seconds:.2f}s text={text}",
+                    flush=True,
+                )
+            except Exception as error:
+                print(f"[dub:{speaker['name']}] failed: {error}", flush=True)
+
+    def _dub_run(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                speaker, text = self.dub_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            try:
+                self._synthesize_dub(speaker, text)
+            except Exception as error:
+                print(f"[dub:{speaker['name']}] failed: {error}", flush=True)
+
+    def _run(self) -> None:
+        try:
+            started = time.perf_counter()
+            self.server = WhisperServer(
+                self.whisper_model,
+                self.work / "whisper-live",
+                language=self.source_language,
+                url=self.whisper_url,
+            )
+            server_ms = (time.perf_counter() - started) * 1000.0
+            mt_ms = 0.0
+            if self.translator_backend == "opus" and self.source_language != self.target_language:
+                mt_started = time.perf_counter()
+                self.translator = OpusTranslator(self.source_language, self.target_language)
+                mt_ms = (time.perf_counter() - mt_started) * 1000.0
+            elif self.translator_backend == "foundation" and self.source_language != self.target_language:
+                mt_started = time.perf_counter()
+                self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
+                self.foundation.translate_text("Hello.")
+                mt_ms = (time.perf_counter() - mt_started) * 1000.0
+            embed_started = time.perf_counter()
+            self.embedder = SpeechSpeakerEmbedder(self.ecapa_model)
+            embed_load_ms = (time.perf_counter() - embed_started) * 1000.0
+            self.diarizer = OnlineSpeakerDiarizer(len(self.speakers), self.diarizer_threshold)
+            self._warm_tts()
+            print(
+                f"[live] ready whisper={server_ms:.0f}ms translator={mt_ms:.0f}ms "
+                f"speakers={len(self.speakers)} diarizer=ecapa load={embed_load_ms:.0f}ms threshold={self.diarizer_threshold}",
+                flush=True,
+            )
+            self.ready.set()
+        except Exception as error:
+            print(f"[live] startup failed: {error}", flush=True)
+            self.stopping.set()
+            self.ready.set()
+            return
+        while not self.stopping.is_set():
+            try:
+                wav, duration = self.utterances.get(timeout=0.05)
+            except queue.Empty:
+                now = time.monotonic()
+                for speaker in self.speakers:
+                    if speaker["clear_at"] is not None and now >= speaker["clear_at"]:
+                        self._clear(speaker)
+                continue
+            try:
+                embed_started = time.perf_counter()
+                embedding = self.embedder.embed(wav)
+                embed_ms = (time.perf_counter() - embed_started) * 1000.0
+                slot, similarity, created = self.diarizer.assign(embedding)
+                if slot >= len(self.speakers):
+                    slot = len(self.speakers) - 1
+                speaker = self.speakers[slot]
+                asr_started = time.perf_counter()
+                text = self.server.transcribe(wav) if self.server else ""
+                asr_ms = (time.perf_counter() - asr_started) * 1000.0
+                if not text:
+                    print(f"[live:{speaker['name']}] empty transcript for {wav.name}", flush=True)
+                    continue
+                translation, mt_ms = self._translate(text)
+                try:
+                    isocast_data_set(self.isocast, speaker["en_key"], text)
+                    if translation:
+                        isocast_data_set(self.isocast, speaker["id_key"], translation)
+                    speaker["shown"] = True
+                    speaker["clear_at"] = time.monotonic() + max(2.0, min(6.0, duration + 1.2))
+                    if speaker.get("target"):
+                        self.controller.set_active_speaker(speaker["target"])
+                    print(
+                        f"[live:{speaker['name']}] {wav.name} dur={duration:.2f}s "
+                        f"speaker={slot + 1} {'new' if created else 'match'} sim={similarity:.2f} "
+                        f"embed={embed_ms:.0f}ms asr={asr_ms:.0f}ms mt={mt_ms:.0f}ms en={text!r} id={translation!r}",
+                        flush=True,
+                    )
+                    if self.controller.is_on("dubbing"):
+                        self.dub_queue.put((speaker, translation or text))
+                except Exception as error:
+                    print(f"[live:{speaker['name']}] caption publish failed: {error}", flush=True)
+            except Exception as error:
+                print(f"[live:shared-mic] segment failed: {error}", flush=True)
+        for speaker in self.speakers:
+            self._clear(speaker)
+
+    def stop(self) -> None:
+        self.stopping.set()
+        self.audio.stop()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+        if self.dub_thread is not None:
+            self.dub_thread.join(timeout=5)
+        try:
+            self.controller.set_active_speaker(None)
+        except Exception:
+            pass
+        if self.server is not None:
+            self.server.close()
+            self.server = None
+        if self.foundation is not None:
+            self.foundation.close()
+            self.foundation = None
+        for renderer in self.siri_by_voice.values():
+            renderer.close()
+        self.siri_by_voice.clear()
+        for arbo in self.arbo_by_voice.values():
+            arbo.close()
+        self.arbo_by_voice.clear()
+
+
 class StageController:
     """Keep Isocast toggles, face fallback, and audio routing in sync."""
 
@@ -2180,7 +2606,7 @@ def command_stage(args: argparse.Namespace) -> int:
         print(f"initial sync warning: {error}", flush=True)
     thread = threading.Thread(target=controller.poll_faces, daemon=True)
     thread.start()
-    live: LiveCaptioner | LiveMultiCaptioner | None = None
+    live: LiveCaptioner | LiveMultiCaptioner | LiveSharedMicCaptioner | None = None
     if getattr(args, "live", False):
         work = Path(args.work).expanduser() if args.work else Path(
             os.environ.get("ISOCAST_LIVE_WORK", DEFAULT_LIVE_WORK)
@@ -2198,7 +2624,10 @@ def command_stage(args: argparse.Namespace) -> int:
             "partial_interval": args.partial_interval,
         }
         configured = config.get("live")
-        if isinstance(configured, list) and configured:
+        shared = config.get("shared_mic")
+        if isinstance(shared, dict) and shared.get("speakers"):
+            live = LiveSharedMicCaptioner(isocast, controller, work, shared, **common)
+        elif isinstance(configured, list) and configured:
             live = LiveMultiCaptioner(isocast, controller, work, configured, **common)
         else:
             live = LiveCaptioner(
@@ -2230,6 +2659,67 @@ def command_stage(args: argparse.Namespace) -> int:
         server.server_close()
         if live is not None:
             live.stop()
+    return 0
+
+
+def command_diarize(args: argparse.Namespace) -> int:
+    """Batch multi-speaker transcription and diarization with Trelis Tiron."""
+    from tiron.engine import TironEngine
+
+    input_path = Path(args.input).expanduser()
+    if not input_path.exists():
+        raise SystemExit(f"input not found: {input_path}")
+    work = Path(args.work).expanduser() if args.work else input_path.parent / f"{input_path.stem}-diarize"
+    work.mkdir(parents=True, exist_ok=True)
+    wav16 = work / "audio-16k.wav"
+    if input_path.suffix.lower() != ".wav":
+        source = extract_audio(input_path, work)
+        run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(source), str(wav16)])
+    else:
+        run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(input_path), str(wav16)])
+    started = time.perf_counter()
+    engine = TironEngine(
+        args.model,
+        device=None if args.device == "auto" else args.device,
+        dtype=None if args.dtype == "auto" else args.dtype,
+        ecapa_device=args.ecapa_device,
+        batch_size=None if args.batch_size <= 0 else args.batch_size,
+        constrained_decoding=not args.no_constrained,
+    )
+    load_seconds = time.perf_counter() - started
+    started = time.perf_counter()
+    result = engine.transcribe(
+        str(wav16),
+        language=args.language,
+        max_speakers=args.max_speakers,
+        two_pass=args.two_pass,
+    )
+    elapsed = time.perf_counter() - started
+    duration = float(result.get("duration") or 0.0)
+    output = {
+        "backend": "Trelis/tiron",
+        "model": args.model,
+        "load_seconds": round(load_seconds, 3),
+        "elapsed_seconds": round(elapsed, 3),
+        "realtime_factor": round(duration / elapsed, 3) if elapsed > 0 else None,
+        **result,
+    }
+    out_path = Path(args.out).expanduser() if args.out else work / "diarized.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(output, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(
+        f"[diarize] model={args.model} device={args.device} dtype={args.dtype} "
+        f"load={load_seconds:.1f}s transcribe={elapsed:.1f}s duration={duration:.2f}s "
+        f"speakers={len(result.get('speakers', []))} segments={len(result.get('segments', []))}",
+        flush=True,
+    )
+    for segment in result.get("segments", []):
+        print(
+            f"[{segment.get('start', 0):.2f}-{segment.get('end', 0):.2f}] "
+            f"{segment.get('speaker', 'SPEAKER')}: {segment.get('text', '')}",
+            flush=True,
+        )
+    print(f"[diarize] wrote {out_path}", flush=True)
     return 0
 
 
@@ -2268,6 +2758,20 @@ def build_parser() -> argparse.ArgumentParser:
     fallback.add_argument("--isocast", default="", help="Path to the isocast CLI.")
     fallback.add_argument("--interval", type=float, default=0.25)
     fallback.set_defaults(func=command_fallback)
+    diarize = sub.add_parser("diarize", help="Batch multi-speaker transcription and diarization with Trelis Tiron (open weights, Apple Silicon/CPU/GPU).")
+    diarize.add_argument("input", help="Multi-speaker audio or video file.")
+    diarize.add_argument("--out", default="", help="Output JSON path. Defaults to WORK/diarized.json.")
+    diarize.add_argument("--work", default="", help="Work folder for extracted audio and output.")
+    diarize.add_argument("--model", default=DEFAULT_TIRON_MODEL, help="Trelis Tiron model id or local folder.")
+    diarize.add_argument("--device", choices=("auto", "mps", "cpu", "cuda"), default="auto")
+    diarize.add_argument("--dtype", choices=("auto", "fp16", "bf16", "fp32"), default="auto")
+    diarize.add_argument("--ecapa-device", choices=("cpu", "mps"), default="cpu")
+    diarize.add_argument("--language", default="en", help="Whisper language code, e.g. en, id, auto.")
+    diarize.add_argument("--max-speakers", type=int, default=8, help="Maximum speaker identities (1 to 8).")
+    diarize.add_argument("--two-pass", action="store_true", help="Run Tiron's staggered second decode pass (whole meetings; slower).")
+    diarize.add_argument("--no-constrained", action="store_true", help="Disable Tiron's grammar-constrained decoding (faster, lower accuracy).")
+    diarize.add_argument("--batch-size", type=int, default=0, help="Override Tiron chunk batch size (0 picks the device default).")
+    diarize.set_defaults(func=command_diarize)
     stage = sub.add_parser("stage", help="Serve live toggles for the Speaker Stage setup.")
     stage.add_argument("config", help="JSON toggle and fallback configuration.")
     stage.add_argument("--isocast", default="", help="Path to the isocast CLI.")

@@ -94,3 +94,19 @@ uv run isocast-sidecar stage ../examples/speaker-stage/multi-toggles.json --isoc
 `floating.toml` also runs live captions, translation, and dubbing with `stage ... --live --audio-target reading`; live dubbing defaults to open-weight ArboTTS (`--dub-engine arbo`, `--dub-voice nina` female or `omar` male), and the multi live list uses `nina` for Speaker A and `omar` for Speaker B. macOS `say` (`--dub-engine say --dub-voice Damayanti`) and Siri (`--dub-engine siri`) remain optional. See `sidecar/README.md`, `sidecar/tts/README.md`, and `samples/expected/live-pipeline.md`.
 
 Expected frames are `samples/expected/multi.jpg` (both face circles) and `samples/expected/multi-avatar-b.jpg` (avatar fallback for speaker B while speaker A keeps the face circle). In a release run on the M1 Mac mini on 2026-12-23, every toggle changed the setup as expected; raising only speaker B's face threshold showed its avatar while speaker A kept its face circle, and resetting the threshold restored speaker B in 0.51 s. A clean 12 s release recording produced 360 frames and 0 dropped frames for each of the two ISO files and the program file, with 0 audio dropouts, about 39–43% of one CPU core, and about 208–218 MB resident memory (final release build).
+
+## Shared-microphone stage
+
+`shared-mic.toml` puts both floating circles on one shared microphone instead of per-speaker audio tracks. The two camera-style sources keep their own video with muted audio; an audio-only `shared-mic` source plays `samples/shared-mic-conversation.wav` (a 48 kHz synthetic two-voice conversation generated with ArboTTS Nina and Omar: “Hello everyone, welcome to the show.”, “Thanks for having me today.”, “Today we are testing shared microphone captions.”, “Each caption should match its speaker.”, “Let us check that every voice is recognized.”). Program audio records `shared-mic`, `dub-a`, and `dub-b`; the rings' spectrum filters analyze `shared-mic`.
+
+`shared-mic-toggles.json` has the same toggles, face rules, active-speaker rules, and dub audio rule (`shared-mic` mutes when `dubbing` and `dub_replaces_original` are both on), plus a `shared_mic` block instead of a per-source `live` list. `LiveSharedMicCaptioner` runs realtime ECAPA speaker diarization per utterance, routes captions/translations to `caption.a.*` / `caption.b.*`, dubs through Nina for Speaker A and Omar for Speaker B, and switches active-speaker dimming. Speaker slots are assigned in first-heard order.
+
+```sh
+export ISOCAST_SOCKET=/path/to/engine.sock ISOCAST_SETUP=/path/to/setup.toml
+isocast apply --revision 0 examples/speaker-stage/shared-mic.toml
+sidecar/.venv/bin/isocast-sidecar stage examples/speaker-stage/shared-mic-toggles.json \
+  --isocast /Applications/Isocast.app/Contents/MacOS/isocast --port 8787 --live \
+  --work <SCRATCH_VOLUME>/Projects/isocast/live-shared
+```
+
+Use `--isocast "$HOME/Applications/Isocast (Bevry).app/Contents/MacOS/isocast"` for the fork app build. See `sidecar/trelis/README.md` for the diarization model notes and `samples/expected/live-pipeline.md` for measured runs.

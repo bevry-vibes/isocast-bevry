@@ -2101,8 +2101,17 @@ pub fn home_folder() -> PathBuf {
 /// on Windows (the LocalAppData known folder when the variable is unset),
 /// `$XDG_DATA_HOME/isocast` (`~/.local/share/isocast`) on Linux, where a
 /// `~/.isocast` from earlier builds is still used if it is there, and
-/// `~/.isocast` elsewhere.
+/// `~/.isocast` elsewhere. `$ISOCAST_SUPPORT` overrides it; macOS fork builds may bake a
+/// default through `ISOCAST_DEFAULT_SUPPORT` at compile time so separate app bundles keep
+/// separate support folders.
 pub fn support_folder() -> PathBuf {
+    if let Some(path) = std::env::var_os("ISOCAST_SUPPORT").filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(path) = option_env!("ISOCAST_DEFAULT_SUPPORT").filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
+    }
     let home = home_folder();
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/Isocast")
