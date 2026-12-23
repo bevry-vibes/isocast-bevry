@@ -21,9 +21,18 @@ pub fn layers<'a, S: AsRef<str>>(
     frames: &'a [(S, GpuFrame)],
     nested: &'a [(String, GpuFrame)],
     contents: &'a [(String, GpuFrame)],
+    empty_contents: &'a [String],
     root: Affine,
 ) -> Vec<Layer<'a>> {
-    layers_with(scene, frames, nested, contents, root, &|_| None)
+    layers_with(
+        scene,
+        frames,
+        nested,
+        contents,
+        empty_contents,
+        root,
+        &|_| None,
+    )
 }
 
 /// How an item looks part of the way through its show or hide transition.
@@ -68,6 +77,7 @@ pub fn layers_with<'a, S: AsRef<str>>(
     frames: &'a [(S, GpuFrame)],
     nested: &'a [(String, GpuFrame)],
     contents: &'a [(String, GpuFrame)],
+    empty_contents: &'a [String],
     root: Affine,
     looks: Looks<'_>,
 ) -> Vec<Layer<'a>> {
@@ -76,6 +86,7 @@ pub fn layers_with<'a, S: AsRef<str>>(
         frames,
         nested,
         contents,
+        empty_contents,
         looks,
     };
     place.walk(&scene.items, &scene.id, root, 1.0, None, &mut out);
@@ -131,6 +142,9 @@ struct Place<'a, 'l, S> {
     frames: &'a [(S, GpuFrame)],
     nested: &'a [(String, GpuFrame)],
     contents: &'a [(String, GpuFrame)],
+    /// Content paths of empty text items: their layer draws nothing,
+    /// including no style background, border, or shadow.
+    empty_contents: &'a [String],
     looks: Looks<'l>,
 }
 
@@ -171,19 +185,24 @@ impl<'a, S: AsRef<str>> Place<'a, '_, S> {
             .after(Affine::translate(-width / 2.0, -height / 2.0));
             let transform = parent.after(place);
             let opacity = opacity * style.opacity * look.opacity;
-            let frame = match (&item.source, &item.scene) {
-                (Some(source), _) => frames
-                    .iter()
-                    .find(|(id, _)| id.as_ref() == source)
-                    .map(|(_, frame)| frame),
-                (None, Some(scene)) => nested
-                    .iter()
-                    .find(|(id, _)| id == scene)
-                    .map(|(_, frame)| frame),
-                (None, None) => contents
-                    .iter()
-                    .find(|(at, _)| *at == path)
-                    .map(|(_, frame)| frame),
+            let empty = self.empty_contents.iter().any(|at| at == &path);
+            let frame = if empty {
+                None
+            } else {
+                match (&item.source, &item.scene) {
+                    (Some(source), _) => frames
+                        .iter()
+                        .find(|(id, _)| id.as_ref() == source)
+                        .map(|(_, frame)| frame),
+                    (None, Some(scene)) => nested
+                        .iter()
+                        .find(|(id, _)| id == scene)
+                        .map(|(_, frame)| frame),
+                    (None, None) => contents
+                        .iter()
+                        .find(|(at, _)| *at == path)
+                        .map(|(_, frame)| frame),
+                }
             };
             let rgba = |color: &isocast_protocol::Color| color.rgba().unwrap_or([0.0; 4]);
             out.push(Layer {
@@ -196,18 +215,30 @@ impl<'a, S: AsRef<str>> Place<'a, '_, S> {
                 transform,
                 opacity,
                 blend: item.blend,
-                background: style.background.as_ref().map(rgba),
+                background: if empty {
+                    None
+                } else {
+                    style.background.as_ref().map(rgba)
+                },
                 radius: style.radius.corners(),
-                border: style
-                    .border
-                    .as_ref()
-                    .filter(|border| border.width > 0.0)
-                    .map(|border| (border.width, rgba(&border.color))),
-                shadow: style.shadow.as_ref().map(|shadow| LayerShadow {
-                    offset: [shadow.x, shadow.y],
-                    blur: shadow.blur,
-                    color: rgba(&shadow.color),
-                }),
+                border: if empty {
+                    None
+                } else {
+                    style
+                        .border
+                        .as_ref()
+                        .filter(|border| border.width > 0.0)
+                        .map(|border| (border.width, rgba(&border.color)))
+                },
+                shadow: if empty {
+                    None
+                } else {
+                    style.shadow.as_ref().map(|shadow| LayerShadow {
+                        offset: [shadow.x, shadow.y],
+                        blur: shadow.blur,
+                        color: rgba(&shadow.color),
+                    })
+                },
                 shift: [look.shift[0] * width, look.shift[1] * height],
                 clip,
             });

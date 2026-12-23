@@ -46,6 +46,14 @@ pub(crate) struct Contents {
     raster: std::time::Duration,
 }
 
+/// A content item's picture and whether it is an empty text item (which
+/// draws nothing at all, including no style background or border).
+pub(crate) struct ContentPicture {
+    pub key: u64,
+    pub picture: Option<Arc<Picture>>,
+    pub empty_text: bool,
+}
+
 /// What a resolve made: the time it spent drawing, and the pictures the
 /// scenes show.
 #[derive(Debug, Clone, Copy, Default)]
@@ -251,17 +259,14 @@ impl Contents {
     /// size. Text placed by layout is drawn the size of its box, wrapped to
     /// fit it, so it is never stretched; text placed by a rect is drawn as
     /// a text source draws it and fitted into the rect like one.
-    pub(crate) fn picture(
-        &mut self,
-        item: &SceneItem,
-        data: &DataStore,
-    ) -> Option<(u64, Option<Arc<Picture>>)> {
+    pub(crate) fn picture(&mut self, item: &SceneItem, data: &DataStore) -> Option<ContentPicture> {
         let content = item.content.as_ref()?;
         let rect = item.rect.filter(|rect| rect.width > 0 && rect.height > 0)?;
         let round = self.round;
         match &content.kind {
             ContentKind::Text(settings) => {
                 let text = self.text(settings, data);
+                let empty_text = text.trim().is_empty();
                 let mut drawn = settings.clone();
                 drawn.text = Some(text);
                 drawn.file = None;
@@ -284,23 +289,39 @@ impl Contents {
                 let key = key_of(("text", settings_key(&drawn)));
                 if let Some((picture, used)) = self.pictures.get_mut(&key) {
                     *used = round;
-                    return Some((key, picture.clone()));
+                    return Some(ContentPicture {
+                        key,
+                        picture: if empty_text { None } else { picture.clone() },
+                        empty_text,
+                    });
                 }
-                let began = Instant::now();
-                let rendered =
-                    text::render_checked(&drawn, drawn.text.as_deref().unwrap_or_default());
-                self.raster += began.elapsed();
-                if let Some(warning) = rendered.warning {
-                    self.warn(warning);
-                }
-                let picture = Some(Arc::new(rendered.picture));
+                let picture = if empty_text {
+                    None
+                } else {
+                    let began = Instant::now();
+                    let rendered =
+                        text::render_checked(&drawn, drawn.text.as_deref().unwrap_or_default());
+                    self.raster += began.elapsed();
+                    if let Some(warning) = rendered.warning {
+                        self.warn(warning);
+                    }
+                    Some(Arc::new(rendered.picture))
+                };
                 self.pictures.insert(key, (picture.clone(), round));
-                Some((key, picture))
+                Some(ContentPicture {
+                    key,
+                    picture,
+                    empty_text,
+                })
             }
             ContentKind::Image(image) => {
                 let (key, picture) = self.image(image);
                 self.pictures.insert(key, (picture.clone(), round));
-                Some((key, picture))
+                Some(ContentPicture {
+                    key,
+                    picture,
+                    empty_text: false,
+                })
             }
         }
     }
@@ -515,5 +536,44 @@ items = [
             super::tests::compiled(&setup, &data).contents[0].key,
             before
         );
+    }
+
+    #[test]
+    fn empty_text_content_draws_nothing_including_its_style() {
+        let setup = setup(
+            r##"
+[[scenes]]
+id = "s"
+items = [
+  { id = "caption", content = { kind = "text", data = "caption.en", size = 32 }, rect = { x = 80, y = 820, width = 1760, height = 64 }, style = { background = "#000000b0", radius = 10 } },
+]
+"##,
+        );
+        let data = DataStore::new();
+        let empty = compiled(&setup, &data);
+        assert_eq!(empty.content_paths.len(), 1);
+        assert!(empty.content_paths[0].2, "unset caption is empty");
+        assert!(empty.contents[0].picture.is_none());
+        assert!(
+            empty.draws.iter().all(|draw| draw.hidden),
+            "an empty caption must draw no background, border, shadow, or picture"
+        );
+        data.set(
+            [("caption.en".to_string(), serde_json::json!("Hello"))].into(),
+            None,
+        )
+        .unwrap();
+        let shown = compiled(&setup, &data);
+        assert!(!shown.content_paths[0].2);
+        assert!(shown.contents[0].picture.is_some());
+        assert!(shown.draws.iter().any(|draw| !draw.hidden));
+        data.set(
+            [("caption.en".to_string(), serde_json::json!("   \n"))].into(),
+            None,
+        )
+        .unwrap();
+        let blank = compiled(&setup, &data);
+        assert!(blank.content_paths[0].2, "whitespace is empty");
+        assert!(blank.draws.iter().all(|draw| draw.hidden));
     }
 }

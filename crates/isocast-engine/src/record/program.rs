@@ -1804,15 +1804,29 @@ impl<P: Platform> Compositor<P> {
                     .collect::<Vec<_>>(),
             );
         }
-        // Content items' pictures, by their paths.
+        // Content items' pictures, by their paths; empty text items draw
+        // nothing at all, including their style.
+        let mut empty_contents: Vec<String> = Vec::new();
         let contents: Vec<(String, GpuFrame)> = compiled
             .content_paths
             .iter()
-            .filter_map(|(path, index)| Some((path.clone(), list.content_frame(*index as usize)?)))
+            .filter_map(|(path, index, empty)| {
+                if *empty {
+                    empty_contents.push(path.clone());
+                }
+                Some((path.clone(), list.content_frame(*index as usize)?))
+            })
             .collect();
         let identified = |scene_idx: usize, nested, is_exit: bool| {
             let scene = &compiled.scenes[scene_idx];
-            let layers = crate::scene::layers(scene, &frames, nested, &contents, Affine::IDENTITY);
+            let layers = crate::scene::layers(
+                scene,
+                &frames,
+                nested,
+                &contents,
+                &empty_contents,
+                Affine::IDENTITY,
+            );
             let identities = transition::identities(scene);
             if identities.len() != layers.len() {
                 return None;

@@ -883,6 +883,9 @@ impl Check for MatteFilter {
 /// A native face-following crop driven by the YuNet detector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FaceCropFilter {
+    /// How the crop follows the face: `follow` moves smoothly in a deadband (default), `locked` keeps the first crop once a face is found.
+    #[serde(default)]
+    pub mode: FaceCropMode,
     /// Fraction of the output height the detected face box should fill, 0.1 to 0.9.
     #[serde(default = "face_fraction")]
     pub face_fraction: f32,
@@ -895,9 +898,23 @@ pub struct FaceCropFilter {
     /// Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0.
     #[serde(default = "face_smoothing")]
     pub smoothing: f32,
+    /// Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2. Default 0.03 keeps small detector jitter from moving the crop.
+    #[serde(default = "face_deadband")]
+    pub deadband: f32,
     /// Time to hold the last crop after the face disappears, in milliseconds, 0 to 5000.
     #[serde(default = "face_hold_ms")]
     pub hold_ms: u32,
+}
+
+/// How the face crop follows the detected face.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceCropMode {
+    /// Follow the face smoothly, ignoring detector movements below the deadband.
+    #[default]
+    Follow,
+    /// Keep the first crop once a face is found; the crop stays still even if the face moves or is lost.
+    Locked,
 }
 
 fn face_fraction() -> f32 {
@@ -912,6 +929,9 @@ fn face_detect_fps() -> u32 {
 fn face_smoothing() -> f32 {
     0.12
 }
+fn face_deadband() -> f32 {
+    0.03
+}
 fn face_hold_ms() -> u32 {
     500
 }
@@ -919,10 +939,12 @@ fn face_hold_ms() -> u32 {
 impl Default for FaceCropFilter {
     fn default() -> Self {
         Self {
+            mode: FaceCropMode::Follow,
             face_fraction: face_fraction(),
             threshold: face_threshold(),
             detect_fps: face_detect_fps(),
             smoothing: face_smoothing(),
+            deadband: face_deadband(),
             hold_ms: face_hold_ms(),
         }
     }
@@ -941,6 +963,7 @@ impl Check for FaceCropFilter {
             30.0,
         );
         within(issues, path, "smoothing", self.smoothing, 0.01, 1.0);
+        within(issues, path, "deadband", self.deadband, 0.0, 0.2);
         within(issues, path, "hold_ms", self.hold_ms as f32, 0.0, 5000.0);
     }
 }
@@ -1347,5 +1370,18 @@ mod tests {
             panic!("expected a spectrum filter");
         };
         assert_eq!(spectrum.audio_source, "program");
+    }
+
+    #[test]
+    fn face_crop_filter_defaults_include_stable_tracking() {
+        let filter: Filter =
+            serde_json::from_value(serde_json::json!({ "kind": "face_crop" })).unwrap();
+        let FilterKind::FaceCrop(face) = filter.kind else {
+            panic!("expected a face crop filter");
+        };
+        assert_eq!(face.mode, FaceCropMode::Follow);
+        assert_eq!(face.deadband, 0.03);
+        assert_eq!(face.detect_fps, 8);
+        assert_eq!(face.smoothing, 0.12);
     }
 }

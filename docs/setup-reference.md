@@ -1194,13 +1194,15 @@ A native realtime human matte backed by open-weight MODNet (default, Apache-2.0,
 
 ## FaceCropFilter
 
-A native face-following crop driven by the bundled YuNet detector. The filter detects faces in a small capture at a reduced rate, eases a normalized crop rectangle toward the primary face, and returns to the full frame after the face is lost for the hold time. The crop rectangle always has the source aspect ratio: it only cuts away pixels and zooms, never stretches or bends the person. It publishes `stage.face.<source>.found`, `.score`, `.x`, `.y`, `.w`, and `.h` data keys.
+A native face-following crop driven by the bundled YuNet detector. The filter detects faces in a small capture at a reduced rate, eases a normalized crop rectangle toward the primary face, and returns to the full frame after the face is lost for the hold time. The crop rectangle always has the source aspect ratio: it only cuts away pixels and zooms, never stretches or bends the person. In `follow` mode the crop target ignores detector changes smaller than `deadband`, so a still face stays still instead of jittering; `locked` keeps the first crop once a face is found. It publishes `stage.face.<source>.found`, `.score`, `.x`, `.y`, `.w`, and `.h` data keys.
 
 | Field | Type | Description |
 |---|---|---|
+| `deadband` | number | Fraction of the frame the detected face center or zoom must move before the crop target updates, 0.0 to 0.2. Default `0.03`. |
 | `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
 | `face_fraction` | number | Fraction of the output height the detected face box should fill, 0.1 to 0.9. Default `0.6`. |
 | `hold_ms` | integer | Time to hold the last crop after the face disappears, in milliseconds, 0 to 5000. Default `500`. |
+| `mode` | string | `"follow"` (default: smooth tracking in a deadband) or `"locked"` (keep the first face crop, still even if the face moves or is lost). |
 | `smoothing` | number | Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0. Default `0.12`. |
 | `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
 

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use isocast_protocol::{
-    ColorCorrection, Crop, CropPad, Filter, FilterKind, KeyAdjust, MaskMode, MaskRef, MatteBackend,
-    Scaling, Scene, Scroll,
+    ColorCorrection, Crop, CropPad, FaceCropMode, Filter, FilterKind, KeyAdjust, MaskMode, MaskRef,
+    MatteBackend, Scaling, Scene, Scroll,
 };
 use wgpu::util::DeviceExt;
 
@@ -499,13 +499,24 @@ struct Bound {
 struct TrackerEntry {
     tracker: FaceTracker,
     threshold: f32,
+    mode: FaceCropMode,
     detect_fps: u32,
     smoothing: f32,
+    deadband: f32,
     hold_ms: u32,
     face_fraction: f32,
     pending: Option<PendingVision>,
     last_capture: Option<Instant>,
     last_frame: Option<Instant>,
+    /// The stabilized crop target (left, top, width, height), updated
+    /// only when the face moves beyond the deadband.
+    target: [f32; 4],
+    /// Whether the target has been fixed by `locked` mode.
+    locked: bool,
+    /// Apply the next detected target even inside the deadband (after a
+    /// face-fraction or mode change).
+    force_target: bool,
+    /// The crop shown this frame, eased toward `target`.
     current: [f32; 4],
 }
 
@@ -1047,14 +1058,33 @@ impl Filters {
                 now.duration_since(seen) <= Duration::from_millis(u64::from(entry.hold_ms))
             })
         });
-        let target = face_crop_target(bbox, entry.face_fraction, size);
+        let goal = face_crop_target(bbox, entry.face_fraction, size);
+        let (target, locked) = stabilize_face_target(
+            entry.mode,
+            entry.target,
+            entry.locked,
+            goal,
+            bbox.is_some(),
+            entry.deadband,
+            entry.force_target,
+        );
+        entry.target = target;
+        entry.locked = locked;
+        entry.force_target = false;
         let dt = entry.last_frame.map_or(1.0 / 30.0, |last| {
             now.duration_since(last).as_secs_f32().clamp(0.001, 0.25)
         });
         entry.last_frame = Some(now);
         let alpha = 1.0 - (1.0 - entry.smoothing).clamp(0.0, 1.0).powf(dt * 30.0);
         for (slot, goal) in entry.current.iter_mut().zip(target) {
-            *slot += (goal - *slot) * alpha;
+            let next = *slot + (goal - *slot) * alpha;
+            // Settle exactly on the target so a still face stops moving
+            // instead of drifting by sub-pixel amounts forever.
+            *slot = if (goal - next).abs() < 0.0002 {
+                goal
+            } else {
+                next
+            };
         }
         entry.current
     }
@@ -1067,7 +1097,7 @@ impl Filters {
         frame: &GpuFrame,
         filters: &[Filter],
     ) {
-        let mut active: Vec<(usize, f32, u32, f32, u32, f32)> = Vec::new();
+        let mut active = Vec::new();
         for (index, filter) in filters
             .iter()
             .enumerate()
@@ -1081,6 +1111,8 @@ impl Filters {
                     settings.smoothing,
                     settings.hold_ms,
                     settings.face_fraction,
+                    settings.deadband,
+                    settings.mode,
                 ));
             }
         }
@@ -1094,20 +1126,44 @@ impl Filters {
             return;
         }
         let data = self.data.clone();
-        for (index, threshold, detect_fps, smoothing, hold_ms, face_fraction) in active {
+        for (index, threshold, detect_fps, smoothing, hold_ms, face_fraction, deadband, mode) in
+            active
+        {
             let key = (id.to_string(), index);
-            self.trackers.entry(key).or_insert_with(|| TrackerEntry {
+            let entry = self.trackers.entry(key).or_insert_with(|| TrackerEntry {
                 tracker: FaceTracker::spawn(id.to_string(), data.clone(), threshold),
                 threshold,
+                mode,
                 detect_fps,
                 smoothing,
+                deadband,
                 hold_ms,
                 face_fraction,
                 pending: None,
                 last_capture: None,
                 last_frame: None,
+                target: [0.0, 0.0, 1.0, 1.0],
+                locked: false,
+                force_target: false,
                 current: [0.0, 0.0, 1.0, 1.0],
             });
+            // Keep live settings changes effective without restarting the
+            // detector. A changed face fraction or mode applies at once
+            // instead of waiting for the deadband.
+            if (entry.face_fraction - face_fraction).abs() > f32::EPSILON {
+                entry.face_fraction = face_fraction;
+                entry.force_target = true;
+                entry.locked = false;
+            }
+            if entry.mode != mode {
+                entry.mode = mode;
+                entry.locked = false;
+                entry.force_target = true;
+            }
+            entry.detect_fps = detect_fps;
+            entry.smoothing = smoothing;
+            entry.deadband = deadband;
+            entry.hold_ms = hold_ms;
         }
         let any_pending = self
             .trackers
@@ -2512,6 +2568,50 @@ fn hue_rotation(degrees: f32) -> [[f32; 4]; 3] {
 
 /// Draw `frame` into a small BGRA texture, copy it to a mappable buffer,
 /// and start an asynchronous map. The caller polls later.
+/// The crop target after tracking-mode stability rules: `follow` keeps the
+/// current target until the face moves more than `deadband` (a fraction of
+/// the frame) in center or zoom, while `locked` fixes the first face crop.
+fn stabilize_face_target(
+    mode: FaceCropMode,
+    target: [f32; 4],
+    locked: bool,
+    goal: [f32; 4],
+    has_face: bool,
+    deadband: f32,
+    force: bool,
+) -> ([f32; 4], bool) {
+    match mode {
+        FaceCropMode::Follow => {
+            if force || face_target_moved(target, goal, deadband) {
+                (goal, false)
+            } else {
+                (target, false)
+            }
+        }
+        FaceCropMode::Locked => {
+            if !locked && has_face {
+                (goal, true)
+            } else {
+                (target, locked)
+            }
+        }
+    }
+}
+
+/// Whether a new face crop target differs from the current one by more
+/// than `deadband` in center x, center y, or zoom.
+fn face_target_moved(target: [f32; 4], goal: [f32; 4], deadband: f32) -> bool {
+    if deadband <= 0.0 {
+        return target != goal;
+    }
+    let center = |rect: [f32; 4]| (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+    let (cx, cy) = center(target);
+    let (gx, gy) = center(goal);
+    (gx - cx).abs() > deadband
+        || (gy - cy).abs() > deadband
+        || (goal[2] - target[2]).abs() > deadband
+}
+
 /// An aspect-preserving zoom in normalized source coordinates around
 /// `bbox`: both normalized sides are equal, so the source-shaped output
 /// texture keeps the source aspect ratio. Without a face, the whole frame is used.
@@ -2669,6 +2769,116 @@ mod tests {
         assert!(edge[1] + edge[3] <= 1.000_01, "{edge:?}");
         let no_face = face_crop_target(None, 0.6, (1280, 720));
         assert_eq!(no_face, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn face_crop_deadband_ignores_small_detector_jitter() {
+        let base = FaceBox {
+            x: 0.35,
+            y: 0.25,
+            width: 0.20,
+            height: 0.40,
+        };
+        let goal = face_crop_target(Some(base), 0.6, (1280, 720));
+        let (target, locked) = stabilize_face_target(
+            FaceCropMode::Follow,
+            [0.0, 0.0, 1.0, 1.0],
+            false,
+            goal,
+            true,
+            0.03,
+            false,
+        );
+        assert_eq!(target, goal);
+        for (dx, dy, dw, dh) in [
+            (0.008, -0.006, 0.010, -0.008),
+            (-0.009, 0.007, -0.010, 0.009),
+            (0.004, 0.005, 0.005, 0.004),
+        ] {
+            let noisy = FaceBox {
+                x: base.x + dx,
+                y: base.y + dy,
+                width: base.width + dw,
+                height: base.height + dh,
+            };
+            let noisy_goal = face_crop_target(Some(noisy), 0.6, (1280, 720));
+            let (next, _) = stabilize_face_target(
+                FaceCropMode::Follow,
+                target,
+                locked,
+                noisy_goal,
+                true,
+                0.03,
+                false,
+            );
+            assert_eq!(next, target, "jitter {noisy:?} -> {noisy_goal:?}");
+        }
+        let moved = FaceBox {
+            x: base.x + 0.10,
+            ..base
+        };
+        let moved_goal = face_crop_target(Some(moved), 0.6, (1280, 720));
+        let (next, _) = stabilize_face_target(
+            FaceCropMode::Follow,
+            target,
+            locked,
+            moved_goal,
+            true,
+            0.03,
+            false,
+        );
+        assert_eq!(next, moved_goal);
+        // A changed face fraction applies inside the deadband.
+        let (forced, _) =
+            stabilize_face_target(FaceCropMode::Follow, target, locked, goal, true, 0.03, true);
+        assert_eq!(forced, goal);
+    }
+
+    #[test]
+    fn face_crop_locked_mode_keeps_first_crop() {
+        let base = FaceBox {
+            x: 0.35,
+            y: 0.25,
+            width: 0.20,
+            height: 0.40,
+        };
+        let goal = face_crop_target(Some(base), 0.6, (1280, 720));
+        let full = [0.0, 0.0, 1.0, 1.0];
+        let (target, locked) =
+            stabilize_face_target(FaceCropMode::Locked, full, false, goal, false, 0.03, false);
+        assert_eq!(target, full);
+        assert!(!locked);
+        let (target, locked) =
+            stabilize_face_target(FaceCropMode::Locked, full, false, goal, true, 0.03, false);
+        assert_eq!(target, goal);
+        assert!(locked);
+        let moved = FaceBox {
+            x: base.x + 0.20,
+            ..base
+        };
+        let moved_goal = face_crop_target(Some(moved), 0.6, (1280, 720));
+        let (target, locked) = stabilize_face_target(
+            FaceCropMode::Locked,
+            target,
+            locked,
+            moved_goal,
+            true,
+            0.03,
+            false,
+        );
+        assert_eq!(target, goal);
+        assert!(locked);
+        let (target, locked) = stabilize_face_target(
+            FaceCropMode::Locked,
+            target,
+            locked,
+            full,
+            false,
+            0.03,
+            false,
+        );
+        assert_eq!(target, goal);
+        assert!(locked);
     }
 
     #[test]

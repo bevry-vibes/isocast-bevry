@@ -68,9 +68,10 @@ pub struct CompiledScenes {
     /// The pictures content items show, by content index: each once,
     /// however many items show it.
     pub(crate) contents: Vec<CompiledContent>,
-    /// Content items' paths ([`crate::scene::item_path`]) and their
-    /// content index, for Move transitions' layers.
-    pub content_paths: Vec<(String, u32)>,
+    /// Content items' paths ([`crate::scene::item_path`]), their
+    /// content index, and whether they are empty text (drawn not at all),
+    /// for Move transitions' layers.
+    pub content_paths: Vec<(String, u32, bool)>,
     /// Items' keyframe animations.
     pub(crate) animations: Animations,
     /// Setup keyframe sets (for `keyframes` scene transitions and Move
@@ -103,10 +104,10 @@ pub(crate) struct CompiledContent {
     pub picture: Option<Arc<Picture>>,
 }
 
-/// The picture an item's content shows, and its key (see
-/// [`crate::content::Contents::picture`]).
+/// The picture an item's content shows, its key, and whether it is empty
+/// text (see [`crate::content::Contents::picture`]).
 pub(crate) type ContentOf<'a> =
-    &'a mut dyn FnMut(&SceneItem) -> Option<(u64, Option<Arc<Picture>>)>;
+    &'a mut dyn FnMut(&SceneItem) -> Option<crate::content::ContentPicture>;
 
 /// What layout took a source's picture size to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -517,14 +518,19 @@ impl Walk<'_, '_> {
             .after(Affine::translate(-width / 2.0, -height / 2.0));
             let transform = transform.after(place);
             let opacity = opacity * style.opacity;
-            let hidden = hidden || !item.visible;
             let source = item
                 .video_source()
                 .map(|id| intern(self.sources, &mut self.out.sources, id));
-            let content = match (source, &item.scene, &item.content) {
-                (None, None, Some(_)) => self.content(item, path),
-                _ => None,
+            let (content, empty_text) = match (source, &item.scene, &item.content) {
+                (None, None, Some(_)) => match self.content(item, path) {
+                    Some((index, empty_text)) => (Some(index), empty_text),
+                    None => (None, false),
+                },
+                _ => (None, false),
             };
+            // An empty text item (for example a caption whose data key has
+            // no words yet) draws nothing at all, not even its style.
+            let hidden = hidden || !item.visible || empty_text;
             let id = self.ids.id(path);
             let sample = match (source, &item.scene, content) {
                 (Some(source), ..) => {
@@ -718,21 +724,28 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// The content index of `item`'s picture (at `path`), given one if
-    /// no item showed it yet; `None` if it has none (no size).
-    fn content(&mut self, item: &SceneItem, path: &str) -> Option<u32> {
-        let (key, picture) = (self.content_of)(item)?;
+    /// The content index of `item`'s picture (at `path`) and whether it
+    /// is empty text, given one if no item showed it yet; `None` if it has
+    /// none (no size).
+    fn content(&mut self, item: &SceneItem, path: &str) -> Option<(u32, bool)> {
+        let content = (self.content_of)(item)?;
+        let key = content.key;
         let index = match self.contents.get(&key) {
             Some(index) => *index,
             None => {
                 let index = self.out.contents.len() as u32;
-                self.out.contents.push(CompiledContent { key, picture });
+                self.out.contents.push(CompiledContent {
+                    key,
+                    picture: content.picture,
+                });
                 self.contents.insert(key, index);
                 index
             }
         };
-        self.out.content_paths.push((path.to_string(), index));
-        Some(index)
+        self.out
+            .content_paths
+            .push((path.to_string(), index, content.empty_text));
+        Some((index, content.empty_text))
     }
 
     #[allow(clippy::too_many_arguments)]
