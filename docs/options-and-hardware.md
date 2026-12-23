@@ -144,7 +144,7 @@ Hardware and software: AMD Ryzen 5 7640U (6 cores, 12 threads, AVX-512 and AVX51
 
 ### Build and platform fixes measured
 
-- Built the fork release binaries with `cargo build --locked --release -p isocast-cli -p isocast-daemon -p isocast-media` after exposing Fedora development headers for PipeWire, GStreamer, libdrm, and ORC to `PKG_CONFIG_PATH`. The upstream RPM `BuildRequires` list names the packages; the local test used extracted user-space headers and the installed runtime libraries. `isocast-ui` and `isocast-browser` were not built in this pass and stay unmeasured on Fedora.
+- Built the fork release binaries with `cargo build --locked --release -p isocast-cli -p isocast-daemon -p isocast-media` and the Linux Rune desktop app with `cargo build --locked --release -p isocast-rune`, after exposing Fedora development headers for PipeWire, GStreamer, libdrm, ORC, and xkbcommon-x11 to `PKG_CONFIG_PATH`. The upstream RPM `BuildRequires` list names the packages; the local test used extracted user-space headers and the installed runtime libraries. The Rune app built and reports `Isocast 0.0.12 (Rune)`; it is symlinked as `~/.local/bin/isocast-ui` for the desktop launcher. `isocast-browser` was not built and stays unmeasured on Fedora.
 - `isocast doctor --json`: OpenH264 (`/lib64/libopenh264.so.8`) ok; GStreamer 1.28.10 decoders (H.264 `avdec_h264`/`openh264dec`, HEVC, VP8, VP9 hardware) ok; ScreenCast portal + PipeWire ok; PipeWire realtime loop confirmed. Warnings only: browser helper missing, no hardware video encoder (OpenH264 software fallback), no active audio capture loop measured, optional virtual camera unavailable.
 - Sidecar portability changes: `ffmpeg` replaces macOS `avconvert`/`afconvert` for audio extraction and 48 kHz → 16 kHz utterance conversion; Linux hosts default model paths to `~/.cache/isocast/models/` (override with `ISOCAST_CACHE_DIR` or per-model env vars) and `isocast` resolves from `ISOCAST_BIN`, the repo/target build, or `PATH`; Trelis device defaults to `auto` (CUDA, then MPS, then CPU); `say`, Siri, and Apple Foundation Models are hidden from the panel and CLI and rejected in code on non-macOS systems; and Trelis streaming ASR loads on the meta device before assigning weights, cutting peak RSS to 5.4 GB on this 16 GB machine.
 
@@ -169,7 +169,7 @@ Hardware and software: AMD Ryzen 5 7640U (6 cores, 12 threads, AVX-512 and AVX51
 
 ### Remaining Fedora gaps and follow-ups
 
-- `isocast-ui` and `isocast-browser` still need a Fedora build; use the upstream RPM `BuildRequires` list for system packages.
+- `isocast-browser` still needs a Fedora build (WebKitGTK 6 development headers); use the upstream RPM `BuildRequires` list for system packages. The Slint `isocast-ui` target was not built; the Rune app (`isocast-rune`, installed as `isocast-ui`) is the Fedora desktop build.
 - Whisper ASR is about 3–4× slower on the Ryzen CPU than on the M1 (2.0–2.3 s vs 0.4–0.8 s per utterance), which delays live captions and the final dub clip. A smaller Whisper model, Vulkan whisper.cpp, or more threads are unmeasured options.
 - One 16 s shared-mic run dropped 2 of 480 frames while ECAPA and Whisper ran on CPU; CPU headroom is tighter than on the M1.
 - `Haru-4B` remains blocked on this machine: its Linux paths need an NVIDIA GPU (~12 GB per the repository) or MLX (Apple-only); CPU loading of the 10.54 GB weights is unsafe with 14.9 GiB RAM and other desktop apps. It also lacks Indonesian.
