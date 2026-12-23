@@ -25,7 +25,19 @@ from urllib.parse import parse_qs, urlparse
 DEFAULT_WHISPER_MODEL = (
     "<SCRATCH_VOLUME>/Projects/isocast/models/whisper/ggml-small.en-q5_1.bin"
 )
-DEFAULT_ISOCAST = "/Applications/Isocast.app/Contents/MacOS/isocast"
+def default_isocast() -> str:
+    """The Isocast CLI to drive: the Bevry fork app when installed, else upstream."""
+    for candidate in (
+        Path.home() / "Applications/Isocast (Bevry).app/Contents/MacOS/isocast",
+        Path("/Applications/Isocast (Bevry).app/Contents/MacOS/isocast"),
+        Path("/Applications/Isocast.app/Contents/MacOS/isocast"),
+    ):
+        if candidate.exists():
+            return str(candidate)
+    return "/Applications/Isocast.app/Contents/MacOS/isocast"
+
+
+DEFAULT_ISOCAST = default_isocast()
 DEFAULT_LIVE_WORK = "<SCRATCH_VOLUME>/Projects/isocast/live"
 DEFAULT_ECAPA_MODEL = os.environ.get(
     "ISOCAST_ECAPA_MODEL", "<SCRATCH_VOLUME>/Projects/isocast/models/ecapa"
@@ -2600,9 +2612,18 @@ class LiveSharedMicCaptioner:
 class StageController:
     """Keep Isocast toggles, face fallback, and audio routing in sync."""
 
-    def __init__(self, config: dict[str, Any], isocast: str) -> None:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        isocast: str,
+        caption_keys: dict[str, set[str]] | None = None,
+    ) -> None:
         self.config = config
         self.isocast = isocast
+        self.caption_keys = {
+            key: {str(k) for k in values}
+            for key, values in (caption_keys or {}).items()
+        }
         self.toggles = config.get("toggles", [])
         self.by_id = {toggle["id"]: toggle for toggle in self.toggles}
         self.state = {toggle["id"]: bool(toggle.get("default", True)) for toggle in self.toggles}
@@ -2616,6 +2637,18 @@ class StageController:
 
     def say(self, message: str) -> None:
         print(message, flush=True)
+
+    def get_setup(self) -> dict[str, Any]:
+        result = subprocess.run(
+            [self.isocast, "get", "--json"],
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "isocast get failed")
+        data = json.loads(result.stdout)
+        setup = data.get("setup")
+        return setup if isinstance(setup, dict) else {}
 
     def get_revision(self) -> int:
         result = subprocess.run(
@@ -2661,11 +2694,100 @@ class StageController:
             return False
         return result.stdout.strip().endswith("= true")
 
+    def caption_keys_for_patch(self, patch: Any) -> set[str]:
+        """The caption data keys a visibility patch toggles, found from the
+        scene items it names (so every scene bound to those keys follows)."""
+        if not isinstance(patch, dict):
+            return set()
+        scenes = patch.get("scenes")
+        if not isinstance(scenes, list):
+            return set()
+        keys: set[str] = set()
+        setup: dict[str, Any] | None = None
+        for scene_patch in scenes:
+            if not isinstance(scene_patch, dict):
+                continue
+            scene_id = scene_patch.get("id")
+            items = scene_patch.get("items")
+            if not isinstance(scene_id, str) or not isinstance(items, list):
+                continue
+            if setup is None:
+                setup = self.get_setup()
+            scene = next(
+                (s for s in setup.get("scenes", []) if isinstance(s, dict) and s.get("id") == scene_id),
+                None,
+            )
+            if not isinstance(scene, dict):
+                continue
+            for item_patch in items:
+                if not isinstance(item_patch, dict) or "visible" not in item_patch:
+                    continue
+                ident = item_patch.get("id", item_patch.get("source"))
+                item = next(
+                    (
+                        i
+                        for i in scene.get("items", [])
+                        if isinstance(i, dict) and (i.get("id") == ident or i.get("source") == ident)
+                    ),
+                    None,
+                )
+                if not isinstance(item, dict):
+                    continue
+                content = item.get("content")
+                if isinstance(content, dict) and content.get("kind") == "text":
+                    data = content.get("data")
+                    if isinstance(data, str) and data:
+                        keys.add(data)
+        return keys
+
+    def apply_caption_visibility(self, keys: set[str], on: bool) -> None:
+        """Show or hide every text item bound to the caption keys in every
+        scene, so new scenes with subtitle items follow the panel too."""
+        if not keys:
+            return
+        setup = self.get_setup()
+        scenes = []
+        for scene in setup.get("scenes", []):
+            if not isinstance(scene, dict) or not isinstance(scene.get("id"), str):
+                continue
+            items = []
+            for item in scene.get("items", []):
+                if not isinstance(item, dict):
+                    continue
+                content = item.get("content")
+                if not isinstance(content, dict) or content.get("kind") != "text":
+                    continue
+                if content.get("data") not in keys:
+                    continue
+                ident = item.get("id")
+                if not isinstance(ident, str):
+                    continue
+                if bool(item.get("visible", True)) == bool(on):
+                    continue
+                items.append({"id": ident, "visible": bool(on)})
+            if items:
+                scenes.append({"id": scene["id"], "items": items})
+        if scenes:
+            self.apply_patch({"scenes": scenes})
+
     def apply_toggle_patch(self, toggle_id: str, on: bool) -> None:
         toggle = self.by_id.get(toggle_id, {})
         patch = toggle.get("on" if on else "off")
         if patch:
             self.apply_patch(patch)
+        keys = set(self.caption_keys.get(toggle_id, set()))
+        explicit = toggle.get("caption_keys") or toggle.get("data_keys")
+        if isinstance(explicit, list):
+            keys.update(str(k) for k in explicit)
+        try:
+            keys.update(self.caption_keys_for_patch(patch))
+        except Exception as error:
+            self.say(f"caption key lookup warning: {error}")
+        if keys:
+            try:
+                self.apply_caption_visibility(keys, bool(on))
+            except Exception as error:
+                self.say(f"caption visibility warning: {error}")
 
     def apply_audio_rules(self) -> None:
         items = []
@@ -2902,7 +3024,14 @@ def make_stage_handler(controller: StageController):
 def command_stage(args: argparse.Namespace) -> int:
     config = json.loads(Path(args.config).expanduser().read_text(encoding="utf-8"))
     isocast = args.isocast or os.environ.get("ISOCAST_BIN") or DEFAULT_ISOCAST
-    controller = StageController(config, isocast)
+    controller = StageController(
+        config,
+        isocast,
+        caption_keys={
+            "original_subtitles": {args.en_key},
+            "translated_subtitles": {args.id_key},
+        },
+    )
     try:
         controller.initialize()
     except Exception as error:

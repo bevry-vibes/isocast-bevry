@@ -1,8 +1,11 @@
 #!/bin/bash
-# Build this fork as "Isocast (Bevry)", a standalone ad-hoc app bundle beside
-# the upstream "/Applications/Isocast.app". It has its own bundle ids and its
-# own support folder (baked in as the default support folder), so both apps
-# can run at the same time without sharing state, sockets, or TCC identity.
+# Build this fork as "Isocast (Bevry)", a standalone app bundle beside the
+# upstream "/Applications/Isocast.app". It has its own bundle ids and its own
+# support folder (baked in as the default support folder), so both apps can
+# run at the same time without sharing state or sockets. The release script
+# packages it ad-hoc, then this script re-signs the app, engine, CLI, and
+# camera extension with the stable local Bevry Self-Signing identity when it
+# is available, so macOS TCC permissions survive later rebuilds.
 #
 # Usage: scripts/bevry-app.sh
 # Output: $ISOCAST_BEVRY_APP (default ~/Applications/Isocast (Bevry).app)
@@ -40,9 +43,23 @@ edit(engine / "Contents/Info.plist",
      CFBundleDisplayName="Isocast Engine (Bevry)")
 PY
 
-sign() {
-  codesign --force --sign - --timestamp=none --options runtime "$@"
-}
+# Sign with the stable local identity when it exists (Bevry Self-Signing), so
+# the app keeps its macOS TCC permissions across rebuilds; an ad-hoc signature
+# is tied to the binary's cdhash and macOS drops Screen Recording on every
+# rebuild. Falls back to ad-hoc when the identity is absent.
+identity="${ISOCAST_BEVRY_SIGN_IDENTITY:-Bevry Self-Signing}"
+keychain="$HOME/Library/Keychains/login.keychain-db"
+if security find-identity -v -p codesigning "$keychain" 2>/dev/null | grep -Fq "\"$identity\""; then
+  echo "bevry-app: signing with $identity"
+  sign() {
+    codesign --force --sign "$identity" --keychain "$keychain" --timestamp=none --options runtime "$@"
+  }
+else
+  echo "bevry-app: identity $identity not found; signing ad-hoc (permissions reset on each rebuild)"
+  sign() {
+    codesign --force --sign - --timestamp=none --options runtime "$@"
+  }
+fi
 sign --entitlements "$output/work/camera.entitlements" "$camera"
 sign --entitlements "$output/work/engine.entitlements" "$engine"
 sign --entitlements "$root/scripts/release-entitlements.plist" "$built/Contents/MacOS/isocast"
