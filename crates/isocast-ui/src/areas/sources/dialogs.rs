@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use isocast_protocol::api::{EngineState, Method, ScreenPickParams, ScreenPicked, SourceRun};
+use isocast_protocol::data::{DataGetParams, DataSetParams, DataValues, text_of};
 use isocast_protocol::{CanvasId, Codec, Setup, SourceKind};
 use serde_json::{Map, Value, json};
 use slint::{ComponentHandle, SharedString};
@@ -33,6 +34,22 @@ pub struct Pending {
     pub draft: Map<String, Value>,
 }
 
+/// What Edit Transform's Effects section edits: the selected item's
+/// video source, or the nested scene it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EffectTarget {
+    Source(String),
+    Scene(String),
+}
+
+impl EffectTarget {
+    fn id(&self) -> &str {
+        match self {
+            Self::Source(id) | Self::Scene(id) => id,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Dialogs {
     /// Create/Select Source: the kind ("scene" for a nested scene).
@@ -48,6 +65,12 @@ pub struct Dialogs {
     /// "Part of a title…" / "Custom…" chosen in a form.
     props_typing: Cell<bool>,
     filter_typing: Cell<bool>,
+    /// Edit Transform: the chosen effect of the selected item's target,
+    /// its form, and whether a custom choice is typed.
+    transform_filter: RefCell<Option<String>>,
+    transform_typing: Cell<bool>,
+    /// The scene whose caption data values were loaded into Subtitles.
+    caption_text_scene: RefCell<Option<String>>,
     /// Filters: the source and the selected filter (list, key).
     filters_source: RefCell<String>,
     filter: RefCell<Option<(String, String)>>,
@@ -58,6 +81,7 @@ pub struct Dialogs {
     rename_source: RefCell<String>,
     pub props_form: FormModel,
     pub filter_form: FormModel,
+    pub transform_filter_form: FormModel,
     pub preview: SourcePreview,
     /// Looking for devices again (the form's refresh buttons spin).
     refreshing: Cell<bool>,
@@ -99,6 +123,77 @@ fn source_json(app: &Rc<App>, id: &str) -> Option<Value> {
         .iter()
         .find(|s| s["id"] == id)
         .cloned()
+}
+
+fn scene_json(app: &Rc<App>, id: &str) -> Option<Value> {
+    app.session
+        .borrow()
+        .setup_json()?
+        .get("scenes")?
+        .as_array()?
+        .iter()
+        .find(|s| s["id"] == id)
+        .cloned()
+}
+
+fn scene_name(scene: &Value) -> String {
+    scene["name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .or_else(|| scene["id"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The scene being edited in the canvas editor, with its items.
+fn editing_scene_json(app: &Rc<App>) -> Option<(String, Value)> {
+    let id = app.session.borrow().editing_scene()?;
+    let scene = scene_json(app, &id)?;
+    Some((id, scene))
+}
+
+/// The selected item's effects target (its video source, or the nested
+/// scene it shows) and that target's settings as JSON.
+fn effect_target(app: &Rc<App>) -> Option<(EffectTarget, Value)> {
+    let (_, chain) = items::selected_json(app)?;
+    let item = chain.last()?;
+    if let Some(source) = item["source"].as_str() {
+        let source = source_json(app, source)?;
+        if !kind_has_video(source["kind"].as_str().unwrap_or_default()) {
+            return None;
+        }
+        let id = source["id"].as_str()?.to_string();
+        return Some((EffectTarget::Source(id), source));
+    }
+    let scene = item["scene"].as_str()?;
+    let scene = scene_json(app, scene)?;
+    let id = scene["id"].as_str()?.to_string();
+    Some((EffectTarget::Scene(id), scene))
+}
+
+fn effect_name(target: &EffectTarget, value: &Value) -> String {
+    match target {
+        EffectTarget::Source(_) => name_or_kind(value),
+        EffectTarget::Scene(_) => scene_name(value),
+    }
+}
+
+/// A patch adding or changing filters on an effects target.
+fn effect_patch(target: &EffectTarget, filters: Vec<Value>) -> Value {
+    match target {
+        EffectTarget::Source(id) => json!({ "sources": [{ "id": id, "filters": filters }] }),
+        EffectTarget::Scene(id) => json!({ "scenes": [{ "id": id, "filters": filters }] }),
+    }
+}
+
+/// The caption text item of a scene bound to data key 'key', if it has
+/// an id (inline items need one to be patched).
+fn caption_item<'a>(scene: &'a Value, key: &str) -> Option<&'a Value> {
+    scene["items"].as_array()?.iter().find(|item| {
+        item["id"].is_string()
+            && item["content"]["kind"] == "text"
+            && item["content"]["data"] == key
+    })
 }
 
 fn name_or_kind(source: &Value) -> String {
@@ -632,6 +727,10 @@ impl Dialogs {
             }
             "transform" => {
                 area.set_transform_anchor("top_left".into());
+                *self.transform_filter.borrow_mut() = None;
+                self.transform_typing.set(false);
+                self.transform_filter_form.clear();
+                *self.caption_text_scene.borrow_mut() = None;
                 self.show_transform(app, window);
             }
             "rename" => {
@@ -1244,6 +1343,18 @@ impl Dialogs {
                     &self.filter_typing,
                 )
             }
+            "transform-filter" => {
+                let Some((_, _, filter)) = self.selected_effect(app) else {
+                    return;
+                };
+                let kind = filter["kind"].as_str().unwrap_or_default().to_string();
+                (
+                    form::fields("Filter", &kind),
+                    filter.as_object().cloned().unwrap_or_default(),
+                    "filter".to_string(),
+                    &self.transform_typing,
+                )
+            }
             _ => return,
         };
         let devices = app.session.borrow().devices.clone();
@@ -1257,6 +1368,9 @@ impl Dialogs {
         match form::change(app, &target, key, event) {
             Outcome::Set(changes, live) => match form_id {
                 "props" => self.props_change(app, changes, live.as_deref()),
+                "transform-filter" => {
+                    self.transform_filter_change(app, changes, live.as_deref());
+                }
                 _ => self.filter_change(app, changes, live.as_deref()),
             },
             Outcome::Reshow => {}
@@ -1274,10 +1388,10 @@ impl Dialogs {
     }
 
     fn reshow(&self, app: &Rc<App>, window: &AppWindow, form_id: &str) {
-        if form_id == "props" {
-            self.show_props(app, window);
-        } else {
-            self.show_filters(app, window);
+        match form_id {
+            "props" => self.show_props(app, window),
+            "transform-filter" => self.show_transform(app, window),
+            _ => self.show_filters(app, window),
         }
     }
 
@@ -1870,6 +1984,8 @@ impl Dialogs {
         }
         let found = items::selected_json(app);
         area.set_transform_item(found.is_some());
+        self.show_transform_effects(app, window);
+        self.show_transform_captions(app, window);
         let Some((_, chain)) = found else {
             area.set_transform_title("Edit Transform".into());
             area.set_transform_name("".into());
@@ -1951,6 +2067,25 @@ impl Dialogs {
         v: f32,
         live: bool,
     ) {
+        if field == "caption-size" {
+            let size = (f64::from(v).round() * 10.0).round() / 10.0;
+            if let Some(patch) = self.caption_style_patch(app, |_| {
+                Some(json!({ "content": { "size": size.clamp(8.0, 200.0) } }))
+            }) {
+                let scene = app.session.borrow().editing_scene().unwrap_or_default();
+                let options = match live {
+                    true => EditOptions {
+                        key: Some(format!("caption:size:{scene}")),
+                        interval: Duration::from_millis(80),
+                        ..EditOptions::default()
+                    },
+                    false => EditOptions::default(),
+                };
+                app.edit(patch, options);
+            }
+            self.show_transform(app, window);
+            return;
+        }
         let Some((scene, chain)) = items::selected_json(app) else {
             return;
         };
@@ -2063,6 +2198,32 @@ impl Dialogs {
         live: bool,
     ) {
         let text = text.trim();
+        if matches!(field, "caption-color" | "caption-background") {
+            if form::valid_color(text) {
+                let hex = text.to_string();
+                let color = field == "caption-color";
+                if let Some(patch) = self.caption_style_patch(app, |_| {
+                    Some(if color {
+                        json!({ "content": { "color": hex } })
+                    } else {
+                        json!({ "style": { "background": hex } })
+                    })
+                }) {
+                    let scene = app.session.borrow().editing_scene().unwrap_or_default();
+                    let options = match live {
+                        true => EditOptions {
+                            key: Some(format!("caption:{field}:{scene}")),
+                            interval: Duration::from_millis(80),
+                            ..EditOptions::default()
+                        },
+                        false => EditOptions::default(),
+                    };
+                    app.edit(patch, options);
+                }
+            }
+            self.show_transform(app, window);
+            return;
+        }
         if form::valid_color(text) {
             let fields = match field {
                 "border-color" => json!({ "style": { "border": { "color": text } } }),
@@ -2103,6 +2264,593 @@ impl Dialogs {
         };
         items::update_selected(app, fields, None);
         self.show_transform(app, window);
+    }
+
+    // ---------- Edit Transform: Effects and Subtitles ----------
+
+    /// The effects target of the selected item with its chosen filter.
+    fn selected_effect(&self, app: &Rc<App>) -> Option<(EffectTarget, Value, Value)> {
+        let (target, value) = effect_target(app)?;
+        let key = self.transform_filter.borrow().clone()?;
+        let filter = value["filters"]
+            .as_array()?
+            .iter()
+            .find(|f| filter_key(f) == key)?
+            .clone();
+        Some((target, value, filter))
+    }
+
+    /// Show the selected item's target's effects, keeping the chosen one
+    /// if it is still there (else the first), with its schema-built form.
+    fn show_transform_effects(&self, app: &Rc<App>, window: &AppWindow) {
+        let area = window.global::<SourcesArea>();
+        self.transform_filter_form.clear();
+        let Some((target, value)) = effect_target(app) else {
+            *self.transform_filter.borrow_mut() = None;
+            area.set_transform_has_effects(false);
+            area.set_transform_effects_name("".into());
+            area.set_transform_filters(model(Vec::<FilterRow>::new()));
+            area.set_transform_filter_key("".into());
+            area.set_transform_filter_heading("".into());
+            area.set_transform_filter_off(false);
+            area.set_transform_filter_index(-1);
+            area.set_transform_filter_count(0);
+            area.set_transform_filter_form(self.transform_filter_form.model());
+            return;
+        };
+        area.set_transform_has_effects(true);
+        area.set_transform_effects_name(effect_name(&target, &value).into());
+        let filters = value["filters"].as_array().cloned().unwrap_or_default();
+        let rows: Vec<FilterRow> = filters
+            .iter()
+            .map(|f| FilterRow {
+                key: filter_key(f).into(),
+                name: filter_name(f).into(),
+                enabled: f["enabled"] != false,
+            })
+            .collect();
+        let count = rows.len() as i32;
+        area.set_transform_filters(model(rows));
+        area.set_transform_filter_count(count);
+        let current = self.transform_filter.borrow().clone();
+        let index = current
+            .as_deref()
+            .and_then(|key| filters.iter().position(|f| filter_key(f) == key))
+            .or_else(|| (!filters.is_empty()).then_some(0));
+        let Some(index) = index else {
+            *self.transform_filter.borrow_mut() = None;
+            area.set_transform_filter_key("".into());
+            area.set_transform_filter_heading("".into());
+            area.set_transform_filter_off(false);
+            area.set_transform_filter_index(-1);
+            area.set_transform_filter_form(self.transform_filter_form.model());
+            return;
+        };
+        let filter = &filters[index];
+        let key = filter_key(filter);
+        *self.transform_filter.borrow_mut() = Some(key.clone());
+        area.set_transform_filter_key(key.as_str().into());
+        area.set_transform_filter_heading(filter_name(filter).into());
+        area.set_transform_filter_off(filter["enabled"] == false);
+        area.set_transform_filter_index(index as i32);
+        let kind = filter["kind"].as_str().unwrap_or_default();
+        let fields = form::fields("Filter", kind);
+        let s = app.session.borrow();
+        let skip = filter_skips(filter);
+        let source_id = match &target {
+            EffectTarget::Source(id) => Some(id.as_str()),
+            EffectTarget::Scene(_) => None,
+        };
+        let ctx = Context {
+            kind: "filter",
+            source: source_id,
+            setup: s.setup.as_deref(),
+            devices: s.devices.as_ref(),
+            running: None,
+            skip: &skip,
+            refreshing: false,
+            typing: self.transform_typing.get(),
+        };
+        let groups = form::build(&ctx, &fields, filter.as_object().unwrap_or(&Map::new()));
+        drop(s);
+        self.transform_filter_form.show(groups);
+        area.set_transform_filter_form(self.transform_filter_form.model());
+    }
+
+    /// The + of Edit Transform's Effects: every video filter kind, the
+    /// Speaker Stage effects first.
+    pub fn transform_filter_menu(&self, app: &Rc<App>) -> kit::MenuBuilder {
+        let scene_target = matches!(effect_target(app), Some((EffectTarget::Scene(_), _)));
+        const ORDER: &[&str] = &[
+            "face_crop",
+            "matte",
+            "spectrum",
+            "shape_mask",
+            "color_correction",
+            "gradient_mask",
+            "chroma_key",
+            "color_key",
+            "luma_key",
+            "image_mask",
+            "lut",
+            "sharpen",
+            "crop_pad",
+            "scaling",
+            "scroll",
+            "render_delay",
+            "shader",
+        ];
+        let label = |kind: &str| match kind {
+            "face_crop" => "Face follow crop".to_string(),
+            "matte" => "Background removal (matte)".to_string(),
+            "spectrum" => "Audio spectrum".to_string(),
+            "shape_mask" => "Circle / shape mask".to_string(),
+            "color_correction" => "Color correction / dim".to_string(),
+            other => humanize(other),
+        };
+        let mut kinds = schema::kinds_of("Filter");
+        if scene_target {
+            kinds.retain(|k| !matches!(k.as_str(), "crop_pad" | "scaling" | "source_mask"));
+        }
+        kinds.sort_by_key(|k| ORDER.iter().position(|o| o == k).unwrap_or(ORDER.len()));
+        kinds
+            .into_iter()
+            .fold(kit::MenuBuilder::new(), |menu, kind| {
+                menu.item(&format!("add:{kind}"), &label(&kind))
+            })
+    }
+
+    pub fn transform_filter_select(&self, app: &Rc<App>, window: &AppWindow, key: &str) {
+        *self.transform_filter.borrow_mut() = if key.is_empty() {
+            None
+        } else {
+            Some(key.to_string())
+        };
+        self.transform_typing.set(false);
+        self.transform_filter_form.clear();
+        self.show_transform(app, window);
+    }
+
+    pub fn transform_filter_toggle(&self, app: &Rc<App>, window: &AppWindow, key: &str, on: bool) {
+        let Some((target, value)) = effect_target(app) else {
+            return;
+        };
+        let Some(filter) = value["filters"]
+            .as_array()
+            .and_then(|l| l.iter().find(|f| filter_key(f) == key))
+        else {
+            return;
+        };
+        let mut patch = filter_identity(filter);
+        patch["enabled"] = json!(on);
+        app.edit(effect_patch(&target, vec![patch]), EditOptions::default());
+        self.show_transform(app, window);
+    }
+
+    pub fn transform_filter_add(&self, app: &Rc<App>, window: &AppWindow, kind: &str) {
+        let Some((target, value)) = effect_target(app) else {
+            return;
+        };
+        if matches!(target, EffectTarget::Scene(_))
+            && matches!(kind, "crop_pad" | "scaling" | "source_mask")
+        {
+            app.toast(
+                ToastKind::Info,
+                "Not a scene effect",
+                "Select an item that shows a video source to add this effect.",
+            );
+            return;
+        }
+        let filters = value["filters"].as_array().cloned().unwrap_or_default();
+        let taken: Vec<String> = filters.iter().map(filter_key).collect();
+        let mut filter = json!({ "kind": kind });
+        match kind {
+            "source_mask" => {
+                // Start with another video source (or a scene) as the mask;
+                // its settings can choose any other source or scene.
+                let target_source = match &target {
+                    EffectTarget::Source(id) => Some(id.clone()),
+                    EffectTarget::Scene(_) => None,
+                };
+                let s = app.session.borrow();
+                let setup = s.setup_json();
+                let mask_source = setup
+                    .and_then(|setup| setup["sources"].as_array())
+                    .and_then(|sources| {
+                        sources.iter().find(|source| {
+                            let id = source["id"].as_str().unwrap_or_default();
+                            Some(id.to_string()) != target_source
+                                && kind_has_video(source["kind"].as_str().unwrap_or_default())
+                        })
+                    })
+                    .and_then(|source| source["id"].as_str().map(str::to_string));
+                let mask_scene = setup
+                    .and_then(|setup| setup["scenes"].as_array())
+                    .and_then(|scenes| {
+                        scenes.iter().find(|scene| {
+                            Some(scene["id"].as_str().unwrap_or_default().to_string())
+                                != target_source
+                        })
+                    })
+                    .and_then(|scene| scene["id"].as_str().map(str::to_string));
+                drop(s);
+                if let Some(source) = mask_source {
+                    filter["mask_source"] = json!(source);
+                } else if let Some(scene) = mask_scene {
+                    filter["mask_scene"] = json!(scene);
+                } else {
+                    return;
+                }
+            }
+            "image_mask" | "lut" | "shader" => {
+                if app.mode.offscreen {
+                    return;
+                }
+                let (types, field, prompt): (&[&str], &str, &str) = match kind {
+                    "image_mask" => (form::files::IMAGE_TYPES, "path", "Choose an image mask"),
+                    "lut" => (&["cube", "png"], "path", "Choose a LUT"),
+                    _ => (&["wgsl"], "file", "Choose a shader"),
+                };
+                let Some(path) = form::files::choose(types, false, prompt).into_iter().next()
+                else {
+                    return;
+                };
+                filter[field] = json!(path);
+            }
+            _ => {}
+        }
+        if taken.iter().any(|t| t == kind) {
+            let base = kind.replace('_', "-");
+            let id = (2..)
+                .map(|n| format!("{base}-{n}"))
+                .find(|id| !taken.contains(id))
+                .expect("an unused number");
+            filter["id"] = json!(id);
+        }
+        let key = filter_key(&filter);
+        app.edit(effect_patch(&target, vec![filter]), EditOptions::default());
+        *self.transform_filter.borrow_mut() = Some(key);
+        self.transform_typing.set(false);
+        self.transform_filter_form.clear();
+        self.show_transform(app, window);
+    }
+
+    pub fn transform_filter_remove(&self, app: &Rc<App>, window: &AppWindow, key: &str) {
+        let Some((target, value)) = effect_target(app) else {
+            return;
+        };
+        let filters = value["filters"].as_array().cloned().unwrap_or_default();
+        let Some(index) = filters.iter().position(|f| filter_key(f) == key) else {
+            return;
+        };
+        let mut patch = filter_identity(&filters[index]);
+        patch["remove"] = json!(true);
+        app.edit(effect_patch(&target, vec![patch]), EditOptions::default());
+        if self.transform_filter.borrow().as_deref() == Some(key) {
+            let next = filters
+                .get(index + 1)
+                .or_else(|| index.checked_sub(1).and_then(|i| filters.get(i)));
+            *self.transform_filter.borrow_mut() = next.map(filter_key);
+        }
+        self.transform_filter_form.clear();
+        self.show_transform(app, window);
+    }
+
+    pub fn transform_filter_move(&self, app: &Rc<App>, window: &AppWindow, key: &str, by: i32) {
+        let Some((target, value)) = effect_target(app) else {
+            return;
+        };
+        let filters = value["filters"].as_array().cloned().unwrap_or_default();
+        let Some(index) = filters.iter().position(|f| filter_key(f) == key) else {
+            return;
+        };
+        let to = index as i32 + by;
+        if to < 0 || to as usize >= filters.len() {
+            return;
+        }
+        let mut next = filters.clone();
+        let moved = next.remove(index);
+        next.insert(to as usize, moved);
+        let mut patch: Vec<Value> = filters
+            .iter()
+            .map(|f| {
+                let mut id = filter_identity(f);
+                id["remove"] = json!(true);
+                id
+            })
+            .collect();
+        patch.extend(next);
+        *self.transform_filter.borrow_mut() = Some(key.to_string());
+        app.edit(effect_patch(&target, patch), EditOptions::default());
+        self.show_transform(app, window);
+    }
+
+    pub fn transform_filter_defaults(&self, app: &Rc<App>, window: &AppWindow) {
+        let Some((target, _, filter)) = self.selected_effect(app) else {
+            return;
+        };
+        let kind = filter["kind"].as_str().unwrap_or_default().to_string();
+        let mut patch = filter_identity(&filter);
+        let mut any = false;
+        for field in form::fields("Filter", &kind) {
+            if matches!(field.name.as_str(), "id" | "kind" | "enabled")
+                || (kind == "source_mask"
+                    && matches!(field.name.as_str(), "mask_source" | "mask_scene"))
+            {
+                continue;
+            }
+            match &field.default {
+                Some(default) => {
+                    if filter.get(&field.name) != Some(default) {
+                        patch[field.name.as_str()] = default.clone();
+                        any = true;
+                    }
+                }
+                None if field.optional && filter.get(&field.name).is_some() => {
+                    patch[field.name.as_str()] = Value::Null;
+                    any = true;
+                }
+                None => {}
+            }
+        }
+        if any {
+            app.edit(effect_patch(&target, vec![patch]), EditOptions::default());
+        }
+        self.show_transform(app, window);
+    }
+
+    /// Change the chosen effect's settings through its form.
+    fn transform_filter_change(
+        &self,
+        app: &Rc<App>,
+        changes: Map<String, Value>,
+        live: Option<&str>,
+    ) {
+        if changes.is_empty() {
+            return;
+        }
+        let Some((target, _, filter)) = self.selected_effect(app) else {
+            return;
+        };
+        let key = filter_key(&filter);
+        let mut patch = filter_identity(&filter);
+        if let Some(object) = patch.as_object_mut() {
+            object.extend(changes);
+        }
+        let options = match live {
+            Some(name) => EditOptions {
+                key: Some(format!("transform-filter:{}:{key}:{name}", target.id())),
+                interval: Duration::from_millis(80),
+                ..EditOptions::default()
+            },
+            None => EditOptions::default(),
+        };
+        app.edit(effect_patch(&target, vec![patch]), options);
+    }
+
+    /// Show the scene's subtitle items, their style and the current
+    /// caption values.
+    fn show_transform_captions(&self, app: &Rc<App>, window: &AppWindow) {
+        let area = window.global::<SourcesArea>();
+        let Some((scene_id, scene)) = editing_scene_json(app) else {
+            area.set_transform_scene_name("".into());
+            area.set_captions_en_item(false);
+            area.set_captions_en_visible(false);
+            area.set_captions_id_item(false);
+            area.set_captions_id_visible(false);
+            return;
+        };
+        area.set_transform_scene_name(scene_name(&scene).into());
+        let en = caption_item(&scene, "caption.en");
+        let id = caption_item(&scene, "caption.id");
+        area.set_captions_en_item(en.is_some());
+        area.set_captions_en_visible(en.is_some_and(|i| i["visible"] != false));
+        area.set_captions_id_item(id.is_some());
+        area.set_captions_id_visible(id.is_some_and(|i| i["visible"] != false));
+        let first = en.or(id);
+        let number = |v: &Value, default: f64| v.as_f64().unwrap_or(default);
+        let size = first
+            .map(|i| number(&i["content"]["size"], 32.0))
+            .unwrap_or(32.0);
+        let color = first
+            .and_then(|i| i["content"]["color"].as_str())
+            .unwrap_or("#ffffff")
+            .to_string();
+        let background = first
+            .and_then(|i| i["style"]["background"].as_str())
+            .unwrap_or("#000000b0")
+            .to_string();
+        area.set_caption_size(size as f32);
+        area.set_caption_color(color.as_str().into());
+        area.set_caption_swatch(form::swatch(&color));
+        area.set_caption_background(background.as_str().into());
+        area.set_caption_background_swatch(form::swatch(&background));
+        if self.caption_text_scene.borrow().as_deref() != Some(scene_id.as_str()) {
+            *self.caption_text_scene.borrow_mut() = Some(scene_id.clone());
+            let keys = vec!["caption.en".to_string(), "caption.id".to_string()];
+            app.call_as::<DataValues>(
+                Method::DataGet(Some(DataGetParams { keys, prefix: None })),
+                move |app, result| {
+                    if app.sources.dialogs.caption_text_scene.borrow().as_deref()
+                        != Some(scene_id.as_str())
+                    {
+                        return;
+                    }
+                    let Ok(values) = result else {
+                        return;
+                    };
+                    let Some(window) = app.window() else {
+                        return;
+                    };
+                    let area = window.global::<SourcesArea>();
+                    let value = |key: &str| text_of(values.values.get(key));
+                    area.set_caption_en_text(value("caption.en").into());
+                    area.set_caption_id_text(value("caption.id").into());
+                },
+            );
+        }
+    }
+
+    /// A patch changing every caption item of the edited scene through
+    /// 'change' (its fields merged into the item).
+    fn caption_style_patch(
+        &self,
+        app: &Rc<App>,
+        change: impl Fn(&Value) -> Option<Value>,
+    ) -> Option<Value> {
+        let (scene_id, scene) = editing_scene_json(app)?;
+        let mut patches = Vec::new();
+        for key in ["caption.en", "caption.id"] {
+            let Some(item) = caption_item(&scene, key) else {
+                continue;
+            };
+            let Some(id) = item["id"].as_str() else {
+                continue;
+            };
+            let Some(fields) = change(item) else {
+                continue;
+            };
+            let mut patch = json!({ "id": id });
+            if let (Some(patch), Some(fields)) = (patch.as_object_mut(), fields.as_object()) {
+                patch.extend(fields.clone());
+            }
+            patches.push(patch);
+        }
+        if patches.is_empty() {
+            return None;
+        }
+        Some(json!({ "scenes": [{ "id": scene_id, "items": patches }] }))
+    }
+
+    /// Show or hide the edited scene's subtitle item for 'lang' ("en" or
+    /// "id"), adding it bound to its caption data key if the scene has
+    /// none yet.
+    pub fn captions_toggle(&self, app: &Rc<App>, window: &AppWindow, lang: &str, on: bool) {
+        let Some((scene_id, scene)) = editing_scene_json(app) else {
+            return;
+        };
+        let key = match lang {
+            "en" => "caption.en",
+            "id" => "caption.id",
+            _ => return,
+        };
+        if let Some(item) = caption_item(&scene, key) {
+            let id = item["id"].as_str().unwrap_or_default();
+            app.edit(
+                json!({ "scenes": [{ "id": scene_id, "items": [{ "id": id, "visible": on }] }] }),
+                EditOptions::default(),
+            );
+            self.show_transform(app, window);
+            return;
+        }
+        if !on {
+            return;
+        }
+        let size = app
+            .session
+            .borrow()
+            .edited_setup()
+            .map(|s| (f64::from(s.canvas.width), f64::from(s.canvas.height)))
+            .unwrap_or((1920.0, 1080.0));
+        let taken: Vec<String> = scene["items"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i["id"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let base = if lang == "en" {
+            "caption-en"
+        } else {
+            "caption-id"
+        };
+        let id = if taken.iter().any(|t| t == base) {
+            (2..)
+                .map(|n| format!("{base}-{n}"))
+                .find(|id| !taken.contains(id))
+                .expect("an unused number")
+        } else {
+            base.to_string()
+        };
+        let y = if lang == "en" {
+            size.1 - 260.0
+        } else {
+            size.1 - 184.0
+        };
+        let width = (size.0 - 160.0).max(1.0).round() as u64;
+        let item = json!({
+            "id": id,
+            "rect": {
+                "x": 80,
+                "y": y.max(0.0).round() as i64,
+                "width": width,
+                "height": 64,
+            },
+            "content": {
+                "kind": "text",
+                "data": key,
+                "font": "Helvetica Neue",
+                "size": 32.0,
+                "weight": 400,
+                "italic": false,
+                "color": "#ffffff",
+                "align": "left",
+                "padding": 0,
+                "line_height": 1.2,
+            },
+            "style": { "background": "#000000b0", "radius": 10 },
+            "visible": true,
+        });
+        app.edit(
+            json!({ "scenes": [{ "id": scene_id, "items": [item] }] }),
+            EditOptions::default(),
+        );
+        self.show_transform(app, window);
+    }
+
+    pub fn captions_remove(&self, app: &Rc<App>, window: &AppWindow, lang: &str) {
+        let Some((scene_id, scene)) = editing_scene_json(app) else {
+            return;
+        };
+        let key = match lang {
+            "en" => "caption.en",
+            "id" => "caption.id",
+            _ => return,
+        };
+        let Some(item) = caption_item(&scene, key) else {
+            return;
+        };
+        let id = item["id"].as_str().unwrap_or_default();
+        app.edit(
+            json!({ "scenes": [{ "id": scene_id, "items": [{ "id": id, "remove": true }] }] }),
+            EditOptions::default(),
+        );
+        self.show_transform(app, window);
+    }
+
+    /// Set the caption data key for 'lang' to 'text', for immediate
+    /// preview or recording (live sidecar captions overwrite it).
+    pub fn caption_text(&self, app: &Rc<App>, lang: &str, text: &str) {
+        let key = match lang {
+            "en" => "caption.en",
+            "id" => "caption.id",
+            _ => return,
+        };
+        let mut values = std::collections::BTreeMap::new();
+        values.insert(key.to_string(), Value::String(text.to_string()));
+        app.call(
+            Method::DataSet(Box::new(DataSetParams {
+                values,
+                persist: None,
+            })),
+            |app, result| {
+                if let Err(error) = result {
+                    app.failed("Couldn’t update the subtitle text", &error);
+                }
+            },
+        );
     }
 
     // ---------- Rename ----------
@@ -2515,7 +3263,7 @@ mod tests {
 
     use isocast_protocol::api::{SourceRun, SourceStatus};
 
-    use super::{fresh_unchosen, problem_words};
+    use super::{EffectTarget, caption_item, effect_patch, fresh_unchosen, problem_words};
 
     fn status(source: &str, state: SourceRun, needs_pick: bool) -> (String, SourceStatus) {
         (
@@ -2610,6 +3358,36 @@ mod tests {
         assert_eq!(
             problem_words("camera", None),
             ("It couldn’t start.".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn caption_items_need_an_id_and_their_data_key() {
+        let scene = serde_json::json!({
+            "id": "scene",
+            "items": [
+                { "id": "title", "content": { "kind": "text", "text": "Hi" } },
+                { "id": "caption-en", "content": { "kind": "text", "data": "caption.en" } },
+                { "content": { "kind": "text", "data": "caption.id" } }
+            ]
+        });
+        assert_eq!(
+            caption_item(&scene, "caption.en").unwrap()["id"],
+            "caption-en"
+        );
+        assert!(caption_item(&scene, "caption.id").is_none());
+    }
+
+    #[test]
+    fn effect_patches_target_sources_and_scenes() {
+        let filter = serde_json::json!({ "kind": "spectrum" });
+        assert_eq!(
+            effect_patch(&EffectTarget::Source("camera".into()), vec![filter.clone()]),
+            serde_json::json!({ "sources": [{ "id": "camera", "filters": [filter] }] })
+        );
+        assert_eq!(
+            effect_patch(&EffectTarget::Scene("stage".into()), vec![filter.clone()]),
+            serde_json::json!({ "scenes": [{ "id": "stage", "filters": [filter] }] })
         );
     }
 }

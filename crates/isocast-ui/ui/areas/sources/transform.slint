@@ -10,7 +10,8 @@ import { Icons } from "../../icons.slint";
 import { Ui } from "../../state.slint";
 import {
     Button, Callout, CalloutKind, Checkbox, ColorField, ControlSize, Dialog, Dropdown, GroupHeading,
-    GroupRow, IconButton, NumberField, RowGroup, RowPlace, Slider,
+    GroupHint, GroupRow, IconButton, Menus, NumberField, RowGroup, RowPlace, SettingsForm, Slider,
+    TextField,
 } from "../../kit.slint";
 import { SourcesArea } from "state.slint";
 
@@ -47,6 +48,7 @@ component RemoveButton inherits Centred {
 component AddButton inherits Centred {
     in property <string> text;
     in property <bool> enabled: true;
+    in property <bool> menu-open;
     callback clicked();
     Button {
         text: root.text;
@@ -56,6 +58,7 @@ component AddButton inherits Centred {
         inset-end: Theme.space-3;
         size: ControlSize.small;
         on-control: true;
+        menu-open: root.menu-open;
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
@@ -67,7 +70,7 @@ export component TransformDialog inherits Dialog {
 
     title: SourcesArea.transform-item ? SourcesArea.transform-name : "Edit Transform";
     accessible-name: SourcesArea.transform-title;
-    subtitle: SourcesArea.transform-item ? "Where it sits in the scene, its size and crop, and how it looks." : "Select a source to change its transform.";
+    subtitle: SourcesArea.transform-item ? "Where it sits in the scene, its effects and subtitles, and how it looks." : "Select a source to change its transform.";
     icon: Icons.move;
     dialog-width: 560px;
     ok-text: "Close";
@@ -212,6 +215,230 @@ export component TransformDialog inherits Dialog {
                             tooltip: "Which point of the source the position is measured to";
                             enabled: root.live;
                             selected(v) => { SourcesArea.transform-choose("anchor", v); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // The selected item's source's effects (its video filters): pick
+        // one to change it with the same schema-built form the Filters
+        // dialog uses, turn each on or off, add any video filter kind, or
+        // remove or reorder them.
+        VerticalLayout {
+            spacing: 0;
+            GroupHeading {
+                title: "Effects";
+            }
+            if !SourcesArea.transform-has-effects: GroupHint {
+                text: "Select an item that shows a video source or a scene to add effects to it.";
+            }
+            if SourcesArea.transform-has-effects: RowGroup {
+                if SourcesArea.transform-filters.length == 0: GroupRow {
+                    label: "No effects yet";
+                    place: RowPlace.first;
+                    enabled: false;
+                }
+                for f[i] in SourcesArea.transform-filters: GroupRow {
+                    label: f.name;
+                    place: i == 0 ? RowPlace.first : RowPlace.middle;
+                    Centred {
+                        Checkbox {
+                            text: "On";
+                            small: true;
+                            tooltip: "Turn this effect on or off";
+                            checked: f.enabled;
+                            toggled(on) => { SourcesArea.transform-filter-toggle(f.key, on); }
+                        }
+                    }
+                    Centred {
+                        Button {
+                            text: f.key == SourcesArea.transform-filter-key ? "Editing" : "Edit";
+                            size: ControlSize.small;
+                            on-control: true;
+                            toggle: true;
+                            checked: f.key == SourcesArea.transform-filter-key;
+                            tooltip: "Change this effect’s settings";
+                            clicked => { SourcesArea.transform-filter-select(f.key); }
+                        }
+                    }
+                    RemoveButton {
+                        label: "Remove this effect";
+                        clicked => { SourcesArea.transform-filter-remove(f.key); }
+                    }
+                }
+                GroupRow {
+                    label: "Add an effect";
+                    place: RowPlace.last;
+                    Centred {
+                        AddButton {
+                            text: "Add effect…";
+                            menu-open: Menus.open && Menus.owner == "transform:add:filters";
+                            clicked => {
+                                SourcesArea.transform-filter-add(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                            }
+                        }
+                    }
+                }
+            }
+            if SourcesArea.transform-has-effects && SourcesArea.transform-filter-key != "": Rectangle {
+                height: 6px;
+            }
+            if SourcesArea.transform-has-effects && SourcesArea.transform-filter-key != "": RowGroup {
+                GroupRow {
+                    label: "Effect order";
+                    place: RowPlace.only;
+                    Button {
+                        text: "Move up";
+                        size: ControlSize.small;
+                        on-control: true;
+                        enabled: SourcesArea.transform-filter-index > 0;
+                        clicked => { SourcesArea.transform-filter-move(SourcesArea.transform-filter-key, -1); }
+                    }
+                    Button {
+                        text: "Move down";
+                        size: ControlSize.small;
+                        on-control: true;
+                        enabled: SourcesArea.transform-filter-index >= 0 && SourcesArea.transform-filter-index < SourcesArea.transform-filter-count - 1;
+                        clicked => { SourcesArea.transform-filter-move(SourcesArea.transform-filter-key, 1); }
+                    }
+                }
+            }
+            if SourcesArea.transform-has-effects && SourcesArea.transform-filter-key != "": GroupHeading {
+                title: SourcesArea.transform-filter-heading + (SourcesArea.transform-filter-off ? " · off" : "");
+                resettable: true;
+                reset-label: "Reset this effect to its defaults";
+                reset => { SourcesArea.transform-filter-defaults(); }
+            }
+            if SourcesArea.transform-has-effects && SourcesArea.transform-filter-key != "" && SourcesArea.transform-filter-form.length == 0: GroupHint {
+                text: "This effect has no settings.";
+            }
+            if SourcesArea.transform-has-effects && SourcesArea.transform-filter-key != "": SettingsForm {
+                groups: SourcesArea.transform-filter-form;
+                form: "transform-filter";
+            }
+            if SourcesArea.transform-has-effects: GroupHint {
+                text: "Effects change “" + SourcesArea.transform-effects-name + "” wherever it is shown; recordings of the source itself stay as captured.";
+            }
+        }
+
+        // Subtitles on the scene being edited, bound to the live caption
+        // data keys. Type text to show or record it now; live sidecar
+        // captions overwrite it as speech is transcribed.
+        VerticalLayout {
+            spacing: 0;
+            GroupHeading {
+                title: "Subtitles";
+            }
+            GroupHint {
+                text: "Subtitle items on “" + SourcesArea.transform-scene-name + "”, bound to caption.en and caption.id. Type text to show it now; live captions replace it.";
+            }
+            RowGroup {
+                GroupRow {
+                    label: "English subtitles";
+                    place: RowPlace.first;
+                    Centred {
+                        Checkbox {
+                            text: "Show";
+                            small: true;
+                            tooltip: "Add or show the English subtitle item in this scene";
+                            checked <=> SourcesArea.captions-en-visible;
+                            toggled(on) => { SourcesArea.captions-toggle("en", on); }
+                        }
+                    }
+                    RemoveButton {
+                        enabled: SourcesArea.captions-en-item;
+                        label: "Remove the English subtitle item";
+                        clicked => { SourcesArea.captions-remove("en"); }
+                    }
+                }
+                GroupRow {
+                    label: "English text";
+                    Centred {
+                        TextField {
+                            width: 300px;
+                            small: true;
+                            text: SourcesArea.caption-en-text;
+                            placeholder: "Type English subtitle…";
+                            label: "English subtitle text";
+                            submits: false;
+                            edited(text) => { SourcesArea.caption-en-text = text; }
+                            committed(text) => { SourcesArea.caption-text("en", text); }
+                        }
+                    }
+                }
+                GroupRow {
+                    label: "Indonesian subtitles";
+                    Centred {
+                        Checkbox {
+                            text: "Show";
+                            small: true;
+                            tooltip: "Add or show the Indonesian subtitle item in this scene";
+                            checked <=> SourcesArea.captions-id-visible;
+                            toggled(on) => { SourcesArea.captions-toggle("id", on); }
+                        }
+                    }
+                    RemoveButton {
+                        enabled: SourcesArea.captions-id-item;
+                        label: "Remove the Indonesian subtitle item";
+                        clicked => { SourcesArea.captions-remove("id"); }
+                    }
+                }
+                GroupRow {
+                    label: "Indonesian text";
+                    Centred {
+                        TextField {
+                            width: 300px;
+                            small: true;
+                            text: SourcesArea.caption-id-text;
+                            placeholder: "Type Indonesian subtitle…";
+                            label: "Indonesian subtitle text";
+                            submits: false;
+                            edited(text) => { SourcesArea.caption-id-text = text; }
+                            committed(text) => { SourcesArea.caption-text("id", text); }
+                        }
+                    }
+                }
+                GroupRow {
+                    label: "Subtitle size";
+                    Centred {
+                        TransformNumber {
+                            field: "caption-size";
+                            label: "Subtitle size";
+                            unit: "px";
+                            step: 1;
+                            minimum: 8;
+                            maximum: 200;
+                            value: SourcesArea.caption-size;
+                        }
+                    }
+                }
+                GroupRow {
+                    label: "Text color";
+                    Centred {
+                        ColorField {
+                            width: Theme.field-s;
+                            small: true;
+                            value: SourcesArea.caption-color;
+                            swatch: SourcesArea.caption-swatch;
+                            label: "Subtitle text color";
+                            changed(text) => { SourcesArea.transform-color("caption-color", text); }
+                            pick => { SourcesArea.transform-pick-color("caption-color", SourcesArea.caption-color); }
+                        }
+                    }
+                }
+                GroupRow {
+                    label: "Background";
+                    place: RowPlace.last;
+                    Centred {
+                        ColorField {
+                            width: Theme.field-s;
+                            small: true;
+                            value: SourcesArea.caption-background;
+                            swatch: SourcesArea.caption-background-swatch;
+                            label: "Subtitle background color";
+                            changed(text) => { SourcesArea.transform-color("caption-background", text); }
+                            pick => { SourcesArea.transform-pick-color("caption-background", SourcesArea.caption-background); }
                         }
                     }
                 }

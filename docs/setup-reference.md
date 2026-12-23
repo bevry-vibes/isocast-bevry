@@ -1210,7 +1210,7 @@ A live circular audio spectrum drawn from the mixer's FFT bands. It replaces the
 
 | Field | Type | Description |
 |---|---|---|
-| `audio_source` (required) | string | Source id whose audio drives the bars, or `"program"` for the program mix. |
+| `audio_source` | string | Source id whose audio drives the bars, or `"program"` for the program mix. Default `"program"`. |
 | `bars` | integer | Number of radial bars, 8 to 128. Default `48`. |
 | `bar_length` | number | Length of the longest bar as a fraction of the space outside the hole, 0.0 to 1.0. Default `0.42`. |
 | `bar_width` | number | Angular width of each bar as a fraction of its slot, 0.05 to 1.0. Default `0.58`. |

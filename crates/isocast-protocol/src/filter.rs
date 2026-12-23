@@ -949,6 +949,7 @@ impl Check for FaceCropFilter {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SpectrumFilter {
     /// Source id whose audio drives the bars, or "program" for the program mix.
+    #[serde(default = "spectrum_source")]
     pub audio_source: String,
     /// Number of radial bars, 8 to 128.
     #[serde(default = "spectrum_bars")]
@@ -979,6 +980,9 @@ pub struct SpectrumFilter {
     pub opacity: f32,
 }
 
+fn spectrum_source() -> String {
+    "program".into()
+}
 fn spectrum_bars() -> u32 {
     48
 }
@@ -1329,4 +1333,19 @@ filter_kinds! {
     "face_crop" => FaceCrop(FaceCropFilter),
     "spectrum" => Spectrum(SpectrumFilter),
     "shader" => Shader(ShaderFilter),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spectrum_filter_defaults_audio_source_to_program() {
+        let filter: Filter =
+            serde_json::from_value(serde_json::json!({ "kind": "spectrum" })).unwrap();
+        let FilterKind::Spectrum(spectrum) = filter.kind else {
+            panic!("expected a spectrum filter");
+        };
+        assert_eq!(spectrum.audio_source, "program");
+    }
 }
