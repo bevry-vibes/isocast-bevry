@@ -50,7 +50,8 @@ Measured on the M1 Mac mini (16 GB), MPS fp16, default grammar-constrained decod
 | `Trelis/speaker-separation-1` | Apache-2.0, 48 kHz separation, 9 languages | Custom `FastDialogueSidonV3` architecture with no published local inference runtime; languages exclude Indonesian. |
 | `Trelis/voice-isolator` | Apache-2.0, 23.6 MB | README requires x86-64 Linux glibc and the downloaded `libweya_nc.so` is ELF x86-64, so it cannot run on the arm64 macOS target; it also suppresses competing speakers rather than separating them. |
 | `Trelis/barge-in-detector`, `duplex-*` | Apache-2.0 or research | Voice-agent barge-in / duplex dialogue models; not speaker-attributed transcription or Indonesian dubbing for the stage. |
+| `Trelis/streaming-text-to-speech-2` | Apache-2.0, 1.7B Qwen3-TTS CustomVoice fine-tune; 3.86 GB + 682 MB tokenizer; 6 languages, no Indonesian | Trialled; the local `qwen-tts` path is buffered (no local streaming runtime; the card's 80 ms streaming is hosted API only) and on M1 the best MPS bf16 + matching dialect token run loaded in 20.6–20.9 s and took 5.10–6.29 s for 1.76–2.40 s clips (2.5–2.9× realtime; 53.58 s for 14.88 s). Full measurements in `docs/model-trials.md`. |
 
-Other repositories trialled (dodo, NeuTTS, Haru) are recorded in `docs/model-trials.md`.
+Other trials (dodo, NeuTTS, Haru, and Trelis streaming TTS 2 measurements) are recorded in `docs/model-trials.md`.
 
 Model files and caches live outside the repo under `<SCRATCH_VOLUME>/Projects/isocast/models/` (`tiron` 2.9 GiB, `ecapa`, `arbotts`); `ISOCAST_TIRON_MODEL` and `ISOCAST_ECAPA_MODEL` override their locations.
