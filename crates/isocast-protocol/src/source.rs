@@ -870,6 +870,10 @@ pub struct SubtitlesSource {
     /// Which caption language this textbox shows.
     #[serde(default)]
     pub language: crate::SubtitlesLanguage,
+    /// Speaker slot (1-based) for a diarized shared-microphone pipeline;
+    /// absent shows the mixed microphone key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<u8>,
     /// Styling fields, as on a text source.
     #[serde(flatten)]
     pub style: CaptionStyle,
@@ -885,16 +889,26 @@ impl Default for SubtitlesSource {
             source: String::new(),
             filter: subtitles_filter(),
             language: crate::SubtitlesLanguage::English,
+            speaker: None,
             style: CaptionStyle::default(),
         }
     }
 }
 
 impl SubtitlesSource {
-    /// The data key derived from the active cue for this pipeline and
-    /// language, such as `caption.mic.id`.
+    /// The data key derived from the active cue for this pipeline,
+    /// language and optional speaker, such as `caption.mic.id` or
+    /// `caption.mic.s1.id`.
     pub fn data_key(&self) -> String {
-        format!("caption.{}.{}", self.source, self.language.code())
+        match self.speaker {
+            Some(speaker) => format!(
+                "caption.{}.s{}.{}",
+                self.source,
+                speaker,
+                self.language.code()
+            ),
+            None => format!("caption.{}.{}", self.source, self.language.code()),
+        }
     }
 
     /// The text-source settings the renderer uses, bound to this
@@ -919,6 +933,9 @@ impl Kind for SubtitlesSource {
                 format!("{path}.filter"),
                 "give the subtitles audio filter's id (default: subtitles)",
             );
+        }
+        if self.speaker == Some(0) {
+            issues.add(format!("{path}.speaker"), "speaker slots start at 1");
         }
         self.style
             .as_text(Some(String::new()), None)

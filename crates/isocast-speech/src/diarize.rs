@@ -17,6 +17,7 @@ pub trait SpeakerEmbedder: Send {
 /// Online speaker clustering with first-heard slot numbering.
 pub struct OnlineDiarizer {
     threshold: f32,
+    max_speakers: usize,
     centroids: Vec<Vec<f32>>,
     counts: Vec<usize>,
     pending: Option<u64>,
@@ -24,8 +25,20 @@ pub struct OnlineDiarizer {
 
 impl OnlineDiarizer {
     pub fn new(threshold: f32) -> Self {
+        Self::with_limit(threshold, 0)
+    }
+
+    /// A diarizer that creates at most `max_speakers` slots; 0 means no
+    /// fixed limit. Once the limit is reached, an embedding below the
+    /// threshold stays with the nearest existing speaker.
+    pub fn with_limit(threshold: f32, max_speakers: usize) -> Self {
         Self {
             threshold,
+            max_speakers: if max_speakers == 0 {
+                usize::MAX
+            } else {
+                max_speakers
+            },
             centroids: Vec::new(),
             counts: Vec::new(),
             pending: None,
@@ -83,6 +96,7 @@ impl OnlineDiarizer {
         }
         let slot = match best {
             Some(index) if best_score >= self.threshold => index,
+            Some(index) if self.centroids.len() >= self.max_speakers => index,
             _ => {
                 self.centroids.push(normalized.clone());
                 self.counts.push(0);
@@ -240,5 +254,13 @@ mod tests {
         assert_eq!(diarizer.reject(), Some(1));
         assert_eq!(diarizer.speakers(), 1);
         assert!(MissingEmbedder.embed(&[0.0; 160]).is_err());
+        // With a limit, a distant embedding stays on the nearest slot
+        // instead of creating another speaker.
+        let mut limited = OnlineDiarizer::with_limit(0.45, 1);
+        assert_eq!(limited.assign(&a), 0);
+        assert_eq!(limited.confirm(&a), Some(0));
+        assert_eq!(limited.assign(&b), 0);
+        assert_eq!(limited.confirm(&b), Some(0));
+        assert_eq!(limited.speakers(), 1);
     }
 }

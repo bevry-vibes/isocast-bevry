@@ -15,8 +15,8 @@ use isocast_protocol::{
     SubtitlesTranslator,
 };
 use isocast_speech::{
-    ArboTts, ArboVoice, Direction, EnergyVad, ModelRegistry, OpusMt, VadConfig, VadEvent,
-    WhisperAsr, clean_transcript, whisper_available,
+    ArboTts, ArboVoice, Direction, EcapaEmbedder, EnergyVad, ModelRegistry, OnlineDiarizer, OpusMt,
+    VadConfig, VadEvent, WhisperAsr, clean_transcript, whisper_available,
 };
 use parking_lot::{Condvar, Mutex};
 use serde_json::json;
@@ -317,12 +317,20 @@ struct DubbingPipeline {
     settings: Dubbing,
 }
 
+/// Shared diarization settings for one source's speech pipelines.
+#[derive(Clone, PartialEq)]
+struct DiarizationConfig {
+    threshold: f32,
+    max_speakers: usize,
+}
+
 /// All speech pipelines fed by one source's pre-mix sound.
 #[derive(Clone, PartialEq)]
 struct WorkerConfig {
     source: String,
     subtitles: Vec<SubtitlePipeline>,
     dubbing: Vec<DubbingPipeline>,
+    diarization: Option<DiarizationConfig>,
 }
 
 fn worker_configs(setup: &Setup) -> Vec<WorkerConfig> {
@@ -350,10 +358,49 @@ fn worker_configs(setup: &Setup) -> Vec<WorkerConfig> {
             }
         }
         if !subtitles.is_empty() || !dubbing.is_empty() {
+            let mut diarization: Option<DiarizationConfig> = None;
+            let subtitles_diarization = subtitles.iter().map(|pipeline| {
+                (
+                    pipeline.settings.diarize,
+                    pipeline.settings.speaker_count,
+                    pipeline.settings.diarizer_threshold,
+                )
+            });
+            let dubbing_diarization = dubbing.iter().map(|pipeline| {
+                (
+                    pipeline.settings.diarize,
+                    pipeline.settings.speaker_count,
+                    pipeline.settings.diarizer_threshold,
+                )
+            });
+            for (diarize, speaker_count, threshold) in
+                subtitles_diarization.chain(dubbing_diarization)
+            {
+                if !diarize {
+                    continue;
+                }
+                let count = speaker_count as usize;
+                match &mut diarization {
+                    Some(config) => {
+                        if config.max_speakers == 0 {
+                            config.max_speakers = count;
+                        } else if count > 0 {
+                            config.max_speakers = config.max_speakers.max(count);
+                        }
+                    }
+                    None => {
+                        diarization = Some(DiarizationConfig {
+                            threshold,
+                            max_speakers: count,
+                        });
+                    }
+                }
+            }
             out.push(WorkerConfig {
                 source: source.id.clone(),
                 subtitles,
                 dubbing,
+                diarization,
             });
         }
     }
@@ -374,6 +421,7 @@ struct Shared {
     asr: Mutex<Option<(PathBuf, Arc<WhisperAsr>)>>,
     translators: Mutex<HashMap<(String, String), Arc<OpusMt>>>,
     tts: Mutex<Option<(ArboVoice, Arc<Mutex<ArboTts>>)>>,
+    ecapa: Mutex<Option<Arc<Mutex<EcapaEmbedder>>>>,
     dub: Arc<crate::dub::DubBus>,
     warnings: Mutex<Vec<String>>,
 }
@@ -407,9 +455,19 @@ impl Shared {
         {
             return asr.clone();
         }
-        let asr = Arc::new(WhisperAsr::new(path.clone(), 4, false));
+        let asr = Arc::new(WhisperAsr::new(path.clone(), 6, cfg!(target_os = "macos")));
         *guard = Some((path, asr.clone()));
         asr
+    }
+
+    fn ecapa(&self) -> anyhow::Result<Arc<Mutex<EcapaEmbedder>>> {
+        let mut guard = self.ecapa.lock();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let loaded = Arc::new(Mutex::new(EcapaEmbedder::load(&self.registry)?));
+        *guard = Some(loaded.clone());
+        Ok(loaded)
     }
 
     fn arbo(&self, voice: ArboVoice) -> anyhow::Result<Arc<Mutex<ArboTts>>> {
@@ -483,6 +541,7 @@ impl SpeechRuntime {
                 asr: Mutex::new(None),
                 translators: Mutex::new(HashMap::new()),
                 tts: Mutex::new(None),
+                ecapa: Mutex::new(None),
                 dub,
                 warnings: Mutex::new(Vec::new()),
             }),
@@ -652,6 +711,8 @@ impl SpeechRuntime {
                     .map(|spec| self.shared.registry.status(spec))
                     .ok();
                 let installed = model.as_ref().is_some_and(|m| m.installed);
+                let diarizes = pipeline.settings.diarize;
+                let ecapa_ready = ecapa_model_ready(&self.shared.registry);
                 let mut detail = if !whisper_available() {
                     "whisper.cpp is not linked in this build".to_string()
                 } else if !installed {
@@ -659,14 +720,27 @@ impl SpeechRuntime {
                         "waiting for {}: not cached",
                         model.as_ref().map_or(model_id, |m| m.name.as_str())
                     )
+                } else if !running {
+                    "source audio is not running yet".to_string()
+                } else if diarizes && !ecapa_ready {
+                    "listening; waiting for ECAPA speaker model".to_string()
                 } else if running {
-                    "listening".to_string()
+                    if diarizes {
+                        "listening; diarizing".to_string()
+                    } else {
+                        "listening".to_string()
+                    }
                 } else {
                     "source audio is not running yet".to_string()
                 };
-                let mut models = installed
-                    .then(|| vec![model_id.to_string()])
-                    .unwrap_or_default();
+                let mut models = if installed {
+                    vec![model_id.to_string()]
+                } else {
+                    Vec::new()
+                };
+                if diarizes && ecapa_ready {
+                    models.push("ecapa-voxceleb".to_string());
+                }
                 if let Some(target) = target_language(pipeline.settings.target_language)
                     && target != pipeline.settings.source_language
                 {
@@ -708,23 +782,34 @@ impl SpeechRuntime {
                         target,
                     );
                 let arbo_ready = arbo_model_ready(&self.shared.registry, &pipeline.settings.voice);
+                let diarizes = pipeline.settings.diarize;
+                let ecapa_ready = ecapa_model_ready(&self.shared.registry);
                 let mut detail = if !installed {
                     format!("waiting for {}: not cached", model_id)
                 } else if !running {
                     "source audio is not running yet".to_string()
+                } else if diarizes && !ecapa_ready {
+                    "listening; waiting for ECAPA speaker model".to_string()
                 } else if needs_translation && !translation_ready {
                     "listening; waiting for OPUS-MT models".to_string()
                 } else if !arbo_ready {
                     "listening; waiting for ArboTTS model".to_string()
+                } else if diarizes {
+                    "listening; diarizing and dubbing".to_string()
                 } else {
                     "listening; dubbing".to_string()
                 };
                 if !arbo_ready {
                     detail.push_str(" (ArboTTS weights not cached)");
                 }
-                let mut models = installed
-                    .then(|| vec![model_id.to_string()])
-                    .unwrap_or_default();
+                let mut models = if installed {
+                    vec![model_id.to_string()]
+                } else {
+                    Vec::new()
+                };
+                if diarizes && ecapa_ready {
+                    models.push("ecapa-voxceleb".to_string());
+                }
                 if translation_ready
                     && let Some(prefix) = opus_prefix(pipeline.settings.source_language, target)
                 {
@@ -793,6 +878,12 @@ fn translation_models_ready(
     })
 }
 
+fn ecapa_model_ready(registry: &ModelRegistry) -> bool {
+    ModelRegistry::spec("ecapa-voxceleb")
+        .map(|spec| registry.status(spec).installed)
+        .unwrap_or(false)
+}
+
 fn arbo_model_ready(registry: &ModelRegistry, voice: &str) -> bool {
     ArboVoice::parse(voice)
         .ok()
@@ -809,8 +900,72 @@ fn target_language(target: SubtitlesTargetLanguage) -> Option<SubtitlesLanguage>
     }
 }
 
+/// Which speaker keys a subtitle cue should publish for. A diarized
+/// pipeline publishes both its speaker slot and the mixed key (so a textbox
+/// with no speaker selected still shows the active speaker); partial cues
+/// and utterances without a speaker are skipped.
+fn subtitle_cue_speakers(
+    settings: &Subtitles,
+    state: SubtitleCueState,
+    speaker: Option<u8>,
+) -> Option<Vec<Option<u8>>> {
+    if !settings.diarize {
+        return Some(vec![None]);
+    }
+    if state != SubtitleCueState::Final {
+        return None;
+    }
+    speaker.map(|speaker| vec![Some(speaker), None])
+}
+
+/// Whether a dubbing pipeline should synthesize an utterance assigned to
+/// `speaker`.
+fn dubbing_routes(settings: &Dubbing, speaker: Option<u8>) -> bool {
+    if !settings.diarize {
+        return true;
+    }
+    let Some(speaker) = speaker else {
+        return false;
+    };
+    settings.speaker.is_none_or(|wanted| wanted == speaker)
+}
+
+fn assign_speaker(
+    shared: &Shared,
+    diarizer: &mut OnlineDiarizer,
+    samples: &[f32],
+    source: &str,
+) -> Option<u8> {
+    let ecapa = match shared.ecapa() {
+        Ok(ecapa) => ecapa,
+        Err(err) => {
+            shared.warn(format!(
+                "speech: {source}: ECAPA speaker model unavailable: {err:#}"
+            ));
+            return None;
+        }
+    };
+    let embedding = match ecapa.lock().embed_audio(samples) {
+        Ok(embedding) => embedding,
+        Err(err) => {
+            shared.warn(format!(
+                "speech: {source}: speaker embedding failed: {err:#}"
+            ));
+            return None;
+        }
+    };
+    let slot = diarizer.assign(&embedding);
+    diarizer.confirm(&embedding);
+    Some((slot + 1).min(u8::MAX as usize) as u8)
+}
+
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Arc<AtomicBool>) {
     let mut vad = EnergyVad::new(crate::SAMPLE_RATE, VadConfig::default());
+    let mut diarizer = config
+        .diarization
+        .as_ref()
+        .map(|cfg| OnlineDiarizer::with_limit(cfg.threshold, cfg.max_speakers));
     while !stop.load(Ordering::SeqCst) {
         let chunk = match feed_chunks(&feed).recv_timeout(Duration::from_millis(50)) {
             Ok(chunk) => chunk,
@@ -851,7 +1006,17 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                         .map(|pipeline| pipeline.settings.source_language),
                 )
                 .collect();
+            let mut utterance_speaker: Option<Option<u8>> = None;
             for language in languages {
+                // Diarized subtitles publish only final utterances, and
+                // dubbing never publishes partials.
+                if state == SubtitleCueState::Partial
+                    && !config.subtitles.iter().any(|pipeline| {
+                        pipeline.settings.source_language == language && !pipeline.settings.diarize
+                    })
+                {
+                    continue;
+                }
                 let asr = shared.asr(language);
                 let transcript = match asr.transcribe(&samples, language.code(), false) {
                     Ok(transcript) => transcript,
@@ -868,6 +1033,17 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                 if text.is_empty() {
                     continue;
                 }
+                let speaker = if state == SubtitleCueState::Final && config.diarization.is_some() {
+                    if utterance_speaker.is_none() {
+                        let assigned = diarizer.as_mut().map(|diarizer| {
+                            assign_speaker(&shared, diarizer, &samples, &config.source)
+                        });
+                        utterance_speaker = Some(assigned.flatten());
+                    }
+                    utterance_speaker.flatten()
+                } else {
+                    None
+                };
                 let end_at = current_ms.max(end_ms);
                 let duration = end_ms.saturating_sub(start_ms);
                 let hold = match state {
@@ -919,39 +1095,51 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                     if pipeline.settings.source_language != language {
                         continue;
                     }
-                    shared.cues.publish(
-                        SubtitleCue {
-                            source: config.source.clone(),
-                            filter: pipeline.filter.clone(),
-                            language,
-                            start_ms: start,
-                            end_ms: end_at + hold,
-                            text: text.clone(),
-                            state,
-                        },
-                        current_ms,
-                    );
-                    if let Some(target) = target_language(pipeline.settings.target_language)
-                        && target != language
-                        && let Some(translated) = translate(target)
-                    {
+                    let Some(cue_speakers) =
+                        subtitle_cue_speakers(&pipeline.settings, state, speaker)
+                    else {
+                        continue;
+                    };
+                    for cue_speaker in cue_speakers {
                         shared.cues.publish(
                             SubtitleCue {
                                 source: config.source.clone(),
                                 filter: pipeline.filter.clone(),
-                                language: target,
+                                language,
+                                speaker: cue_speaker,
                                 start_ms: start,
                                 end_ms: end_at + hold,
-                                text: translated,
+                                text: text.clone(),
                                 state,
                             },
                             current_ms,
                         );
+                        if let Some(target) = target_language(pipeline.settings.target_language)
+                            && target != language
+                            && let Some(translated) = translate(target)
+                        {
+                            shared.cues.publish(
+                                SubtitleCue {
+                                    source: config.source.clone(),
+                                    filter: pipeline.filter.clone(),
+                                    language: target,
+                                    speaker: cue_speaker,
+                                    start_ms: start,
+                                    end_ms: end_at + hold,
+                                    text: translated,
+                                    state,
+                                },
+                                current_ms,
+                            );
+                        }
                     }
                 }
                 if state == SubtitleCueState::Final {
                     for pipeline in &config.dubbing {
                         if pipeline.settings.source_language != language {
+                            continue;
+                        }
+                        if !dubbing_routes(&pipeline.settings, speaker) {
                             continue;
                         }
                         let target = pipeline.settings.target_language;
@@ -1061,6 +1249,7 @@ mod tests {
             source: "mic".into(),
             filter: "subtitles".into(),
             language: SubtitlesLanguage::Indonesian,
+            speaker: None,
             start_ms,
             end_ms,
             text: text.into(),
@@ -1135,6 +1324,103 @@ mod tests {
         }
         assert_eq!(data.text("caption.mic.id"), "");
         cues.stop();
+    }
+
+    #[test]
+    fn diarized_pipelines_publish_per_speaker_keys_and_route_dubs() {
+        let mut settings = Subtitles::default();
+        assert_eq!(
+            subtitle_cue_speakers(&settings, SubtitleCueState::Final, None),
+            Some(vec![None])
+        );
+        settings.diarize = true;
+        assert_eq!(
+            subtitle_cue_speakers(&settings, SubtitleCueState::Partial, Some(1)),
+            None
+        );
+        assert_eq!(
+            subtitle_cue_speakers(&settings, SubtitleCueState::Final, None),
+            None
+        );
+        assert_eq!(
+            subtitle_cue_speakers(&settings, SubtitleCueState::Final, Some(2)),
+            Some(vec![Some(2), None])
+        );
+
+        let mut dub = Dubbing::default();
+        assert!(dubbing_routes(&dub, None));
+        dub.diarize = true;
+        assert!(!dubbing_routes(&dub, None));
+        assert!(dubbing_routes(&dub, Some(1)));
+        dub.speaker = Some(2);
+        assert!(!dubbing_routes(&dub, Some(1)));
+        assert!(dubbing_routes(&dub, Some(2)));
+
+        let setup = Setup::from_toml(
+            r#"
+version = 1
+name = "shared"
+canvas = { width = 640, height = 360, fps = 30 }
+[[sources]]
+id = "shared-mic"
+kind = "tone"
+[[sources.audio_filters]]
+id = "captions"
+kind = "subtitles"
+source_language = "id"
+target_language = "en"
+diarize = true
+speaker_count = 2
+diarizer_threshold = 0.4
+[[sources.audio_filters]]
+id = "dub-a"
+kind = "dubbing"
+source_language = "id"
+target_language = "en"
+diarize = true
+speaker_count = 2
+speaker = 1
+[[sources.audio_filters]]
+id = "dub-b"
+kind = "dubbing"
+source_language = "id"
+target_language = "en"
+diarize = true
+speaker_count = 2
+speaker = 2
+[recording]
+folder = "."
+program = { enabled = false, encoder = { codec = "hevc" } }
+"#,
+        )
+        .unwrap();
+        let configs = worker_configs(&setup);
+        assert_eq!(configs.len(), 1);
+        let config = &configs[0];
+        assert_eq!(config.subtitles.len(), 1);
+        assert_eq!(config.dubbing.len(), 2);
+        assert_eq!(
+            config
+                .diarization
+                .as_ref()
+                .map(|c| (c.threshold, c.max_speakers)),
+            Some((0.4, 2))
+        );
+
+        let data = DataStore::new();
+        let cues = CueStore::new(data.clone());
+        let mut first = cue(0, 1000, "Halo", SubtitleCueState::Final);
+        first.speaker = Some(1);
+        let mut second = cue(0, 1000, "Hai", SubtitleCueState::Final);
+        second.speaker = Some(2);
+        cues.publish(first, 0);
+        cues.publish(second, 0);
+        assert_eq!(data.text("caption.mic.s1.id"), "Halo");
+        assert_eq!(data.text("caption.mic.s2.id"), "Hai");
+        assert_eq!(data.text("caption.mic.id"), "");
+        cues.refresh(1000);
+        assert_eq!(data.text("caption.mic.s1.id"), "");
+        assert_eq!(data.text("caption.mic.s2.id"), "");
     }
 
     #[test]

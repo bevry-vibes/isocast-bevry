@@ -199,6 +199,43 @@ fn dubbing_filter_is_offered_and_edited_from_the_filters_tab() {
 }
 
 #[test]
+fn diarization_fields_and_speaker_picker_are_shown_in_rune() {
+    let mut desk = Desk::sized((1280., 1400.));
+    with_subtitles(&mut desk, "id", true);
+    if let Some(filter) = desk.setup["sources"][3]["audio_filters"]
+        .as_array_mut()
+        .and_then(|filters| filters.first_mut())
+    {
+        filter["diarize"] = json!(true);
+        filter["speaker_count"] = json!(2);
+        filter["diarizer_threshold"] = json!(0.45);
+    }
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "captions",
+        "kind": "subtitles",
+        "source": "mic",
+        "filter": "subs",
+        "language": "id",
+        "speaker": 2
+    }));
+    desk.changed("captions");
+    desk.wait(1.);
+
+    desk.rt.update(|s, _| crate::properties::open(s, "mic"));
+    desk.settle();
+    desk.click("properties/tab/Filters");
+    desk.shows("Diarize");
+    desk.shows("Speaker count");
+    desk.shows("Diarizer threshold");
+
+    desk.rt
+        .update(|s, _| crate::properties::open(s, "captions"));
+    desk.settle();
+    desk.shows("Speaker");
+    desk.shows("Speaker 2");
+}
+
+#[test]
 fn follow_scene_is_in_advanced_audio_properties() {
     let mut desk = Desk::new();
     desk.rt.update(|s, _| s.open_dialog("mixer", ""));

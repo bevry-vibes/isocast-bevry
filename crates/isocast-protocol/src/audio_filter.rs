@@ -651,6 +651,17 @@ pub struct Subtitles {
     /// each recording file.
     #[serde(default)]
     pub embed_file: bool,
+    /// Identify speakers on a shared microphone with ECAPA embeddings and
+    /// publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`).
+    #[serde(default)]
+    pub diarize: bool,
+    /// Expected number of speakers for diarization (0 = automatic).
+    #[serde(default)]
+    pub speaker_count: u8,
+    /// Cosine similarity threshold for diarizer clustering (0 to 1);
+    /// 0.45 matches the shared-mic baseline.
+    #[serde(default = "default_diarizer_threshold")]
+    pub diarizer_threshold: f32,
 }
 
 /// Speech recognition and synthesis that produce a native dub audio track
@@ -686,6 +697,21 @@ pub struct Dubbing {
     /// dub track plays.
     #[serde(default)]
     pub replace_original: bool,
+    /// Identify speakers on a shared microphone with ECAPA embeddings and
+    /// route dubs by speaker slot.
+    #[serde(default)]
+    pub diarize: bool,
+    /// Expected number of speakers for diarization (0 = automatic).
+    #[serde(default)]
+    pub speaker_count: u8,
+    /// Cosine similarity threshold for diarizer clustering (0 to 1);
+    /// 0.45 matches the shared-mic baseline.
+    #[serde(default = "default_diarizer_threshold")]
+    pub diarizer_threshold: f32,
+    /// When diarizing, only synthesize this speaker slot (1-based);
+    /// absent synthesizes every speaker on this dub track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<u8>,
 }
 
 /// Speech synthesis engine for the `dubbing` audio filter.
@@ -772,6 +798,10 @@ fn dubbing_voice() -> String {
     "nina".into()
 }
 
+fn default_diarizer_threshold() -> f32 {
+    0.45
+}
+
 impl Default for Subtitles {
     fn default() -> Self {
         Self {
@@ -781,11 +811,33 @@ impl Default for Subtitles {
             target_language: SubtitlesTargetLanguage::Indonesian,
             embed_container: false,
             embed_file: false,
+            diarize: false,
+            speaker_count: 0,
+            diarizer_threshold: default_diarizer_threshold(),
         }
     }
 }
 
-impl Check for Subtitles {}
+fn check_diarization(path: &str, speaker_count: u8, threshold: f32, issues: &mut Issues) {
+    if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+        issues.add(
+            format!("{path}.diarizer_threshold"),
+            "threshold must be between 0 and 1",
+        );
+    }
+    if speaker_count > 32 {
+        issues.add(
+            format!("{path}.speaker_count"),
+            "speaker_count must be between 0 and 32",
+        );
+    }
+}
+
+impl Check for Subtitles {
+    fn check(&self, path: &str, issues: &mut Issues) {
+        check_diarization(path, self.speaker_count, self.diarizer_threshold, issues);
+    }
+}
 
 impl Default for Dubbing {
     fn default() -> Self {
@@ -798,12 +850,37 @@ impl Default for Dubbing {
             voice: dubbing_voice(),
             separate_track: true,
             replace_original: false,
+            diarize: false,
+            speaker_count: 0,
+            diarizer_threshold: default_diarizer_threshold(),
+            speaker: None,
         }
     }
 }
 
 impl Check for Dubbing {
     fn check(&self, path: &str, issues: &mut Issues) {
+        check_diarization(path, self.speaker_count, self.diarizer_threshold, issues);
+        if self.speaker == Some(0) {
+            issues.add(format!("{path}.speaker"), "speaker slots start at 1");
+        }
+        if let Some(speaker) = self.speaker {
+            if !self.diarize {
+                issues.add(
+                    format!("{path}.speaker"),
+                    "turn on diarize to route a dub filter to one speaker",
+                );
+            }
+            if self.speaker_count > 0 && speaker > self.speaker_count {
+                issues.add(
+                    format!("{path}.speaker"),
+                    format!(
+                        "speaker {speaker} exceeds speaker_count {}",
+                        self.speaker_count
+                    ),
+                );
+            }
+        }
         if self.voice.trim().is_empty() {
             issues.add(format!("{path}.voice"), "give a voice name");
         }

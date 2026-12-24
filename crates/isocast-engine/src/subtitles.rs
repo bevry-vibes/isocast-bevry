@@ -440,6 +440,7 @@ encoder = { codec = "h264", quality = 70 }
             source: "mic".into(),
             filter: "captions".into(),
             language,
+            speaker: None,
             start_ms,
             end_ms,
             text: text.into(),

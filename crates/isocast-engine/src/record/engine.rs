@@ -247,6 +247,7 @@ impl<F: Clone> Routes<F> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_audio_route(
         &self,
         output: super::tap::Output<F>,
@@ -4117,6 +4118,7 @@ fn publish<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
     control.set_filters(&setup);
     control.zooms().follow(&setup);
     {
+        #[allow(clippy::type_complexity)]
         let speech_routes: HashMap<String, (Arc<Routes<P::Frame>>, u32)> = state
             .sources
             .iter()
@@ -6727,7 +6729,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
     // Route the sources to the files.
     let mut receivers = Vec::new();
     let mut routes = Unroute(Vec::new());
-    let dub_tracks = crate::dub::dubbing_tracks(&setup);
+    let dub_tracks = crate::dub::dubbing_tracks(setup);
     for plan in plans {
         let (tx, rx) = super::tap::recording(plan.audio.len());
         let missed_audio = Arc::new(AtomicU64::new(0));

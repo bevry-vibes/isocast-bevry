@@ -3306,6 +3306,26 @@ impl Setup {
                     ),
                 );
             }
+            if let Some(speaker) = subtitles_source.speaker {
+                if !subtitles.diarize {
+                    issues.add(
+                        format!("{path}.speaker"),
+                        "enable diarize on the subtitles audio filter to show a speaker slot",
+                    );
+                }
+                if speaker == 0 {
+                    issues.add(format!("{path}.speaker"), "speaker slots start at 1");
+                }
+                if subtitles.speaker_count > 0 && speaker > subtitles.speaker_count {
+                    issues.add(
+                        format!("{path}.speaker"),
+                        format!(
+                            "speaker {speaker} exceeds the pipeline's speaker_count {}",
+                            subtitles.speaker_count
+                        ),
+                    );
+                }
+            }
         }
         mask::check_mask_refs(self, &video, &mut issues);
 

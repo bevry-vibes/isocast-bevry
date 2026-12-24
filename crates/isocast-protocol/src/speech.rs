@@ -28,6 +28,10 @@ pub struct SubtitleCue {
     pub filter: String,
     /// Language of the cue text.
     pub language: SubtitlesLanguage,
+    /// Speaker slot (1-based) when the subtitle pipeline diarizes a shared
+    /// microphone; absent for the mixed microphone key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<u8>,
     /// Start time in milliseconds on the session timeline.
     pub start_ms: u64,
     /// End time in milliseconds on the session timeline.
@@ -40,9 +44,18 @@ pub struct SubtitleCue {
 }
 
 impl SubtitleCue {
-    /// The data key this cue drives, such as `caption.mic.id`.
+    /// The data key this cue drives, such as `caption.mic.id` or
+    /// `caption.mic.s1.id` for a diarized speaker slot.
     pub fn data_key(&self) -> String {
-        format!("caption.{}.{}", self.source, self.language.code())
+        match self.speaker {
+            Some(speaker) => format!(
+                "caption.{}.s{}.{}",
+                self.source,
+                speaker,
+                self.language.code()
+            ),
+            None => format!("caption.{}.{}", self.source, self.language.code()),
+        }
     }
 
     /// Whether `at_ms` falls inside this cue.
@@ -253,6 +266,7 @@ mod tests {
             source: "mic".into(),
             filter: "subtitles".into(),
             language: SubtitlesLanguage::Indonesian,
+            speaker: None,
             start_ms: 100,
             end_ms: 900,
             text: "Halo".into(),
@@ -443,6 +457,139 @@ program = { enabled = false, encoder = { codec = "hevc" } }
             issues
                 .iter()
                 .any(|i| i.path.ends_with("audio_filters[0].replace_original")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn speaker_slots_select_caption_keys_and_validate() {
+        let cue = SubtitleCue {
+            source: "mic".into(),
+            filter: "captions".into(),
+            language: SubtitlesLanguage::English,
+            speaker: Some(2),
+            start_ms: 0,
+            end_ms: 500,
+            text: "Hello".into(),
+            state: SubtitleCueState::Final,
+        };
+        assert_eq!(cue.data_key(), "caption.mic.s2.en");
+        let source: crate::SubtitlesSource = toml::from_str(
+            "source = \"mic\"\nfilter = \"captions\"\nlanguage = \"en\"\nspeaker = 2",
+        )
+        .unwrap();
+        assert_eq!(source.data_key(), "caption.mic.s2.en");
+        assert_eq!(
+            source.text_source().data.as_deref(),
+            Some("caption.mic.s2.en")
+        );
+
+        let valid = subtitle_setup(
+            "target_language = \"id\"\ndiarize = true\nspeaker_count = 2\ndiarizer_threshold = 0.45",
+            "source = \"mic\"\nfilter = \"subtitles\"\nlanguage = \"id\"\nspeaker = 2",
+        );
+        assert!(valid.validate().is_empty(), "{:?}", valid.validate());
+
+        let not_diarized = subtitle_setup(
+            "target_language = \"id\"",
+            "source = \"mic\"\nfilter = \"subtitles\"\nlanguage = \"id\"\nspeaker = 1",
+        );
+        let issues = not_diarized.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path == "sources.captions.speaker" && i.message.contains("diarize")),
+            "{issues:?}"
+        );
+
+        let too_high = subtitle_setup(
+            "target_language = \"id\"\ndiarize = true\nspeaker_count = 1",
+            "source = \"mic\"\nfilter = \"subtitles\"\nlanguage = \"id\"\nspeaker = 2",
+        );
+        let issues = too_high.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path == "sources.captions.speaker" && i.message.contains("exceeds")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn dubbing_diarization_fields_validate() {
+        let setup = crate::Setup::from_toml(
+            r#"
+version = 1
+name = "t"
+canvas = { width = 1280, height = 720, fps = 30 }
+[[sources]]
+id = "mic"
+kind = "tone"
+[[sources.audio_filters]]
+id = "dub-a"
+kind = "dubbing"
+diarize = true
+speaker_count = 2
+diarizer_threshold = 0.45
+speaker = 1
+[[sources.audio_filters]]
+id = "dub-b"
+kind = "dubbing"
+diarize = true
+speaker_count = 2
+speaker = 2
+[recording]
+folder = "."
+program = { enabled = false, encoder = { codec = "hevc" } }
+"#,
+        )
+        .unwrap();
+        assert!(setup.validate().is_empty(), "{:?}", setup.validate());
+
+        let invalid = crate::Setup::from_toml(
+            r#"
+version = 1
+name = "t"
+canvas = { width = 1280, height = 720, fps = 30 }
+[[sources]]
+id = "mic"
+kind = "tone"
+[[sources.audio_filters]]
+kind = "dubbing"
+diarize = false
+speaker = 1
+speaker_count = 1
+diarizer_threshold = 1.5
+[[sources.audio_filters]]
+kind = "dubbing"
+diarize = true
+speaker_count = 1
+speaker = 2
+[recording]
+folder = "."
+program = { enabled = false, encoder = { codec = "hevc" } }
+"#,
+        )
+        .unwrap();
+        let issues = invalid.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with("audio_filters[0].speaker")
+                    && i.message.contains("diarize")),
+            "{issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with("audio_filters[0].diarizer_threshold")),
+            "{issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with("audio_filters[1].speaker")
+                    && i.message.contains("exceeds")),
             "{issues:?}"
         );
     }

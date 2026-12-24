@@ -1294,6 +1294,7 @@ impl<F: Clone> Mixer<F> {
     /// Run DSP and sidechains once. Fork at the first audible exclusion,
     /// preserving summation order (and avoiding cancellation by subtraction).
     /// No alternate buffer means the two mixes are identical.
+    #[allow(clippy::type_complexity)]
     fn mix_tracks(
         &mut self,
         at: i64,

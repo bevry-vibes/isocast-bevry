@@ -295,6 +295,11 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
             None | Some("rectangle" | "polygon" | "star")
         ),
         ("crop_pad", "left" | "top" | "right" | "bottom") => obj["area"].is_null(),
+        ("subtitles" | "dubbing", "speaker_count" | "diarizer_threshold") => {
+            obj["diarize"].as_bool().unwrap_or(false)
+        }
+        ("dubbing", "speaker") => obj["diarize"].as_bool().unwrap_or(false),
+        ("subtitles", "speaker") if obj.get("source").is_none() => false,
         (_, "animations") => false,
         _ => true,
     }
@@ -367,6 +372,26 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             "Subtitle pipeline filter"
         };
         choice(s, path, label, v, options, move |s, value| {
+            write(&mut s.properties, &dest, value)
+        })
+    } else if s.properties.tab == Tab::Properties && kind == "subtitles" && path == "speaker" {
+        let mut max = 2u8;
+        if let Some(setup) = s.session.setup.as_deref()
+            && let Some(source) = obj["source"].as_str().and_then(|id| setup.source(id))
+            && let Some(filter) = source
+                .audio_filters
+                .iter()
+                .find(|filter| Some(filter.key()) == obj["filter"].as_str().or(Some("subtitles")))
+            && let isocast_protocol::AudioFilterKind::Subtitles(settings) = &filter.kind
+            && settings.speaker_count > 0
+        {
+            max = settings.speaker_count.clamp(1, 32);
+        }
+        let mut options: Options = vec![(Value::Null, "Any speaker".into())];
+        for slot in 1..=max {
+            options.push((json!(slot), format!("Speaker {slot}")));
+        }
+        choice(s, path, "Speaker", v, options, move |s, value| {
             write(&mut s.properties, &dest, value)
         })
     } else if f.name == "transition" && kind == "slideshow" {
