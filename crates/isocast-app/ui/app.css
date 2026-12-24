@@ -25,7 +25,7 @@
 }
 
 /* The design language is docs/design.md; these tokens are its section 2,
-   plain values the Slint rewrite can copy into one `global Theme`. */
+   plain values the desktop app can copy into one theme. */
 :root {
   color-scheme: dark;
 

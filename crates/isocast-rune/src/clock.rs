@@ -1,6 +1,6 @@
 //! The interface's clock: the wall clock, or a virtual one a test harness
 //! moves with the frames it draws, so what is timed by it doesn't depend on
-//! how fast the machine is. The Slint app's motion harness did that; nothing
+//! how fast the machine is. The old app's motion harness did that; nothing
 //! switches it now.
 
 use std::sync::OnceLock;

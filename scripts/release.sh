@@ -65,7 +65,7 @@ Developer ID builds embed the virtual camera extension and need its two Develope
 provisioning profiles: ISOCAST_ENGINE_PROFILE (dev.isocast.isocastd, System Extension
 capability) and ISOCAST_CAMERA_PROFILE (dev.isocast.isocastd.camera); defaults
 ~/.config/isocast-release-secrets/isocast-{engine,camera}.provisionprofile.
-ISOCAST_APP_TARGET selects isocast-rune (default), isocast-ui (Bevry Slint app) or isocast-app (retired web app).
+ISOCAST_APP_TARGET selects isocast-rune (default) or isocast-app (retired web app).
 Notarization uses the login keychain profile isocast-notary. Waits report progress
 every 20s; submission ids are saved for safe resume. Never publishes or pushes git.
 CI: ISOCAST_SIGN_KEYCHAIN/ISOCAST_SIGN_IDENTITY select the temporary signing key;
@@ -96,13 +96,11 @@ while [ $# -gt 0 ]; do
 done
 case "$app_target" in
     isocast-rune) app_executable=isocast-ui ;;
-    isocast-ui) app_executable=isocast-ui ;;
     isocast-app) app_executable=isocast-app ;;
-    *) die 'ISOCAST_APP_TARGET: choose isocast-rune, isocast-ui or isocast-app' ;;
+    *) die 'ISOCAST_APP_TARGET: choose isocast-rune or isocast-app' ;;
 esac
 case "$app_target" in
     isocast-rune) plist_source=crates/isocast-rune/Info.plist ;;
-    isocast-ui) plist_source=crates/isocast-ui/Info.plist ;;
     isocast-app) plist_source=crates/isocast-app/bundle/Info.plist ;;
 esac
 [ "$ad_hoc" = 0 ] || { [ "$draft:$notarize:$runtime" = 0:0:0 ] || die 'finalization refuses ad-hoc artifacts'; }

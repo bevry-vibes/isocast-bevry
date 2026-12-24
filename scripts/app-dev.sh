@@ -4,7 +4,7 @@
 # of isocastd, which keeps its own signed bundle (scripts/sign-dev.sh); the
 # app itself needs no camera or screen permissions.
 #
-# ISOCAST_APP_TARGET=isocast-ui builds the Bevry Slint app; isocast-app builds the retired web app instead.
+# ISOCAST_APP_TARGET=isocast-app builds the retired web app instead.
 #
 # Usage: scripts/app-dev.sh [--release]
 # The bundle goes to $ISOCAST_APP, or ~/Applications/Isocast.app. Signs with
@@ -20,11 +20,10 @@ target="${CARGO_TARGET_DIR:-target}"
 app="${ISOCAST_APP:-$HOME/Applications/Isocast.app}"
 case "$app_target" in
 isocast-rune) plist=crates/isocast-rune/Info.plist executable=isocast-ui ;;
-isocast-ui) plist=crates/isocast-ui/Info.plist executable=isocast-ui ;;
 # Not "Isocast" for the web app's binary on disk: on a case-insensitive
 # disk it would overwrite the CLI's `isocast`; inside the bundle it is.
 isocast-app) plist=crates/isocast-app/bundle/Info.plist executable=Isocast ;;
-*) echo "ISOCAST_APP_TARGET: choose isocast-rune, isocast-ui or isocast-app, not $app_target" >&2; exit 2 ;;
+*) echo "ISOCAST_APP_TARGET: choose isocast-rune or isocast-app, not $app_target" >&2; exit 2 ;;
 esac
 case "$app" in
 *.app) ;;

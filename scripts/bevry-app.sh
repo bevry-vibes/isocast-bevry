@@ -20,7 +20,7 @@ output="${ISOCAST_BEVRY_OUTPUT:-<SCRATCH_VOLUME>/Projects/isocast/fork-dist/$ver
 dest="${ISOCAST_BEVRY_APP:-$HOME/Applications/Isocast (Bevry).app}"
 [ ! -e "$output" ] || { echo "bevry-app: output already exists: $output" >&2; exit 1; }
 
-env ISOCAST_DEFAULT_SUPPORT="$support" ISOCAST_APP_TARGET=isocast-ui scripts/release.sh --ad-hoc --output "$output"
+env ISOCAST_DEFAULT_SUPPORT="$support" ISOCAST_APP_TARGET=isocast-rune scripts/release.sh --ad-hoc --output "$output"
 built="$output/Isocast.app"
 engine="$built/Contents/Helpers/Isocast Engine.app"
 camera="$engine/Contents/Library/SystemExtensions/dev.isocast.isocastd.camera.systemextension"

@@ -3,7 +3,7 @@
 build and suite (scripts/motion.sh --clock lockstep). Every frame's pixels
 (frame_hash), positions and engine facts, and every result number, must
 match; only wall-clock numbers may differ (each frame's cpu/frame/gpu/
-engine-wait times, `late`, engine frames received, redraws Slint asked
+engine-wait times, `late`, engine frames received, redraws the app asked
 for (one per engine frame that arrives); result.json's "wall",
 "invocation" and the sheet's path).
 
