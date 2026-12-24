@@ -177,7 +177,7 @@ pub fn transcribe_file(
     let model = ensure_whisper(language, translate, registry, progress)?;
     let (rate, mono) = read_wav_mono(path)?;
     let pcm = resample(&mono, rate, 16_000);
-    let asr = WhisperAsr::new(model, 4, false);
+    let asr = WhisperAsr::new(model, 6, cfg!(target_os = "macos"));
     asr.transcribe(&pcm, language, translate)
 }
 
@@ -270,7 +270,7 @@ pub fn diarize_file(
         }
     }
     let mut embedder = EcapaEmbedder::load(registry)?;
-    let asr = WhisperAsr::new(model, 4, false);
+    let asr = WhisperAsr::new(model, 6, cfg!(target_os = "macos"));
     let mut diarizer = OnlineDiarizer::new(threshold);
     let mut segments = Vec::new();
     for (samples, start_ms, end_ms) in utterances {

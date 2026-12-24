@@ -1,7 +1,9 @@
-//! Link the system whisper.cpp library when it is available, compiling a
-//! small C shim against its public header so the Rust side never guesses
-//! struct layouts. Without whisper.cpp the crate still builds and reports
-//! the Whisper backend as unavailable.
+//! Compile a small C shim against whisper.cpp's public header so the Rust
+//! side never guesses struct layouts. The shared library is loaded at
+//! runtime with dlopen (ISOCAST_WHISPER_LIB, ISOCAST_WHISPER_LIB_DIR, app
+//! Frameworks, or common system/Homebrew paths), so binaries carry no
+//! Homebrew dylib dependency. Without the header the crate still builds and
+//! reports the Whisper backend as unavailable.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -69,7 +71,6 @@ fn main() {
     compile_ort_shim();
     println!("cargo:rerun-if-changed=src/whisper_shim.c");
     println!("cargo:rerun-if-env-changed=ISOCAST_WHISPER_INCLUDE");
-    println!("cargo:rerun-if-env-changed=ISOCAST_WHISPER_LIB_DIR");
     let env_dir = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let include_dirs: Vec<PathBuf> = env_dir("ISOCAST_WHISPER_INCLUDE")
         .into_iter()
@@ -79,27 +80,11 @@ fn main() {
             PathBuf::from("/usr/include"),
         ])
         .collect();
-    let lib_dirs: Vec<PathBuf> = env_dir("ISOCAST_WHISPER_LIB_DIR")
-        .into_iter()
-        .chain([
-            PathBuf::from("/opt/homebrew/lib"),
-            PathBuf::from("/usr/local/lib"),
-            PathBuf::from("/usr/lib"),
-            PathBuf::from("/usr/lib/aarch64-linux-gnu"),
-            PathBuf::from("/usr/lib/x86_64-linux-gnu"),
-        ])
-        .collect();
-    let header = find_file(&include_dirs, &["whisper.h"]);
-    let library = find_file(
-        &lib_dirs,
-        &["libwhisper.dylib", "libwhisper.so", "libwhisper.a"],
-    );
-    let (Some(header), Some(library)) = (header, library) else {
+    let Some(header) = find_file(&include_dirs, &["whisper.h"]) else {
         println!("cargo:rustc-cfg=isocast_no_whisper");
         return;
     };
     let include = header.parent().unwrap().to_path_buf();
-    let libdir = library.parent().unwrap().to_path_buf();
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let shim = out.join("whisper_shim.o");
     let archive = out.join("libisocast_whisper_shim.a");
@@ -132,10 +117,7 @@ fn main() {
     println!("cargo:rustc-cfg=isocast_has_whisper");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=isocast_whisper_shim");
-    println!("cargo:rustc-link-search=native={}", libdir.display());
-    println!("cargo:rustc-link-lib=dylib=whisper");
-    println!("cargo:rustc-link-lib=dylib=ggml");
-    if cfg!(target_os = "macos") || cfg!(target_os = "linux") {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", libdir.display());
+    if cfg!(target_os = "linux") {
+        println!("cargo:rustc-link-lib=dylib=dl");
     }
 }
