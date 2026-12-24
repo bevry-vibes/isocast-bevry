@@ -738,6 +738,8 @@ struct Inner<P: Platform> {
     audio_stop_changes: AtomicU64,
     /// Measured write speeds by folder, and when.
     speeds: Mutex<HashMap<PathBuf, (Time, f64)>>,
+    /// Timed subtitle cues and the caption data keys derived from them.
+    cues: Arc<crate::speech::CueStore>,
 }
 
 /// The most extra canvases an engine makes outputs for in its life (a
@@ -1314,6 +1316,23 @@ impl<P: Platform> Engine<P> {
         control.set_audio(&setup);
         control.set_filters(&setup);
         control.zooms().follow(&setup);
+        let cues = crate::speech::CueStore::new(control.data().clone());
+        let cue_epoch = Arc::new(AtomicI64::new(i64::MIN));
+        {
+            let cue_epoch = cue_epoch.clone();
+            let platform = platform.clone();
+            cues.start_ticker(move || {
+                let epoch = cue_epoch.load(Ordering::SeqCst);
+                if epoch == i64::MIN {
+                    0
+                } else {
+                    platform
+                        .now()
+                        .saturating_since(Time::from_nanos(epoch))
+                        .as_millis() as u64
+                }
+            });
+        }
         let monitor = Arc::new(Monitor::new(
             &setup.audio.monitoring_device,
             control.cover().clone(),
@@ -1367,6 +1386,7 @@ impl<P: Platform> Engine<P> {
             audio_stops: Mutex::new(None),
             audio_stop_changes: AtomicU64::new(0),
             speeds: Mutex::new(HashMap::new()),
+            cues,
         });
         reconcile(&inner, setup);
 
@@ -1394,6 +1414,7 @@ impl<P: Platform> Engine<P> {
         let epoch = platform.now() + START_DELAY;
         inner.timeline.set_start(epoch);
         inner.epoch.store(epoch.as_nanos(), Ordering::SeqCst);
+        cue_epoch.store(epoch.as_nanos(), Ordering::SeqCst);
         {
             let mut state = inner.state.lock();
             publish(&inner, &mut state);
@@ -2482,6 +2503,11 @@ impl<P: Platform> Engine<P> {
     /// A separate early program monitor mix as shared 48 kHz stereo Opus.
     pub fn opus(&self) -> Result<super::OpusFeed> {
         super::opus_stream::watch(&self.inner.opus_stream, self.program_tap_source())
+    }
+
+    /// Timed subtitle cues and the caption data keys derived from them.
+    pub fn cues(&self) -> &Arc<crate::speech::CueStore> {
+        &self.inner.cues
     }
 
     /// A read-only live monitor of the program mix as raw 48 kHz stereo f32 chunks.

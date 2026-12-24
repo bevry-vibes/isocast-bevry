@@ -40,6 +40,7 @@ pub mod snapshot;
 pub(crate) mod source;
 pub mod space;
 pub mod spectrum;
+pub mod speech;
 pub mod stream;
 pub mod synthetic;
 pub mod temporal;
@@ -1113,6 +1114,13 @@ pub fn content_size<P: Platform>(platform: &P, kind: &SourceKind) -> Option<(u32
             };
             Some(text::size(settings, text.trim_end()))
         }
+        SourceKind::Subtitles(subtitles) => Some(
+            subtitles
+                .style
+                .width
+                .zip(subtitles.style.height)
+                .unwrap_or_else(|| text::size(&subtitles.text_source(), "")),
+        ),
         SourceKind::Media(media) => {
             platform
                 .media_info(&expand_home(media.files.first()?))

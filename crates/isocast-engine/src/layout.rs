@@ -500,6 +500,8 @@ pub(crate) fn settings_size(kind: &SourceKind, canvas: (u32, u32)) -> Option<(u3
             (text.file.is_none() && text.data.is_none())
                 .then(|| crate::text::size(text, text.text.as_deref().unwrap_or_default()))
         }),
+        SourceKind::Subtitles(subtitles) => pair(subtitles.style.width, subtitles.style.height)
+            .or_else(|| Some(crate::text::size(&subtitles.text_source(), ""))),
         SourceKind::Browser(browser) => Some((browser.width, browser.height)),
         SourceKind::Chat(chat) => Some((chat.width, chat.height)),
         _ => None,

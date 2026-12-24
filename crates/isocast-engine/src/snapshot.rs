@@ -164,7 +164,6 @@ impl Drawing<'_> {
         let size_of = |id: &str| picture_size(setup, imported, id);
         let mut ids = NodeIds::default();
         let mut scenes = setup.scenes.clone();
-        crate::record::scenes::add_subtitle_overlays(&mut scenes, setup);
         let mut contents = Contents::default();
         contents.begin();
         Layouter::default().resolve(

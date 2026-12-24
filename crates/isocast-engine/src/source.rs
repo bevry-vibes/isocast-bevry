@@ -1461,6 +1461,17 @@ fn open_native<P: Platform>(
                 Ok(opened)
             }
         },
+        SourceKind::Subtitles(settings) => {
+            let text = settings.text_source();
+            text_data(
+                platform,
+                &text,
+                &settings.data_key(),
+                data,
+                timeline,
+                setup.canvas.fps,
+            )
+        }
         SourceKind::Tone(tone) => Ok(tone_generator(platform, id, tone, timeline)),
         SourceKind::Media(settings) => media(platform, id, settings, setup, timeline, None),
         SourceKind::Browser(browser) => {

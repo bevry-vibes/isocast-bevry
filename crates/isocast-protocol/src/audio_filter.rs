@@ -620,13 +620,14 @@ macro_rules! audio_filter_kinds {
     };
 }
 
-/// Live captions from this source's sound: speech recognition and
-/// optional translation publish live text to the program's `caption.en`
-/// and `caption.id` data keys. The audio itself passes through unchanged.
+/// Live captions from this source's sound: native speech recognition and
+/// optional translation publish timed cues and live text to the program's
+/// `caption.<source>.en` and `caption.<source>.id` data keys. The audio
+/// itself passes through unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Subtitles {
-    /// Speech recognition engine: `whisper` (default; local whisper.cpp
-    /// `small.en`) or `trelis` (Trelis streaming-transcription-1, 20
+    /// Speech recognition engine: `whisper` (default; local open-weight
+    /// Whisper) or `trelis` (Trelis streaming-transcription-1, 20
     /// languages including Indonesian, slower to load).
     #[serde(default)]
     pub asr_engine: SubtitlesAsr,
@@ -642,6 +643,62 @@ pub struct Subtitles {
     /// `none` to show only the original-language captions without a translator backend.
     #[serde(default = "subtitles_target_language")]
     pub target_language: SubtitlesTargetLanguage,
+    /// Embed subtitle cues in the recording container and stream where
+    /// the protocol or container supports a timed-text track.
+    #[serde(default)]
+    pub embed_container: bool,
+    /// Write a subtitle sidecar file (for example `.srt`) alongside
+    /// each recording file.
+    #[serde(default)]
+    pub embed_file: bool,
+}
+
+/// Speech recognition and synthesis that produce a native dub audio track
+/// from this source's sound. Shares cached recognition and translation
+/// with a `subtitles` filter on the same source and language.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Dubbing {
+    /// Speech recognition engine: `whisper` (default) or `trelis`.
+    #[serde(default)]
+    pub asr_engine: SubtitlesAsr,
+    /// Translation engine: `opus` (default) or `foundation`.
+    #[serde(default)]
+    pub translator_backend: SubtitlesTranslator,
+    /// Spoken language in this source's sound: `en` (default) or `id`.
+    #[serde(default)]
+    pub source_language: SubtitlesLanguage,
+    /// Language the dub speaks: `id` (default) or `en`.
+    #[serde(default = "dubbing_target_language")]
+    pub target_language: SubtitlesLanguage,
+    /// Speech synthesis engine: `arbo` (default; local open-weight
+    /// ArboTTS), `say` (optional macOS voice), or `siri` (optional
+    /// macOS voice).
+    #[serde(default)]
+    pub tts_engine: DubbingTts,
+    /// Voice name for the selected synthesis engine, such as `nina` or
+    /// `omar` for ArboTTS.
+    #[serde(default = "dubbing_voice")]
+    pub voice: String,
+    /// Mix the synthesized speech into a separate native dub audio track.
+    #[serde(default = "yes")]
+    pub separate_track: bool,
+    /// Replace (mute) the original dialogue in the program mix while the
+    /// dub track plays.
+    #[serde(default)]
+    pub replace_original: bool,
+}
+
+/// Speech synthesis engine for the `dubbing` audio filter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DubbingTts {
+    /// Local open-weight ArboTTS (default).
+    #[default]
+    Arbo,
+    /// Optional macOS `say` voice adapter.
+    Say,
+    /// Optional macOS Siri voice adapter.
+    Siri,
 }
 
 /// Speech-to-text engine for the `subtitles` audio filter.
@@ -693,8 +750,26 @@ pub enum SubtitlesTargetLanguage {
     Indonesian,
 }
 
+impl SubtitlesLanguage {
+    /// The short language code used in caption data keys.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Indonesian => "id",
+        }
+    }
+}
+
 fn subtitles_target_language() -> SubtitlesTargetLanguage {
     SubtitlesTargetLanguage::Indonesian
+}
+
+fn dubbing_target_language() -> SubtitlesLanguage {
+    SubtitlesLanguage::Indonesian
+}
+
+fn dubbing_voice() -> String {
+    "nina".into()
 }
 
 impl Default for Subtitles {
@@ -704,11 +779,48 @@ impl Default for Subtitles {
             translator_backend: SubtitlesTranslator::Opus,
             source_language: SubtitlesLanguage::English,
             target_language: SubtitlesTargetLanguage::Indonesian,
+            embed_container: false,
+            embed_file: false,
         }
     }
 }
 
 impl Check for Subtitles {}
+
+impl Default for Dubbing {
+    fn default() -> Self {
+        Self {
+            asr_engine: SubtitlesAsr::Whisper,
+            translator_backend: SubtitlesTranslator::Opus,
+            source_language: SubtitlesLanguage::English,
+            target_language: dubbing_target_language(),
+            tts_engine: DubbingTts::Arbo,
+            voice: dubbing_voice(),
+            separate_track: true,
+            replace_original: false,
+        }
+    }
+}
+
+impl Check for Dubbing {
+    fn check(&self, path: &str, issues: &mut Issues) {
+        if self.voice.trim().is_empty() {
+            issues.add(format!("{path}.voice"), "give a voice name");
+        }
+        if self.voice.chars().count() > 64 {
+            issues.add(
+                format!("{path}.voice"),
+                "voice names are at most 64 characters",
+            );
+        }
+        if !self.separate_track && !self.replace_original {
+            issues.add(
+                format!("{path}.replace_original"),
+                "turn on separate_track, replace_original, or both; otherwise dubbing has no output",
+            );
+        }
+    }
+}
 
 audio_filter_kinds! {
     "gain" => Gain(Gain),
@@ -721,6 +833,7 @@ audio_filter_kinds! {
     "upward_compressor" => UpwardCompressor(UpwardCompressor),
     "equalizer" => Equalizer(Equalizer),
     "subtitles" => Subtitles(Subtitles),
+    "dubbing" => Dubbing(Dubbing),
 }
 
 #[cfg(test)]

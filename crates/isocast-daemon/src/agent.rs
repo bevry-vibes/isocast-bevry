@@ -1507,6 +1507,7 @@ fn source_target_summary(kind: &SourceKind) -> Option<String> {
         SourceKind::TestPattern(p) => Some(format!("{}x{}@{}", p.width, p.height, p.fps)),
         SourceKind::Tone(t) => Some(format!("{}Hz", t.frequency)),
         SourceKind::Chat(c) => Some(c.channel.clone()),
+        SourceKind::Subtitles(s) => Some(s.data_key()),
         SourceKind::SystemAudio(_) | SourceKind::Slideshow(_) => None,
     }
 }

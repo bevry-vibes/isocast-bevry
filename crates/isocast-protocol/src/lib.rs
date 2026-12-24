@@ -50,6 +50,7 @@ pub mod replay;
 pub mod roots;
 pub mod show_log;
 mod source;
+pub mod speech;
 pub mod stream;
 pub mod template;
 pub mod temporal;
@@ -68,6 +69,7 @@ pub use manifest::CameraCaptureMetadata;
 pub use mask::*;
 pub use numbers::{as_written, counted, plural, to_json};
 pub use source::*;
+pub use speech::*;
 pub use temporal::{
     ItemTemporal, MAX_HISTORY_FRAMES, MAX_TEMPORAL_DELAY_MS, MAX_TEMPORAL_SPEED,
     MAX_TOTAL_HISTORY_FRAMES,
@@ -3201,6 +3203,109 @@ impl Setup {
         let media = self.source_ids(|kind| matches!(kind, SourceKind::Media(_)));
         for (i, source) in self.sources.iter().enumerate() {
             audio_filter::check_chain(&format!("sources[{i}]"), source, &audio, &mut issues);
+        }
+        for (i, source) in self.sources.iter().enumerate() {
+            let SourceKind::Subtitles(subtitles_source) = &source.kind else {
+                continue;
+            };
+            let path = format!("sources[{i}]");
+            let Some(pipeline) = self.source(&subtitles_source.source) else {
+                issues.add(
+                    format!("{path}.source"),
+                    format!(
+                        "{:?} is not a source in this setup; select an audio source with an enabled subtitles audio filter",
+                        subtitles_source.source
+                    ),
+                );
+                continue;
+            };
+            if !pipeline.kind.has_audio() {
+                issues.add(
+                    format!("{path}.source"),
+                    format!(
+                        "{:?} is a {} source with no sound; select an audio source with an enabled subtitles audio filter",
+                        pipeline.id,
+                        pipeline.kind.label()
+                    ),
+                );
+                continue;
+            }
+            let Some(filter) = pipeline
+                .audio_filters
+                .iter()
+                .find(|filter| filter.key() == subtitles_source.filter)
+            else {
+                let keys: Vec<&str> = pipeline
+                    .audio_filters
+                    .iter()
+                    .filter(|filter| matches!(filter.kind, AudioFilterKind::Subtitles(_)))
+                    .map(|filter| filter.key())
+                    .collect();
+                issues.add(
+                    format!("{path}.filter"),
+                    if keys.is_empty() {
+                        format!(
+                            "source {:?} has no subtitles audio filter; add one or choose another pipeline",
+                            pipeline.id
+                        )
+                    } else {
+                        format!(
+                            "source {:?} has no subtitles audio filter called {:?}; available: {}",
+                            pipeline.id,
+                            subtitles_source.filter,
+                            keys.join(", ")
+                        )
+                    },
+                );
+                continue;
+            };
+            let AudioFilterKind::Subtitles(subtitles) = &filter.kind else {
+                issues.add(
+                    format!("{path}.filter"),
+                    format!(
+                        "filter {:?} on source {:?} is a {} audio filter, not a subtitles audio filter",
+                        subtitles_source.filter,
+                        pipeline.id,
+                        filter.kind.label()
+                    ),
+                );
+                continue;
+            };
+            if !filter.enabled {
+                issues.add(
+                    format!("{path}.filter"),
+                    format!(
+                        "the subtitles audio filter {:?} on source {:?} is disabled; enable it to show captions",
+                        filter.key(),
+                        pipeline.id
+                    ),
+                );
+            }
+            let language = subtitles_source.language;
+            let produced = language == subtitles.source_language
+                || match subtitles.target_language {
+                    SubtitlesTargetLanguage::None => false,
+                    SubtitlesTargetLanguage::English => language == SubtitlesLanguage::English,
+                    SubtitlesTargetLanguage::Indonesian => {
+                        language == SubtitlesLanguage::Indonesian
+                    }
+                };
+            if !produced {
+                let target = match subtitles.target_language {
+                    SubtitlesTargetLanguage::None => "none",
+                    SubtitlesTargetLanguage::English => "en",
+                    SubtitlesTargetLanguage::Indonesian => "id",
+                };
+                issues.add(
+                    format!("{path}.language"),
+                    format!(
+                        "the subtitles pipeline on {:?} produces {:?} (source) and {target:?} (target), not {:?}",
+                        pipeline.id,
+                        subtitles.source_language.code(),
+                        language.code()
+                    ),
+                );
+            }
         }
         mask::check_mask_refs(self, &video, &mut issues);
 

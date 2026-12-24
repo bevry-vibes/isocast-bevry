@@ -755,6 +755,170 @@ impl Kind for TextSource {
     }
 }
 
+/// The styling fields a subtitle textbox shares with a text source: font,
+/// colour, outline, shadow, background, alignment, wrapping, padding and a
+/// fixed box size. Placement and transform belong to the scene item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptionStyle {
+    /// A font family installed on this Mac, like "Helvetica Neue" or "Menlo".
+    #[serde(default = "font")]
+    pub font: String,
+    /// Font size in pixels.
+    #[serde(default = "text_size")]
+    pub size: f32,
+    /// 100 (thin) to 900 (black); 400 is regular, 700 bold.
+    #[serde(default = "regular")]
+    pub weight: u16,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default = "white")]
+    pub color: Color,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<TextOutline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<TextShadow>,
+    /// A colour behind the text box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Color>,
+    #[serde(default)]
+    pub align: TextAlign,
+    /// Wrap lines at this width in pixels; otherwise each line of the text
+    /// is one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_width: Option<u32>,
+    /// Space around the text, in pixels.
+    #[serde(default)]
+    pub padding: u32,
+    /// Line spacing, as a multiple of the font size.
+    #[serde(default = "line_height")]
+    pub line_height: f32,
+    /// A fixed width in pixels; the text's own width if absent. Set it so
+    /// captions that change keep one size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// A fixed height in pixels; the text's own height if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+impl Default for CaptionStyle {
+    fn default() -> Self {
+        Self {
+            font: font(),
+            size: 36.0,
+            weight: regular(),
+            italic: false,
+            color: white(),
+            outline: None,
+            shadow: None,
+            background: Some(Color("#000000b0".into())),
+            align: TextAlign::Center,
+            wrap_width: None,
+            padding: 12,
+            line_height: line_height(),
+            width: Some(960),
+            height: Some(120),
+        }
+    }
+}
+
+impl CaptionStyle {
+    fn as_text(&self, text: Option<String>, data: Option<String>) -> TextSource {
+        TextSource {
+            text,
+            file: None,
+            data,
+            countdown_seconds: None,
+            font: self.font.clone(),
+            size: self.size,
+            weight: self.weight,
+            italic: self.italic,
+            color: self.color.clone(),
+            outline: self.outline.clone(),
+            shadow: self.shadow.clone(),
+            background: self.background.clone(),
+            align: self.align,
+            wrap_width: self.wrap_width,
+            padding: self.padding,
+            line_height: self.line_height,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+/// Live caption textbox: shows one subtitle pipeline's active cue in a
+/// chosen language, styled like a text source. Unlike a text source it is
+/// data-bound to the pipeline's cue store, so it draws nothing while no
+/// caption is active. Placement and transform belong to its scene item(s).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SubtitlesSource {
+    /// The audio source whose `subtitles` audio filter provides the cues.
+    #[serde(default)]
+    pub source: String,
+    /// The filter id (or `subtitles` when unnamed) of that source's
+    /// subtitle pipeline.
+    #[serde(default = "subtitles_filter")]
+    pub filter: String,
+    /// Which caption language this textbox shows.
+    #[serde(default)]
+    pub language: crate::SubtitlesLanguage,
+    /// Styling fields, as on a text source.
+    #[serde(flatten)]
+    pub style: CaptionStyle,
+}
+
+fn subtitles_filter() -> String {
+    "subtitles".into()
+}
+
+impl Default for SubtitlesSource {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            filter: subtitles_filter(),
+            language: crate::SubtitlesLanguage::English,
+            style: CaptionStyle::default(),
+        }
+    }
+}
+
+impl SubtitlesSource {
+    /// The data key derived from the active cue for this pipeline and
+    /// language, such as `caption.mic.id`.
+    pub fn data_key(&self) -> String {
+        format!("caption.{}.{}", self.source, self.language.code())
+    }
+
+    /// The text-source settings the renderer uses, bound to this
+    /// pipeline's derived caption data key.
+    pub fn text_source(&self) -> TextSource {
+        self.style.as_text(None, Some(self.data_key()))
+    }
+}
+
+impl Kind for SubtitlesSource {
+    const VIDEO: bool = true;
+
+    fn check(&self, path: &str, issues: &mut Issues) {
+        if self.source.trim().is_empty() {
+            issues.add(
+                format!("{path}.source"),
+                "select an audio source with a subtitles audio filter",
+            );
+        }
+        if self.filter.trim().is_empty() {
+            issues.add(
+                format!("{path}.filter"),
+                "give the subtitles audio filter's id (default: subtitles)",
+            );
+        }
+        self.style
+            .as_text(Some(String::new()), None)
+            .check_with_previous(path, issues, true, None);
+    }
+}
+
 fn font() -> String {
     "Helvetica Neue".into()
 }
@@ -1268,6 +1432,7 @@ source_kinds! {
     "image" => Image(ImageSource),
     "slideshow" => Slideshow(SlideshowSource),
     "text" => Text(TextSource),
+    "subtitles" => Subtitles(SubtitlesSource),
     "media" => Media(MediaSource),
     "browser" => Browser(BrowserSource),
     "chat" => Chat(ChatSource),

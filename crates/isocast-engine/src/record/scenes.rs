@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use isocast_protocol::{Filter, MaskRef, SceneItem, Setup, TransitionKind};
+use isocast_protocol::{Filter, MaskRef, Setup, TransitionKind};
 
 use super::Slots;
 use crate::compiled::{CompiledScenes, LaidOut, NodeId, NodeIds, compile};
@@ -443,121 +443,6 @@ fn run<F: Clone>(
     }
 }
 
-/// Add a bottom-center caption overlay to every scene that shows a source
-/// with an enabled `subtitles` audio filter, unless the scene already has a
-/// text item bound to that caption data key. The overlay uses the same
-/// `caption.en` / `caption.id` data keys the sidecar writes, so an empty
-/// caption draws nothing, and existing user-styled caption items take
-/// precedence.
-pub(crate) fn add_subtitle_overlays(scenes: &mut [isocast_protocol::Scene], setup: &Setup) {
-    use isocast_protocol::{
-        AudioFilterKind, ContentKind, SubtitlesLanguage, SubtitlesTargetLanguage,
-    };
-    let source_key_for = |source: &str, language: SubtitlesLanguage| match language {
-        SubtitlesLanguage::English => format!("caption.{source}.en"),
-        SubtitlesLanguage::Indonesian => format!("caption.{source}.id"),
-    };
-    let target_key_for = |source: &str, language: SubtitlesTargetLanguage| match language {
-        SubtitlesTargetLanguage::None => None,
-        SubtitlesTargetLanguage::English => Some(format!("caption.{source}.en")),
-        SubtitlesTargetLanguage::Indonesian => Some(format!("caption.{source}.id")),
-    };
-    let mut subtitled: HashMap<&str, Vec<String>> = HashMap::new();
-    for source in &setup.sources {
-        for filter in &source.audio_filters {
-            if !filter.enabled {
-                continue;
-            }
-            if let AudioFilterKind::Subtitles(subtitles) = &filter.kind {
-                let source_key = source_key_for(&source.id, subtitles.source_language);
-                let mut keys = vec![source_key];
-                if let Some(target_key) = target_key_for(&source.id, subtitles.target_language)
-                    && target_key != keys[0]
-                {
-                    keys.push(target_key);
-                }
-                subtitled.insert(source.id.as_str(), keys);
-                break;
-            }
-        }
-    }
-    if subtitled.is_empty() {
-        return;
-    }
-    fn text_keys(items: &[SceneItem], keys: &mut HashSet<String>) {
-        for item in items {
-            if let Some(content) = &item.content
-                && let ContentKind::Text(text) = &content.kind
-                && let Some(key) = &text.data
-            {
-                keys.insert(key.clone());
-            }
-            text_keys(&item.children, keys);
-        }
-    }
-    // Work out additions with immutable scene borrows first.
-    let mut additions: Vec<(usize, Vec<String>)> = Vec::new();
-    for (index, scene) in scenes.iter().enumerate() {
-        let mut present = HashSet::new();
-        text_keys(&scene.items, &mut present);
-        let mut missing: Vec<String> = Vec::new();
-        for source in scene.shown_sources(scenes) {
-            if let Some(keys) = subtitled.get(source) {
-                for key in keys {
-                    if !present.contains(key) && !missing.contains(key) {
-                        missing.push(key.clone());
-                    }
-                }
-            }
-        }
-        if !missing.is_empty() {
-            additions.push((index, missing));
-        }
-    }
-    if additions.is_empty() {
-        return;
-    }
-    let (cw, ch) = (setup.canvas.width as f64, setup.canvas.height as f64);
-    for (index, keys) in additions {
-        let count = keys.len() as f64;
-        let line_h = 64.0;
-        let gap = 12.0;
-        let total = count * line_h + (count - 1.0) * gap;
-        let start = (ch - 60.0 - total).max(0.0);
-        let width = (cw * 0.9).max(200.0).min(cw);
-        let x = (cw - width) * 0.5;
-        for (line, key) in keys.iter().enumerate() {
-            let value = serde_json::json!({
-                "id": format!("isocast-subtitles-{line}"),
-                "content": {
-                    "kind": "text",
-                    "data": key,
-                    "font": "Helvetica Neue",
-                    "size": 32.0,
-                    "weight": 400,
-                    "italic": false,
-                    "color": "#ffffff",
-                    "align": "left",
-                    "padding": 0,
-                    "line_height": 1.2
-                },
-                "rect": {
-                    "x": x.round() as i64,
-                    "y": (start + line as f64 * (line_h + gap)).round() as i64,
-                    "width": width.round() as u32,
-                    "height": line_h.round() as u32
-                },
-                "fit": "scale_down",
-                "visible": true,
-                "style": { "background": "#000000b0", "radius": 10.0 }
-            });
-            if let Ok(item) = serde_json::from_value::<SceneItem>(value) {
-                scenes[index].items.push(item);
-            }
-        }
-    }
-}
-
 /// `input`'s scenes laid out and compiled, as `version`, with the
 /// pictures of their content drawn (text from `data`).
 fn resolve<F: Clone>(
@@ -592,7 +477,6 @@ fn resolve<F: Clone>(
     };
     resolver.contents.begin();
     let mut scenes = setup.scenes.clone();
-    add_subtitle_overlays(&mut scenes, setup);
     let mut used = Vec::new();
     let mut sizer = Sizer::new(&mut resolver.contents, data);
     resolver.layouter.resolve(
@@ -774,55 +658,15 @@ encoder = { codec = "hevc", quality = 70 }
     }
 
     #[test]
-    fn subtitles_filter_overlays_only_in_scenes_showing_its_source() {
+    fn subtitles_filters_do_not_create_scene_items() {
         let setup = setup();
-        let mut scenes = setup.scenes.clone();
-        add_subtitle_overlays(&mut scenes, &setup);
-        let keys = |scene: &isocast_protocol::Scene| {
-            scene
-                .items
-                .iter()
-                .filter_map(|item| item.content.as_ref())
-                .filter_map(|content| match &content.kind {
-                    ContentKind::Text(text) => text.data.clone(),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            keys(&scenes[0]),
-            vec!["caption.mic.en".to_string(), "caption.mic.id".to_string()]
-        );
-        assert!(keys(&scenes[1]).is_empty());
-    }
-
-    #[test]
-    fn existing_caption_text_items_take_precedence() {
-        let setup = setup();
-        let mut scenes = setup.scenes.clone();
-        scenes[0].items.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "custom-en",
-                "content": { "kind": "text", "data": "caption.mic.en", "size": 40 },
-                "rect": { "x": 10, "y": 10, "width": 600, "height": 60 }
-            }))
-            .unwrap(),
-        );
-        add_subtitle_overlays(&mut scenes, &setup);
-        let keys: Vec<_> = scenes[0]
-            .items
-            .iter()
-            .filter_map(|item| item.content.as_ref())
-            .filter_map(|content| match &content.kind {
-                ContentKind::Text(text) => text.data.clone(),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            keys.iter().filter(|key| *key == "caption.mic.en").count(),
-            1
-        );
-        assert!(keys.contains(&"caption.mic.id".to_string()));
+        let scenes = setup.scenes.clone();
+        assert!(scenes.iter().all(|scene| scene.items.iter().all(|item| {
+            item.content.as_ref().is_none_or(
+                |content| !matches!(&content.kind, ContentKind::Text(text) if text.data.is_some()),
+            )
+        })));
+        assert!(setup.validate().is_empty());
     }
 
     /// A source keeps capturing what it did until it reopens under its new
