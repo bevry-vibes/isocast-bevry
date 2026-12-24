@@ -35,6 +35,9 @@ height = 240
 fps = 10
 [recording]
 folder = "$work/takes"
+# This fixture writes 20 tiny frames on a throwaway runner disk; the
+# production 1 GB keep-free guard can refuse when the runner is nearly full.
+keep_free_gb = 0
 program = { encoder = { codec = "h264" } }
 iso = { enabled = true, sources = ["screen"] }
 [[sources]]

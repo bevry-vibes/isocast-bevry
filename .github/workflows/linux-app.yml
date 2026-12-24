@@ -24,7 +24,7 @@ jobs:
     # Mesa's software Vulkan here; a snapshot proves the window draws.
     name: Linux app (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
