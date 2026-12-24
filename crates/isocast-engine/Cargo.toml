@@ -47,6 +47,7 @@ opus2 = { version = "=0.4.0", features = ["bundled"] }
 # Plugins' audio filters: WebAssembly components (Apache-2.0 WITH
 # LLVM-exception), compiled with Cranelift; no WASI, async, GC or cache.
 wasmtime = { version = "=49.0.7", default-features = false, features = ["cranelift", "component-model", "runtime", "std"] }
+isocast-mux = { path = "../isocast-mux" }
 # Pinned: the frame import uses wgpu-hal APIs, which change between releases.
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "naga-ir"] }
 
@@ -54,10 +55,8 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["std", "park
 wgpu = { version = "=30.0.1", default-features = false, features = ["metal"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-isocast-mux = { path = "../isocast-mux" }
 
 [target.'cfg(windows)'.dependencies]
-isocast-mux = { path = "../isocast-mux" }
 isocast-surfaces = { path = "../isocast-surfaces", features = ["wgpu"] }
 wgpu = { version = "=30.0.1", default-features = false, features = ["dx12"] }
 # Already locked by the Windows muxer; read-only volume identity queries.

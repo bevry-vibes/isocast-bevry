@@ -11,6 +11,7 @@ pub mod mp4;
 mod packet;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod recovery;
+pub mod timed_text;
 
 pub use packet::{
     AudioConfig, Config, Framing, Progress, VideoCodec, VideoConfig, VideoPacket, Writer,

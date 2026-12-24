@@ -2834,20 +2834,31 @@ impl<P: Platform> Engine<P> {
             |take: u32,
              folder: &std::path::Path,
              manifest: &isocast_protocol::manifest::SessionManifest| {
-                match crate::subtitles::write_sidecars(
+                match crate::subtitles::write_outputs(
                     folder,
                     manifest,
                     &setup,
                     &cues,
                     engine_epoch_ns,
                 ) {
-                    Ok(paths) => {
-                        for path in paths {
+                    Ok(outputs) => {
+                        for path in outputs.sidecars {
                             isocast_diagnostics::diagnostic!("info"; "subtitles: wrote {}", path.display());
+                        }
+                        for (path, languages) in outputs.embedded {
+                            isocast_diagnostics::diagnostic!(
+                                "info";
+                                "subtitles: embedded {} track(s) in {}",
+                                languages.join(", "),
+                                path.display()
+                            );
+                        }
+                        for warning in outputs.warnings {
+                            isocast_diagnostics::diagnostic!("warn"; "{warning}");
                         }
                     }
                     Err(error) => {
-                        isocast_diagnostics::diagnostic!("warn"; "subtitles: sidecar failed: {error:#}");
+                        isocast_diagnostics::diagnostic!("warn"; "subtitles: output failed: {error:#}");
                     }
                 }
                 if let Some(callback) = user_on_take {
