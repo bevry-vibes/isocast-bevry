@@ -4,19 +4,20 @@ Status: 2026-12-24. This fork adds the Speaker Stage effects and a native speech
 
 ## Protocol surface
 
-- `AudioFilterKind::Subtitles`: ASR/translation/language settings plus `embed_container`, `embed_file`, and diarization (`diarize`, `speaker_count`, `diarizer_threshold`).
-- `AudioFilterKind::Dubbing`: shared ASR/translation settings, TTS engine/voice, `separate_track`, `replace_original`, diarization, and optional `speaker` slot routing.
-- `SourceKind::Subtitles`: a styled live textbox referencing an audio source, subtitles filter id/key, language, and optional `speaker` slot (data keys `caption.<source>.s<N>.<language>`); placement stays on scene items.
+- `SourceKind::Speech` (`kind = "speech"`, Add Source -> Audio Subtitles & Dubbing): references an existing audio source (`source`) and owns shared ASR/translation/language/diarization settings with optional nested `subtitles` (`target_language`, `embed_container`, `embed_file`) and `dubbing` (`target_language`, TTS engine/voice, `separate_track`, `replace_original`, optional `speaker`) outputs. Subtitles and dubbing audio filters were removed.
+- `SourceKind::AudioSpectrum` (`kind = "audio_spectrum"`): selects an audio source or `"program"` and renders an array of spectrum layers (bars, mirrored, horizontal, wave, circular) on a transparent canvas from live mixer FFT bands.
+- `SourceKind::Subtitles`: a styled live textbox referencing a speech source id and language (data keys `caption.<speech-source>.s<N>.<language>`); placement stays on scene items.
 - `SubtitleCue` / `SubtitleCueState` and `EngineInfo.speech` (`SpeechStatus`) report timed cues, model readiness, pipelines and warnings.
 - Offline speech methods: `speech_transcribe`, `speech_translate`, `speech_speak`, `speech_diarize`; paths are checked against folder roots for network callers.
 
 ## Engine boundaries
 
 - `crates/isocast-speech` loads whisper.cpp/ggml and ONNX Runtime with dlopen at runtime (no Homebrew dylib linked into the app binary) and is a provider crate with no socket service: model registry and SHA-256 cache, whisper.cpp FFI shim, ONNX Runtime dynamic shim, OPUS-MT Unigram decode, ArboTTS Rust G2P/synthesis, ECAPA ONNX embeddings with online cosine clustering, energy VAD, resampling and offline file helpers.
-- `crates/isocast-engine/src/speech.rs` taps source audio before the mix, runs bounded worker queues per source, publishes timed cues to `CueStore`, derives `caption.<source>.<language>` data keys, and schedules dub PCM into `dub.rs` buses/tracks.
+- `crates/isocast-engine/src/speech.rs` groups workers by underlying audio source, taps source audio before the mix, runs bounded worker queues, publishes timed cues under the speech source id to `CueStore`, derives `caption.<speech-source>.<language>` data keys, and schedules dub PCM into `dub.rs` buses/tracks. Speech sources open as normal audio feeds backed by the dub bus.
+- `crates/isocast-engine/src/filter.rs` provides the streamlined video effects: `background_removal` (legacy `matte` alias), `face_crop`, `face_avatar` (trickles face-found state down the filter chain, reusing an earlier Face Crop detector or running its own), `circle_spectrum` (circular crop plus optional spectrum ring) and legacy `spectrum`. `audio_spectrum.rs` renders Audio Spectrum source layers on the CPU from mixer FFT bands.
 - `crates/isocast-engine/src/subtitles.rs` writes SRT sidecars and calls `isocast-mux::timed_text` to embed tx3g tracks after files finish.
 - `crates/isocast-engine/src/matte.rs` runs MODNet and PP-HumanSeg in-process through tract; no Python helper remains.
-- `crates/isocast-engine/src/record/` records separate dub audio tracks for dubbing filters; `stream/encoder.rs` and `stream/flv.rs` carry them as Enhanced RTMP AAC tracks with language/voice metadata (track 1 reserved for Twitch VOD), and the source-before-mix tap prevents caption/dubbing feedback.
+- `crates/isocast-engine/src/record/` records separate dub audio tracks for speech dubbing outputs; `stream/encoder.rs` and `stream/flv.rs` carry them as Enhanced RTMP AAC tracks with language/voice metadata (track 1 reserved for Twitch VOD), and the source-before-mix tap prevents caption/dubbing feedback.
 
 ## Optional extensions
 

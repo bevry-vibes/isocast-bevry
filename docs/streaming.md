@@ -117,7 +117,7 @@ Track IDs keep Twitch's VOD archive track separate from dub tracks:
 
 The metadata `audioTrackIdInfoMap` entry for each extra track carries the
 codec, bitrate, sample rate, channel count, `language` (ISO 639-2, `eng` or
-`ind`), stable `name` (`dub:<source>:<filter>`) and `voice` (for example
+`ind`), stable `name` (`dub:<source>:<speech-source-id>`) and `voice` (for example
 `nina` or `omar`). Each extra track has its own Enhanced RTMP AAC sequence
 header and coded frames. The connection layout is snapshotted when the
 stream starts: reconnecting repeats the same headers and track IDs, and
@@ -132,7 +132,7 @@ VOD track. Twitch currently documents live and VOD tracks rather than
 viewer-selectable alternate language tracks; servers that do not accept
 extra Enhanced RTMP tracks should be checked against this fallback, and
 the live program mix still includes mixed dub speech according to the
-dubbing filters' options.
+speech sources' dubbing outputs.
 
 ## Several destinations at once
 

@@ -1022,40 +1022,6 @@
               "kind"
             ],
             "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Subtitles"
-              }
-            ],
-            "properties": {
-              "kind": {
-                "const": "subtitles",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Dubbing"
-              }
-            ],
-            "properties": {
-              "kind": {
-                "const": "dubbing",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
           }
         ],
         "properties": {
@@ -1221,40 +1187,6 @@
             "properties": {
               "kind": {
                 "const": "equalizer",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesResult"
-              }
-            ],
-            "properties": {
-              "kind": {
-                "const": "subtitles",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/DubbingResult"
-              }
-            ],
-            "properties": {
-              "kind": {
-                "const": "dubbing",
                 "type": "string"
               }
             },
@@ -1532,6 +1464,302 @@
         ],
         "type": "object"
       },
+      "AudioSpectrumOption": {
+        "description": "One spectrum layer drawn by an Audio Spectrum source.",
+        "properties": {
+          "bar_length": {
+            "default": 0.75,
+            "description": "Longest bar/layer extent as a fraction of the usable height or radius, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bar_width": {
+            "default": 0.58,
+            "description": "Bar width or wave thickness as a fraction of its slot, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bars": {
+            "default": 48,
+            "description": "Number of bars/bands, 8 to 128.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "color_high": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#b388ff",
+            "description": "Colour at the tips or far edge."
+          },
+          "color_low": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#6cc5ff",
+            "description": "Colour at the base or inner edge."
+          },
+          "glow": {
+            "default": 0.5,
+            "description": "Brightness of the inner ring glow for circular style, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "inner_radius": {
+            "default": 0.55,
+            "description": "Radius of the inner hole for circular style, as a fraction of half the smaller side, 0.05 to 0.95.",
+            "format": "float",
+            "type": "number"
+          },
+          "opacity": {
+            "default": 1.0,
+            "description": "Overall opacity, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "rotation": {
+            "default": 0.0,
+            "description": "Rotation of the first bar for circular style, in degrees clockwise.",
+            "format": "float",
+            "type": "number"
+          },
+          "style": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AudioSpectrumStyle"
+              }
+            ],
+            "default": "bars",
+            "description": "How the bands are drawn: bars (bottom-up columns), mirrored (around the centre), horizontal (left-to-right rows), wave (smooth line), or circular (radial ring)."
+          }
+        },
+        "type": "object"
+      },
+      "AudioSpectrumOptionResult": {
+        "description": "One spectrum layer drawn by an Audio Spectrum source.",
+        "properties": {
+          "bar_length": {
+            "default": 0.75,
+            "description": "Longest bar/layer extent as a fraction of the usable height or radius, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bar_width": {
+            "default": 0.58,
+            "description": "Bar width or wave thickness as a fraction of its slot, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bars": {
+            "default": 48,
+            "description": "Number of bars/bands, 8 to 128.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "color_high": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#b388ff",
+            "description": "Colour at the tips or far edge."
+          },
+          "color_low": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#6cc5ff",
+            "description": "Colour at the base or inner edge."
+          },
+          "glow": {
+            "default": 0.5,
+            "description": "Brightness of the inner ring glow for circular style, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "inner_radius": {
+            "default": 0.55,
+            "description": "Radius of the inner hole for circular style, as a fraction of half the smaller side, 0.05 to 0.95.",
+            "format": "float",
+            "type": "number"
+          },
+          "opacity": {
+            "default": 1.0,
+            "description": "Overall opacity, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "rotation": {
+            "default": 0.0,
+            "description": "Rotation of the first bar for circular style, in degrees clockwise.",
+            "format": "float",
+            "type": "number"
+          },
+          "style": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AudioSpectrumStyle"
+              }
+            ],
+            "default": "bars",
+            "description": "How the bands are drawn: bars (bottom-up columns), mirrored (around the centre), horizontal (left-to-right rows), wave (smooth line), or circular (radial ring)."
+          }
+        },
+        "required": [
+          "style",
+          "bars",
+          "bar_width",
+          "bar_length",
+          "inner_radius",
+          "rotation",
+          "glow",
+          "color_low",
+          "color_high",
+          "opacity"
+        ],
+        "type": "object"
+      },
+      "AudioSpectrumSource": {
+        "description": "A live audio spectrum visualizer source. It selects an audio source (or\n\"program\") and draws an array of spectrum layers on a transparent picture,\nfor example bars, a mirrored equalizer, a wave, or a circular ring.",
+        "properties": {
+          "audio_source": {
+            "default": "program",
+            "description": "Source id whose audio drives the visualizer, or \"program\" for the program mix.",
+            "type": "string"
+          },
+          "height": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "spectra": {
+            "default": [
+              {
+                "bar_length": 0.75,
+                "bar_width": 0.58,
+                "bars": 48,
+                "color_high": "#b388ff",
+                "color_low": "#6cc5ff",
+                "glow": 0.5,
+                "inner_radius": 0.55,
+                "opacity": 1.0,
+                "rotation": 0.0,
+                "style": "bars"
+              }
+            ],
+            "description": "Spectrum layers to draw, in order.",
+            "items": {
+              "$ref": "#/components/schemas/AudioSpectrumOption"
+            },
+            "type": "array"
+          },
+          "width": {
+            "description": "Size in pixels; the canvas size if absent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AudioSpectrumSourceResult": {
+        "description": "A live audio spectrum visualizer source. It selects an audio source (or\n\"program\") and draws an array of spectrum layers on a transparent picture,\nfor example bars, a mirrored equalizer, a wave, or a circular ring.",
+        "properties": {
+          "audio_source": {
+            "default": "program",
+            "description": "Source id whose audio drives the visualizer, or \"program\" for the program mix.",
+            "type": "string"
+          },
+          "height": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "spectra": {
+            "default": [
+              {
+                "bar_length": 0.75,
+                "bar_width": 0.58,
+                "bars": 48,
+                "color_high": "#b388ff",
+                "color_low": "#6cc5ff",
+                "glow": 0.5,
+                "inner_radius": 0.55,
+                "opacity": 1.0,
+                "rotation": 0.0,
+                "style": "bars"
+              }
+            ],
+            "description": "Spectrum layers to draw, in order.",
+            "items": {
+              "$ref": "#/components/schemas/AudioSpectrumOptionResult"
+            },
+            "type": "array"
+          },
+          "width": {
+            "description": "Size in pixels; the canvas size if absent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "audio_source",
+          "spectra"
+        ],
+        "type": "object"
+      },
+      "AudioSpectrumStyle": {
+        "description": "How one Audio Spectrum layer draws the live bands.",
+        "oneOf": [
+          {
+            "const": "bars",
+            "description": "Vertical bars rising from the bottom edge.",
+            "type": "string"
+          },
+          {
+            "const": "mirrored",
+            "description": "Vertical bars mirrored above and below the centre line.",
+            "type": "string"
+          },
+          {
+            "const": "horizontal",
+            "description": "Horizontal bars growing from the left edge, one row per band.",
+            "type": "string"
+          },
+          {
+            "const": "wave",
+            "description": "A smooth waveform-like line across the width.",
+            "type": "string"
+          },
+          {
+            "const": "circular",
+            "description": "Radial bars around a circular ring.",
+            "type": "string"
+          }
+        ]
+      },
       "AudioStop": {
         "description": "An audio source that stopped while recording, in one file's track.",
         "properties": {
@@ -1618,6 +1846,108 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "BackgroundRemovalBackend": {
+        "description": "Person segmentation backend for the native Background Removal filter.",
+        "oneOf": [
+          {
+            "const": "pphumanseg",
+            "description": "PP-HumanSeg via tract, bundled and cross-platform legacy fallback.",
+            "type": "string"
+          },
+          {
+            "const": "modnet",
+            "description": "MODNet photographic portrait matting via the realtime ONNX Runtime\nhelper, with a tract fallback (Apache-2.0).",
+            "type": "string"
+          }
+        ]
+      },
+      "BackgroundRemovalFilter": {
+        "description": "Background Removal: a native human matte backed by MODNet (default) or\nPP-HumanSeg. Older setups using `kind = \"matte\"` still load.",
+        "properties": {
+          "backend": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BackgroundRemovalBackend"
+              }
+            ],
+            "default": "modnet",
+            "description": "Segmentation backend: `modnet` (default; realtime open-weight\nportrait matting through the ONNX Runtime helper, letterboxed 16:9\ncapture) or `pphumanseg` (legacy open-weight fallback through tract)."
+          },
+          "feather": {
+            "default": 0.06,
+            "description": "Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5.",
+            "format": "float",
+            "type": "number"
+          },
+          "fps": {
+            "default": 30,
+            "description": "Detections per second, 1 to 30.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "temporal": {
+            "default": 1.0,
+            "description": "Weight of each new mask in the temporal blend, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "threshold": {
+            "default": 0.5,
+            "description": "Person probability threshold, 0.1 to 0.9. Higher values reject\nlow-confidence background halo; 0.5 keeps the raw soft mask.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "BackgroundRemovalFilterResult": {
+        "description": "Background Removal: a native human matte backed by MODNet (default) or\nPP-HumanSeg. Older setups using `kind = \"matte\"` still load.",
+        "properties": {
+          "backend": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BackgroundRemovalBackend"
+              }
+            ],
+            "default": "modnet",
+            "description": "Segmentation backend: `modnet` (default; realtime open-weight\nportrait matting through the ONNX Runtime helper, letterboxed 16:9\ncapture) or `pphumanseg` (legacy open-weight fallback through tract)."
+          },
+          "feather": {
+            "default": 0.06,
+            "description": "Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5.",
+            "format": "float",
+            "type": "number"
+          },
+          "fps": {
+            "default": 30,
+            "description": "Detections per second, 1 to 30.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "temporal": {
+            "default": 1.0,
+            "description": "Weight of each new mask in the temporal blend, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "threshold": {
+            "default": 0.5,
+            "description": "Person probability threshold, 0.1 to 0.9. Higher values reject\nlow-confidence background halo; 0.5 keeps the raw soft mask.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "fps",
+          "temporal",
+          "feather",
+          "threshold",
+          "backend"
+        ],
         "type": "object"
       },
       "Binding": {
@@ -3592,6 +3922,173 @@
           "contrast",
           "brightness",
           "gamma"
+        ],
+        "type": "object"
+      },
+      "CircleSpectrumFilter": {
+        "description": "Circle & Spectrum: crops the source picture to an aspect-correct circle\nand optionally draws the live circular audio spectrum around it.",
+        "properties": {
+          "audio_source": {
+            "default": "program",
+            "description": "Source id whose audio drives the bars, or \"program\" for the program mix.",
+            "type": "string"
+          },
+          "bar_length": {
+            "default": 0.42,
+            "description": "Length of the longest bar as a fraction of the space outside the circle, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bar_width": {
+            "default": 0.58,
+            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bars": {
+            "default": 48,
+            "description": "Number of radial bars, 8 to 128.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "color_high": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#b388ff",
+            "description": "Colour at the bar tips."
+          },
+          "color_low": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#6cc5ff",
+            "description": "Colour near the inner ring."
+          },
+          "glow": {
+            "default": 0.5,
+            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "opacity": {
+            "default": 1.0,
+            "description": "Overall opacity, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "radius": {
+            "default": 0.74,
+            "description": "Circle radius and inner edge of the bars, as a fraction of half the smaller side, 0.05 to 0.95.",
+            "format": "float",
+            "type": "number"
+          },
+          "rotation": {
+            "default": 0.0,
+            "description": "Rotation of the first bar in degrees clockwise.",
+            "format": "float",
+            "type": "number"
+          },
+          "spectrum": {
+            "default": true,
+            "description": "Draw the spectrum bars and ring glow around the circle. Set false for only the circular picture crop.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "CircleSpectrumFilterResult": {
+        "description": "Circle & Spectrum: crops the source picture to an aspect-correct circle\nand optionally draws the live circular audio spectrum around it.",
+        "properties": {
+          "audio_source": {
+            "default": "program",
+            "description": "Source id whose audio drives the bars, or \"program\" for the program mix.",
+            "type": "string"
+          },
+          "bar_length": {
+            "default": 0.42,
+            "description": "Length of the longest bar as a fraction of the space outside the circle, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bar_width": {
+            "default": 0.58,
+            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bars": {
+            "default": 48,
+            "description": "Number of radial bars, 8 to 128.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "color_high": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#b388ff",
+            "description": "Colour at the bar tips."
+          },
+          "color_low": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#6cc5ff",
+            "description": "Colour near the inner ring."
+          },
+          "glow": {
+            "default": 0.5,
+            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "opacity": {
+            "default": 1.0,
+            "description": "Overall opacity, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "radius": {
+            "default": 0.74,
+            "description": "Circle radius and inner edge of the bars, as a fraction of half the smaller side, 0.05 to 0.95.",
+            "format": "float",
+            "type": "number"
+          },
+          "rotation": {
+            "default": 0.0,
+            "description": "Rotation of the first bar in degrees clockwise.",
+            "format": "float",
+            "type": "number"
+          },
+          "spectrum": {
+            "default": true,
+            "description": "Draw the spectrum bars and ring glow around the circle. Set false for only the circular picture crop.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "audio_source",
+          "radius",
+          "spectrum",
+          "bars",
+          "bar_length",
+          "bar_width",
+          "rotation",
+          "glow",
+          "color_low",
+          "color_high",
+          "opacity"
         ],
         "type": "object"
       },
@@ -6411,29 +6908,9 @@
         },
         "type": "object"
       },
-      "Dubbing": {
-        "description": "Speech recognition and synthesis that produce a native dub audio track\nfrom this source's sound. Shares cached recognition and translation\nwith a `subtitles` filter on the same source and language.",
+      "DubbingOptions": {
+        "description": "Dubbing output settings of an Audio Subtitles & Dubbing source.",
         "properties": {
-          "asr_engine": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesAsr"
-              }
-            ],
-            "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default) or `trelis`."
-          },
-          "diarize": {
-            "default": false,
-            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\nroute dubs by speaker slot.",
-            "type": "boolean"
-          },
-          "diarizer_threshold": {
-            "default": 0.45,
-            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
-            "format": "float",
-            "type": "number"
-          },
           "replace_original": {
             "default": false,
             "description": "Replace (mute) the original dialogue in the program mix while the\ndub track plays.",
@@ -6444,17 +6921,8 @@
             "description": "Mix the synthesized speech into a separate native dub audio track.",
             "type": "boolean"
           },
-          "source_language": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesLanguage"
-              }
-            ],
-            "default": "en",
-            "description": "Spoken language in this source's sound: `en` (default) or `id`."
-          },
           "speaker": {
-            "description": "When diarizing, only synthesize this speaker slot (1-based);\nabsent synthesizes every speaker on this dub track.",
+            "description": "When diarizing, only synthesize this speaker slot (1-based); absent\nsynthesizes every speaker on this dub track.",
             "format": "uint8",
             "maximum": 255,
             "minimum": 0,
@@ -6462,14 +6930,6 @@
               "integer",
               "null"
             ]
-          },
-          "speaker_count": {
-            "default": 0,
-            "description": "Expected number of speakers for diarization (0 = automatic).",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0,
-            "type": "integer"
           },
           "target_language": {
             "allOf": [
@@ -6480,15 +6940,6 @@
             "default": "id",
             "description": "Language the dub speaks: `id` (default) or `en`."
           },
-          "translator_backend": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesTranslator"
-              }
-            ],
-            "default": "opus",
-            "description": "Translation engine: `opus` (default) or `foundation`."
-          },
           "tts_engine": {
             "allOf": [
               {
@@ -6496,7 +6947,7 @@
               }
             ],
             "default": "arbo",
-            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), or `siri` (optional\nmacOS voice)."
+            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), or `siri` (optional macOS\nvoice)."
           },
           "voice": {
             "default": "nina",
@@ -6506,29 +6957,9 @@
         },
         "type": "object"
       },
-      "DubbingResult": {
-        "description": "Speech recognition and synthesis that produce a native dub audio track\nfrom this source's sound. Shares cached recognition and translation\nwith a `subtitles` filter on the same source and language.",
+      "DubbingOptionsResult": {
+        "description": "Dubbing output settings of an Audio Subtitles & Dubbing source.",
         "properties": {
-          "asr_engine": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesAsr"
-              }
-            ],
-            "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default) or `trelis`."
-          },
-          "diarize": {
-            "default": false,
-            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\nroute dubs by speaker slot.",
-            "type": "boolean"
-          },
-          "diarizer_threshold": {
-            "default": 0.45,
-            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
-            "format": "float",
-            "type": "number"
-          },
           "replace_original": {
             "default": false,
             "description": "Replace (mute) the original dialogue in the program mix while the\ndub track plays.",
@@ -6539,17 +6970,8 @@
             "description": "Mix the synthesized speech into a separate native dub audio track.",
             "type": "boolean"
           },
-          "source_language": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesLanguage"
-              }
-            ],
-            "default": "en",
-            "description": "Spoken language in this source's sound: `en` (default) or `id`."
-          },
           "speaker": {
-            "description": "When diarizing, only synthesize this speaker slot (1-based);\nabsent synthesizes every speaker on this dub track.",
+            "description": "When diarizing, only synthesize this speaker slot (1-based); absent\nsynthesizes every speaker on this dub track.",
             "format": "uint8",
             "maximum": 255,
             "minimum": 0,
@@ -6557,14 +6979,6 @@
               "integer",
               "null"
             ]
-          },
-          "speaker_count": {
-            "default": 0,
-            "description": "Expected number of speakers for diarization (0 = automatic).",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0,
-            "type": "integer"
           },
           "target_language": {
             "allOf": [
@@ -6575,15 +6989,6 @@
             "default": "id",
             "description": "Language the dub speaks: `id` (default) or `en`."
           },
-          "translator_backend": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesTranslator"
-              }
-            ],
-            "default": "opus",
-            "description": "Translation engine: `opus` (default) or `foundation`."
-          },
           "tts_engine": {
             "allOf": [
               {
@@ -6591,7 +6996,7 @@
               }
             ],
             "default": "arbo",
-            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), or `siri` (optional\nmacOS voice)."
+            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), or `siri` (optional macOS\nvoice)."
           },
           "voice": {
             "default": "nina",
@@ -6600,22 +7005,16 @@
           }
         },
         "required": [
-          "asr_engine",
-          "translator_backend",
-          "source_language",
           "target_language",
           "tts_engine",
           "voice",
           "separate_track",
-          "replace_original",
-          "diarize",
-          "speaker_count",
-          "diarizer_threshold"
+          "replace_original"
         ],
         "type": "object"
       },
       "DubbingTts": {
-        "description": "Speech synthesis engine for the `dubbing` audio filter.",
+        "description": "Speech synthesis engine for a speech source dubbing output.",
         "oneOf": [
           {
             "const": "arbo",
@@ -8700,6 +9099,75 @@
         ],
         "type": "object"
       },
+      "FaceAvatarFilter": {
+        "description": "Face Avatar Fallback: shows a preset avatar image while no face is found\nin the source, and the live cropped picture whenever YuNet sees a face.",
+        "properties": {
+          "detect_fps": {
+            "default": 8,
+            "description": "Detections per second, 1 to 30.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hold_ms": {
+            "default": 500,
+            "description": "Time to keep the face before switching to the avatar, in milliseconds, 0 to 5000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Avatar image path (absolute, `~/...`, or relative to the setup file) shown while no face is found.",
+            "type": "string"
+          },
+          "threshold": {
+            "default": 0.6,
+            "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "FaceAvatarFilterResult": {
+        "description": "Face Avatar Fallback: shows a preset avatar image while no face is found\nin the source, and the live cropped picture whenever YuNet sees a face.",
+        "properties": {
+          "detect_fps": {
+            "default": 8,
+            "description": "Detections per second, 1 to 30.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hold_ms": {
+            "default": 500,
+            "description": "Time to keep the face before switching to the avatar, in milliseconds, 0 to 5000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Avatar image path (absolute, `~/...`, or relative to the setup file) shown while no face is found.",
+            "type": "string"
+          },
+          "threshold": {
+            "default": 0.6,
+            "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "path",
+          "threshold",
+          "detect_fps",
+          "hold_ms"
+        ],
+        "type": "object"
+      },
       "FaceCropFilter": {
         "description": "A native face-following crop driven by the YuNet detector.",
         "properties": {
@@ -9344,12 +9812,12 @@
           {
             "allOf": [
               {
-                "$ref": "#/components/schemas/MatteFilter"
+                "$ref": "#/components/schemas/BackgroundRemovalFilter"
               }
             ],
             "properties": {
               "kind": {
-                "const": "matte",
+                "const": "background_removal",
                 "type": "string"
               }
             },
@@ -9378,12 +9846,47 @@
           {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SpectrumFilter"
+                "$ref": "#/components/schemas/FaceAvatarFilter"
               }
             ],
             "properties": {
               "kind": {
+                "const": "face_avatar",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpectrumFilter"
+              }
+            ],
+            "description": "Legacy standalone radial spectrum. Use `circle_spectrum` for the\ncombined circular crop and spectrum, or the Audio Spectrum source.",
+            "properties": {
+              "kind": {
                 "const": "spectrum",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CircleSpectrumFilter"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "circle_spectrum",
                 "type": "string"
               }
             },
@@ -9669,12 +10172,12 @@
           {
             "allOf": [
               {
-                "$ref": "#/components/schemas/MatteFilterResult"
+                "$ref": "#/components/schemas/BackgroundRemovalFilterResult"
               }
             ],
             "properties": {
               "kind": {
-                "const": "matte",
+                "const": "background_removal",
                 "type": "string"
               }
             },
@@ -9703,12 +10206,47 @@
           {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SpectrumFilterResult"
+                "$ref": "#/components/schemas/FaceAvatarFilterResult"
               }
             ],
             "properties": {
               "kind": {
+                "const": "face_avatar",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpectrumFilterResult"
+              }
+            ],
+            "description": "Legacy standalone radial spectrum. Use `circle_spectrum` for the\ncombined circular crop and spectrum, or the Audio Spectrum source.",
+            "properties": {
+              "kind": {
                 "const": "spectrum",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CircleSpectrumFilterResult"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "circle_spectrum",
                 "type": "string"
               }
             },
@@ -15119,108 +15657,6 @@
             "default": "side_by_side"
           }
         },
-        "type": "object"
-      },
-      "MatteBackend": {
-        "description": "Person segmentation backend for the native `matte` filter.",
-        "oneOf": [
-          {
-            "const": "pphumanseg",
-            "description": "PP-HumanSeg via tract, bundled and cross-platform legacy fallback.",
-            "type": "string"
-          },
-          {
-            "const": "modnet",
-            "description": "MODNet photographic portrait matting via the realtime ONNX Runtime\nhelper, with a tract fallback (Apache-2.0).",
-            "type": "string"
-          }
-        ]
-      },
-      "MatteFilter": {
-        "description": "A native human matte backed by MODNet (default) or PP-HumanSeg.",
-        "properties": {
-          "backend": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/MatteBackend"
-              }
-            ],
-            "default": "modnet",
-            "description": "Segmentation backend: `modnet` (default; realtime open-weight\nportrait matting through the ONNX Runtime helper, letterboxed 16:9\ncapture) or `pphumanseg` (legacy open-weight fallback through tract)."
-          },
-          "feather": {
-            "default": 0.06,
-            "description": "Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5.",
-            "format": "float",
-            "type": "number"
-          },
-          "fps": {
-            "default": 30,
-            "description": "Detections per second, 1 to 30.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "temporal": {
-            "default": 1.0,
-            "description": "Weight of each new mask in the temporal blend, 0.05 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "threshold": {
-            "default": 0.5,
-            "description": "Person probability threshold, 0.1 to 0.9. Higher values reject\nlow-confidence background halo; 0.5 keeps the raw soft mask.",
-            "format": "float",
-            "type": "number"
-          }
-        },
-        "type": "object"
-      },
-      "MatteFilterResult": {
-        "description": "A native human matte backed by MODNet (default) or PP-HumanSeg.",
-        "properties": {
-          "backend": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/MatteBackend"
-              }
-            ],
-            "default": "modnet",
-            "description": "Segmentation backend: `modnet` (default; realtime open-weight\nportrait matting through the ONNX Runtime helper, letterboxed 16:9\ncapture) or `pphumanseg` (legacy open-weight fallback through tract)."
-          },
-          "feather": {
-            "default": 0.06,
-            "description": "Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5.",
-            "format": "float",
-            "type": "number"
-          },
-          "fps": {
-            "default": 30,
-            "description": "Detections per second, 1 to 30.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "temporal": {
-            "default": 1.0,
-            "description": "Weight of each new mask in the temporal blend, 0.05 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "threshold": {
-            "default": 0.5,
-            "description": "Person probability threshold, 0.1 to 0.9. Higher values reject\nlow-confidence background halo; 0.5 keeps the raw soft mask.",
-            "format": "float",
-            "type": "number"
-          }
-        },
-        "required": [
-          "fps",
-          "temporal",
-          "feather",
-          "threshold",
-          "backend"
-        ],
         "type": "object"
       },
       "MatteLayout": {
@@ -23623,6 +24059,40 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/SpeechSource"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "speech",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AudioSpectrumSource"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "audio_spectrum",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/MediaSource"
               }
             ],
@@ -24185,6 +24655,40 @@
             "properties": {
               "kind": {
                 "const": "subtitles",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpeechSourceResult"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "speech",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AudioSpectrumSourceResult"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "audio_spectrum",
                 "type": "string"
               }
             },
@@ -24768,7 +25272,7 @@
             "type": "boolean"
           },
           "filter": {
-            "description": "Filter id or kind of the pipeline.",
+            "description": "Speech source id or pipeline label.",
             "type": "string"
           },
           "kind": {
@@ -24783,7 +25287,7 @@
             "type": "array"
           },
           "source": {
-            "description": "Audio source id.",
+            "description": "Underlying audio source id.",
             "type": "string"
           }
         },
@@ -24816,6 +25320,174 @@
           "start_ms",
           "end_ms",
           "text"
+        ],
+        "type": "object"
+      },
+      "SpeechSource": {
+        "description": "Audio Subtitles & Dubbing: captions and dubbing for an existing audio\nsource, sharing recognition, translation and diarization. It appears in\nthe Audio Mixer and is selectable by a `subtitles` textbox source.",
+        "properties": {
+          "asr_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesAsr"
+              }
+            ],
+            "default": "whisper",
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20 languages\nincluding Indonesian, slower to load)."
+          },
+          "diarize": {
+            "default": false,
+            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\npublish per-speaker caption keys (`caption.<source>.s<N>.<lang>`).",
+            "type": "boolean"
+          },
+          "diarizer_threshold": {
+            "default": 0.45,
+            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
+            "format": "float",
+            "type": "number"
+          },
+          "dubbing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DubbingOptions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Enable synthesized dubbing into the native dub bus and track."
+          },
+          "source": {
+            "description": "Existing audio source whose sound is captioned and dubbed.",
+            "type": "string"
+          },
+          "source_language": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesLanguage"
+              }
+            ],
+            "default": "en",
+            "description": "Spoken language in the audio source: `en` (default) or `id`."
+          },
+          "speaker_count": {
+            "default": 0,
+            "description": "Expected number of speakers for diarization (0 = automatic).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subtitles": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesOptions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Enable live captions, timed cues and subtitle embedding/sidecars."
+          },
+          "translator_backend": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesTranslator"
+              }
+            ],
+            "default": "opus",
+            "description": "Translation engine: `opus` (default; local OPUS-MT) or\n`foundation` (Apple Foundation Models, macOS 26+ with Apple\nIntelligence, slower but cleaner)."
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "SpeechSourceResult": {
+        "description": "Audio Subtitles & Dubbing: captions and dubbing for an existing audio\nsource, sharing recognition, translation and diarization. It appears in\nthe Audio Mixer and is selectable by a `subtitles` textbox source.",
+        "properties": {
+          "asr_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesAsr"
+              }
+            ],
+            "default": "whisper",
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20 languages\nincluding Indonesian, slower to load)."
+          },
+          "diarize": {
+            "default": false,
+            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\npublish per-speaker caption keys (`caption.<source>.s<N>.<lang>`).",
+            "type": "boolean"
+          },
+          "diarizer_threshold": {
+            "default": 0.45,
+            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
+            "format": "float",
+            "type": "number"
+          },
+          "dubbing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DubbingOptionsResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Enable synthesized dubbing into the native dub bus and track."
+          },
+          "source": {
+            "description": "Existing audio source whose sound is captioned and dubbed.",
+            "type": "string"
+          },
+          "source_language": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesLanguage"
+              }
+            ],
+            "default": "en",
+            "description": "Spoken language in the audio source: `en` (default) or `id`."
+          },
+          "speaker_count": {
+            "default": 0,
+            "description": "Expected number of speakers for diarization (0 = automatic).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subtitles": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesOptionsResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Enable live captions, timed cues and subtitle embedding/sidecars."
+          },
+          "translator_backend": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesTranslator"
+              }
+            ],
+            "default": "opus",
+            "description": "Translation engine: `opus` (default; local OPUS-MT) or\n`foundation` (Apple Foundation Models, macOS 26+ with Apple\nIntelligence, slower but cleaner)."
+          }
+        },
+        "required": [
+          "source",
+          "asr_engine",
+          "translator_backend",
+          "source_language",
+          "diarize",
+          "speaker_count",
+          "diarizer_threshold"
         ],
         "type": "object"
       },
@@ -26984,79 +27656,8 @@
         ],
         "type": "object"
       },
-      "Subtitles": {
-        "description": "Live captions from this source's sound: native speech recognition and\noptional translation publish timed cues and live text to the program's\n`caption.<source>.en` and `caption.<source>.id` data keys. The audio\nitself passes through unchanged.",
-        "properties": {
-          "asr_engine": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesAsr"
-              }
-            ],
-            "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20\nlanguages including Indonesian, slower to load)."
-          },
-          "diarize": {
-            "default": false,
-            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\npublish per-speaker caption keys (`caption.<source>.s<N>.<lang>`).",
-            "type": "boolean"
-          },
-          "diarizer_threshold": {
-            "default": 0.45,
-            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
-            "format": "float",
-            "type": "number"
-          },
-          "embed_container": {
-            "default": false,
-            "description": "Embed subtitle cues in the recording container and stream where\nthe protocol or container supports a timed-text track.",
-            "type": "boolean"
-          },
-          "embed_file": {
-            "default": false,
-            "description": "Write a subtitle sidecar file (for example `.srt`) alongside\neach recording file.",
-            "type": "boolean"
-          },
-          "source_language": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesLanguage"
-              }
-            ],
-            "default": "en",
-            "description": "Spoken language in this source's sound: `en` (default) or `id`."
-          },
-          "speaker_count": {
-            "default": 0,
-            "description": "Expected number of speakers for diarization (0 = automatic).",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "target_language": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesTargetLanguage"
-              }
-            ],
-            "default": "id",
-            "description": "Language the captions are translated into: `id` (default), `en`, or\n`none` to show only the original-language captions without a translator backend."
-          },
-          "translator_backend": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesTranslator"
-              }
-            ],
-            "default": "opus",
-            "description": "Translation engine: `opus` (default; local OPUS-MT) or\n`foundation` (Apple Foundation Models, macOS 26+ with Apple\nIntelligence, slower but cleaner)."
-          }
-        },
-        "type": "object"
-      },
       "SubtitlesAsr": {
-        "description": "Speech-to-text engine for the `subtitles` audio filter.",
+        "description": "Speech-to-text engine for a speech source.",
         "oneOf": [
           {
             "const": "whisper",
@@ -27071,62 +27672,25 @@
         ]
       },
       "SubtitlesLanguage": {
-        "description": "Spoken or caption language for the `subtitles` audio filter.",
+        "description": "Spoken or caption language for a speech source.",
         "enum": [
           "en",
           "id"
         ],
         "type": "string"
       },
-      "SubtitlesResult": {
-        "description": "Live captions from this source's sound: native speech recognition and\noptional translation publish timed cues and live text to the program's\n`caption.<source>.en` and `caption.<source>.id` data keys. The audio\nitself passes through unchanged.",
+      "SubtitlesOptions": {
+        "description": "Caption output settings of an Audio Subtitles & Dubbing source.",
         "properties": {
-          "asr_engine": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesAsr"
-              }
-            ],
-            "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20\nlanguages including Indonesian, slower to load)."
-          },
-          "diarize": {
-            "default": false,
-            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\npublish per-speaker caption keys (`caption.<source>.s<N>.<lang>`).",
-            "type": "boolean"
-          },
-          "diarizer_threshold": {
-            "default": 0.45,
-            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
-            "format": "float",
-            "type": "number"
-          },
           "embed_container": {
             "default": false,
-            "description": "Embed subtitle cues in the recording container and stream where\nthe protocol or container supports a timed-text track.",
+            "description": "Embed subtitle cues in the recording container and stream where the\nprotocol or container supports a timed-text track.",
             "type": "boolean"
           },
           "embed_file": {
             "default": false,
-            "description": "Write a subtitle sidecar file (for example `.srt`) alongside\neach recording file.",
+            "description": "Write a subtitle sidecar file (for example `.srt`) alongside each\nrecording file.",
             "type": "boolean"
-          },
-          "source_language": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SubtitlesLanguage"
-              }
-            ],
-            "default": "en",
-            "description": "Spoken language in this source's sound: `en` (default) or `id`."
-          },
-          "speaker_count": {
-            "default": 0,
-            "description": "Expected number of speakers for diarization (0 = automatic).",
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0,
-            "type": "integer"
           },
           "target_language": {
             "allOf": [
@@ -27135,28 +27699,38 @@
               }
             ],
             "default": "id",
-            "description": "Language the captions are translated into: `id` (default), `en`, or\n`none` to show only the original-language captions without a translator backend."
+            "description": "Language the captions are translated into: `id` (default), `en`, or\n`none` to show only the original-language captions without a\ntranslator backend."
+          }
+        },
+        "type": "object"
+      },
+      "SubtitlesOptionsResult": {
+        "description": "Caption output settings of an Audio Subtitles & Dubbing source.",
+        "properties": {
+          "embed_container": {
+            "default": false,
+            "description": "Embed subtitle cues in the recording container and stream where the\nprotocol or container supports a timed-text track.",
+            "type": "boolean"
           },
-          "translator_backend": {
+          "embed_file": {
+            "default": false,
+            "description": "Write a subtitle sidecar file (for example `.srt`) alongside each\nrecording file.",
+            "type": "boolean"
+          },
+          "target_language": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SubtitlesTranslator"
+                "$ref": "#/components/schemas/SubtitlesTargetLanguage"
               }
             ],
-            "default": "opus",
-            "description": "Translation engine: `opus` (default; local OPUS-MT) or\n`foundation` (Apple Foundation Models, macOS 26+ with Apple\nIntelligence, slower but cleaner)."
+            "default": "id",
+            "description": "Language the captions are translated into: `id` (default), `en`, or\n`none` to show only the original-language captions without a\ntranslator backend."
           }
         },
         "required": [
-          "asr_engine",
-          "translator_backend",
-          "source_language",
           "target_language",
           "embed_container",
-          "embed_file",
-          "diarize",
-          "speaker_count",
-          "diarizer_threshold"
+          "embed_file"
         ],
         "type": "object"
       },
@@ -27189,11 +27763,6 @@
               }
             ],
             "default": "#ffffff"
-          },
-          "filter": {
-            "default": "subtitles",
-            "description": "The filter id (or `subtitles` when unnamed) of that source's\nsubtitle pipeline.",
-            "type": "string"
           },
           "font": {
             "default": "Helvetica Neue",
@@ -27264,7 +27833,7 @@
           },
           "source": {
             "default": "",
-            "description": "The audio source whose `subtitles` audio filter provides the cues.",
+            "description": "The Audio Subtitles & Dubbing source whose subtitles provide the cues.",
             "type": "string"
           },
           "speaker": {
@@ -27337,11 +27906,6 @@
             ],
             "default": "#ffffff"
           },
-          "filter": {
-            "default": "subtitles",
-            "description": "The filter id (or `subtitles` when unnamed) of that source's\nsubtitle pipeline.",
-            "type": "string"
-          },
           "font": {
             "default": "Helvetica Neue",
             "description": "A font family installed on this Mac, like \"Helvetica Neue\" or \"Menlo\".",
@@ -27411,7 +27975,7 @@
           },
           "source": {
             "default": "",
-            "description": "The audio source whose `subtitles` audio filter provides the cues.",
+            "description": "The Audio Subtitles & Dubbing source whose subtitles provide the cues.",
             "type": "string"
           },
           "speaker": {
@@ -27454,7 +28018,6 @@
         },
         "required": [
           "source",
-          "filter",
           "language",
           "font",
           "size",
@@ -27468,7 +28031,7 @@
         "type": "object"
       },
       "SubtitlesTargetLanguage": {
-        "description": "Target language for the subtitles audio filter; none disables\ntranslation and the translator backend.",
+        "description": "Language captions are translated into for a speech source subtitles output; none disables translation and the translator backend.",
         "oneOf": [
           {
             "enum": [
@@ -27485,7 +28048,7 @@
         ]
       },
       "SubtitlesTranslator": {
-        "description": "Translation engine for the `subtitles` audio filter.",
+        "description": "Translation engine for a speech source.",
         "oneOf": [
           {
             "const": "opus",

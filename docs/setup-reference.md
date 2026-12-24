@@ -892,9 +892,11 @@ Plus one of these, chosen by its tag:
 - `kind = "shape_mask"`: [ShapeMask](#shapemask)
 - `kind = "gradient_mask"`: [GradientMask](#gradientmask)
 - `kind = "source_mask"`: [SourceMask](#sourcemask)
-- `kind = "matte"`: [MatteFilter](#mattefilter)
+- `kind = "background_removal"`: [BackgroundRemovalFilter](#backgroundremovalfilter)
 - `kind = "face_crop"`: [FaceCropFilter](#facecropfilter)
-- `kind = "spectrum"`: [SpectrumFilter](#spectrumfilter)
+- `kind = "face_avatar"`: [FaceAvatarFilter](#faceavatarfilter)
+- `kind = "spectrum"`: [SpectrumFilter](#spectrumfilter) Legacy standalone radial spectrum. Use `circle_spectrum` for the combined circular crop and spectrum, or the Audio Spectrum source.
+- `kind = "circle_spectrum"`: [CircleSpectrumFilter](#circlespectrumfilter)
 - `kind = "shader"`: [ShaderFilter](#shaderfilter)
 
 ## ColorCorrection
@@ -1217,21 +1219,21 @@ One of:
 - `"cover"`: Covers the picture, keeping its shape; its overflow is cut off.
 - `"none"`: Pixel for pixel, at its own size.
 
-## MatteFilter
+## BackgroundRemovalFilter
 
-A native human matte backed by MODNet (default) or PP-HumanSeg.
+Background Removal: a native human matte backed by MODNet (default) or PP-HumanSeg. Older setups using `kind = "matte"` still load.
 
 | Field | Type | Description |
 |---|---|---|
-| `backend` | [MatteBackend](#mattebackend) | Segmentation backend: `modnet` (default; realtime open-weight portrait matting through the ONNX Runtime helper, letterboxed 16:9 capture) or `pphumanseg` (legacy open-weight fallback through tract). Default `"modnet"`. |
+| `backend` | [BackgroundRemovalBackend](#backgroundremovalbackend) | Segmentation backend: `modnet` (default; realtime open-weight portrait matting through the ONNX Runtime helper, letterboxed 16:9 capture) or `pphumanseg` (legacy open-weight fallback through tract). Default `"modnet"`. |
 | `feather` | number | Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5. Default `0.06`. |
 | `fps` | integer | Detections per second, 1 to 30. Default `30`. |
 | `temporal` | number | Weight of each new mask in the temporal blend, 0.05 to 1.0. Default `1.0`. |
 | `threshold` | number | Person probability threshold, 0.1 to 0.9. Higher values reject low-confidence background halo; 0.5 keeps the raw soft mask. Default `0.5`. |
 
-## MatteBackend
+## BackgroundRemovalBackend
 
-Person segmentation backend for the native `matte` filter.
+Person segmentation backend for the native Background Removal filter.
 
 One of:
 
@@ -1262,6 +1264,17 @@ One of:
 - `"standing"`: Responsive follow for a standing or moving speaker: small movements ease in under a second and larger movements are tracked quickly.
 - `"locked"`: Keep the first crop once a face is found; the crop stays still even if the face moves or is lost.
 
+## FaceAvatarFilter
+
+Face Avatar Fallback: shows a preset avatar image while no face is found in the source, and the live cropped picture whenever YuNet sees a face.
+
+| Field | Type | Description |
+|---|---|---|
+| `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
+| `hold_ms` | integer | Time to keep the face before switching to the avatar, in milliseconds, 0 to 5000. Default `500`. |
+| `path` (required) | string | Avatar image path (absolute, `~/...`, or relative to the setup file) shown while no face is found. |
+| `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
+
 ## SpectrumFilter
 
 A live circular audio spectrum drawn from the mixer's FFT bands, overlaid on the source's picture. On a transparent colour source only the bars show; on a camera or face crop the picture stays beneath them.
@@ -1278,6 +1291,24 @@ A live circular audio spectrum drawn from the mixer's FFT bands, overlaid on the
 | `inner_radius` | number | Radius of the transparent centre hole, as a fraction of half the smaller side, 0.05 to 0.95. Default `0.55`. |
 | `opacity` | number | Overall opacity, 0.0 to 1.0. Default `1.0`. |
 | `rotation` | number | Rotation of the first bar in degrees clockwise. Default `0.0`. |
+
+## CircleSpectrumFilter
+
+Circle & Spectrum: crops the source picture to an aspect-correct circle and optionally draws the live circular audio spectrum around it.
+
+| Field | Type | Description |
+|---|---|---|
+| `audio_source` | string | Source id whose audio drives the bars, or "program" for the program mix. Default `"program"`. |
+| `bar_length` | number | Length of the longest bar as a fraction of the space outside the circle, 0.0 to 1.0. Default `0.42`. |
+| `bar_width` | number | Angular width of each bar as a fraction of its slot, 0.05 to 1.0. Default `0.58`. |
+| `bars` | integer | Number of radial bars, 8 to 128. Default `48`. |
+| `color_high` | [Color](#color) | Colour at the bar tips. Default `"#b388ff"`. |
+| `color_low` | [Color](#color) | Colour near the inner ring. Default `"#6cc5ff"`. |
+| `glow` | number | Brightness of the inner ring glow, 0.0 to 1.0. Default `0.5`. |
+| `opacity` | number | Overall opacity, 0.0 to 1.0. Default `1.0`. |
+| `radius` | number | Circle radius and inner edge of the bars, as a fraction of half the smaller side, 0.05 to 0.95. Default `0.74`. |
+| `rotation` | number | Rotation of the first bar in degrees clockwise. Default `0.0`. |
+| `spectrum` | boolean | Draw the spectrum bars and ring glow around the circle. Set false for only the circular picture crop. Default `true`. |
 
 ## ShaderFilter
 
@@ -1444,6 +1475,8 @@ Plus one of these, chosen by its tag:
 - `kind = "slideshow"`: [SlideshowSource](#slideshowsource)
 - `kind = "text"`: [TextSource](#textsource)
 - `kind = "subtitles"`: [SubtitlesSource](#subtitlessource)
+- `kind = "speech"`: [SpeechSource](#speechsource)
+- `kind = "audio_spectrum"`: [AudioSpectrumSource](#audiospectrumsource)
 - `kind = "media"`: [MediaSource](#mediasource)
 - `kind = "browser"`: [BrowserSource](#browsersource)
 - `kind = "chat"`: [ChatSource](#chatsource)
@@ -1496,8 +1529,6 @@ Plus one of these, chosen by its tag:
 - `kind = "expander"`: [Expander](#expander)
 - `kind = "upward_compressor"`: [UpwardCompressor](#upwardcompressor)
 - `kind = "equalizer"`: [Equalizer](#equalizer)
-- `kind = "subtitles"`: [Subtitles](#subtitles)
-- `kind = "dubbing"`: [Dubbing](#dubbing)
 
 ## Gain
 
@@ -1597,84 +1628,6 @@ Turns the lows, mids and highs up or down (OBS's 3-Band Equalizer). The bands me
 | `high_db` | number | −20 to 20 dB above 4 kHz. Default `0.0`. |
 | `low_db` | number | −20 to 20 dB below 250 Hz. Default `0.0`. |
 | `mid_db` | number | −20 to 20 dB from 250 Hz to 4 kHz. Default `0.0`. |
-
-## Subtitles
-
-Live captions from this source's sound: native speech recognition and optional translation publish timed cues and live text to the program's `caption.<source>.en` and `caption.<source>.id` data keys. The audio itself passes through unchanged.
-
-| Field | Type | Description |
-|---|---|---|
-| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). Default `"whisper"`. |
-| `diarize` | boolean | Identify speakers on a shared microphone with ECAPA embeddings and publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`). Default `false`. |
-| `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
-| `embed_container` | boolean | Embed subtitle cues in the recording container and stream where the protocol or container supports a timed-text track. Default `false`. |
-| `embed_file` | boolean | Write a subtitle sidecar file (for example `.srt`) alongside each recording file. Default `false`. |
-| `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in this source's sound: `en` (default) or `id`. Default `"en"`. |
-| `speaker_count` | integer | Expected number of speakers for diarization (0 = automatic). Default `0`. Max 255. |
-| `target_language` | [SubtitlesTargetLanguage](#subtitlestargetlanguage) | Language the captions are translated into: `id` (default), `en`, or `none` to show only the original-language captions without a translator backend. Default `"id"`. |
-| `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence, slower but cleaner). Default `"opus"`. |
-
-## SubtitlesAsr
-
-Speech-to-text engine for the `subtitles` audio filter.
-
-One of:
-
-- `"whisper"`: Local whisper.cpp `small.en` (fast, default).
-- `"trelis"`: Trelis streaming-transcription-1 (20 languages, slow model load).
-
-## SubtitlesLanguage
-
-Spoken or caption language for the `subtitles` audio filter.
-
-One of: `"en"`, `"id"`.
-
-## SubtitlesTargetLanguage
-
-Target language for the subtitles audio filter; none disables translation and the translator backend.
-
-One of:
-
-- `"en"` \| `"id"`
-- `"none"`: Do not translate: original-language captions only, no translator backend loaded.
-
-## SubtitlesTranslator
-
-Translation engine for the `subtitles` audio filter.
-
-One of:
-
-- `"opus"`: Local OPUS-MT (fast, default).
-- `"foundation"`: Apple Foundation Models (macOS 26+, slower, cleaner).
-
-## Dubbing
-
-Speech recognition and synthesis that produce a native dub audio track from this source's sound. Shares cached recognition and translation with a `subtitles` filter on the same source and language.
-
-| Field | Type | Description |
-|---|---|---|
-| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default) or `trelis`. Default `"whisper"`. |
-| `diarize` | boolean | Identify speakers on a shared microphone with ECAPA embeddings and route dubs by speaker slot. Default `false`. |
-| `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
-| `replace_original` | boolean | Replace (mute) the original dialogue in the program mix while the dub track plays. Default `false`. |
-| `separate_track` | boolean | Mix the synthesized speech into a separate native dub audio track. Default `true`. |
-| `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in this source's sound: `en` (default) or `id`. Default `"en"`. |
-| `speaker` | integer (optional) | When diarizing, only synthesize this speaker slot (1-based); absent synthesizes every speaker on this dub track. Max 255. |
-| `speaker_count` | integer | Expected number of speakers for diarization (0 = automatic). Default `0`. Max 255. |
-| `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the dub speaks: `id` (default) or `en`. Default `"id"`. |
-| `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default) or `foundation`. Default `"opus"`. |
-| `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), or `siri` (optional macOS voice). Default `"arbo"`. |
-| `voice` | string | Voice name for the selected synthesis engine, such as `nina` or `omar` for ArboTTS. Default `"nina"`. |
-
-## DubbingTts
-
-Speech synthesis engine for the `dubbing` audio filter.
-
-One of:
-
-- `"arbo"`: Local open-weight ArboTTS (default).
-- `"say"`: Optional macOS `say` voice adapter.
-- `"siri"`: Optional macOS Siri voice adapter.
 
 ## SourceEncoder
 
@@ -1813,7 +1766,6 @@ Live caption textbox: shows one subtitle pipeline's active cue in a chosen langu
 | `align` | [TextAlign](#textalign) |  Default `"left"`. |
 | `background` | [Color](#color) (optional) | A colour behind the text box. |
 | `color` | [Color](#color) |  Default `"#ffffff"`. |
-| `filter` | string | The filter id (or `subtitles` when unnamed) of that source's subtitle pipeline. Default `"subtitles"`. |
 | `font` | string | A font family installed on this Mac, like "Helvetica Neue" or "Menlo". Default `"Helvetica Neue"`. |
 | `height` | integer (optional) | A fixed height in pixels; defaults to 120 for a subtitle textbox. Default `120`. |
 | `italic` | boolean |  Default `false`. |
@@ -1823,11 +1775,133 @@ Live caption textbox: shows one subtitle pipeline's active cue in a chosen langu
 | `padding` | integer | Space around the text, in pixels. Default `0`. |
 | `shadow` | [TextShadow](#textshadow) (optional) | |
 | `size` | number | Font size in pixels. Default `72.0`. |
-| `source` | string | The audio source whose `subtitles` audio filter provides the cues. Default `""`. |
+| `source` | string | The Audio Subtitles & Dubbing source whose subtitles provide the cues. Default `""`. |
 | `speaker` | integer (optional) | Speaker slot (1-based) for a diarized shared-microphone pipeline; absent shows the mixed microphone key. Max 255. |
 | `weight` | integer | 100 (thin) to 900 (black); 400 is regular, 700 bold. Default `400`. Max 65535. |
 | `width` | integer (optional) | A fixed width in pixels; defaults to 960 for a subtitle textbox. Default `960`. |
 | `wrap_width` | integer (optional) | Wrap lines at this width in pixels; otherwise each line of the text is one line. |
+
+## SubtitlesLanguage
+
+Spoken or caption language for a speech source.
+
+One of: `"en"`, `"id"`.
+
+## SpeechSource
+
+Audio Subtitles & Dubbing: captions and dubbing for an existing audio source, sharing recognition, translation and diarization. It appears in the Audio Mixer and is selectable by a `subtitles` textbox source.
+
+| Field | Type | Description |
+|---|---|---|
+| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). Default `"whisper"`. |
+| `diarize` | boolean | Identify speakers on a shared microphone with ECAPA embeddings and publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`). Default `false`. |
+| `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
+| `dubbing` | [DubbingOptions](#dubbingoptions) (optional) | Enable synthesized dubbing into the native dub bus and track. |
+| `source` (required) | string | Existing audio source whose sound is captioned and dubbed. |
+| `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in the audio source: `en` (default) or `id`. Default `"en"`. |
+| `speaker_count` | integer | Expected number of speakers for diarization (0 = automatic). Default `0`. Max 255. |
+| `subtitles` | [SubtitlesOptions](#subtitlesoptions) (optional) | Enable live captions, timed cues and subtitle embedding/sidecars. |
+| `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence, slower but cleaner). Default `"opus"`. |
+
+## SubtitlesAsr
+
+Speech-to-text engine for a speech source.
+
+One of:
+
+- `"whisper"`: Local whisper.cpp `small.en` (fast, default).
+- `"trelis"`: Trelis streaming-transcription-1 (20 languages, slow model load).
+
+## DubbingOptions
+
+Dubbing output settings of an Audio Subtitles & Dubbing source.
+
+| Field | Type | Description |
+|---|---|---|
+| `replace_original` | boolean | Replace (mute) the original dialogue in the program mix while the dub track plays. Default `false`. |
+| `separate_track` | boolean | Mix the synthesized speech into a separate native dub audio track. Default `true`. |
+| `speaker` | integer (optional) | When diarizing, only synthesize this speaker slot (1-based); absent synthesizes every speaker on this dub track. Max 255. |
+| `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the dub speaks: `id` (default) or `en`. Default `"id"`. |
+| `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), or `siri` (optional macOS voice). Default `"arbo"`. |
+| `voice` | string | Voice name for the selected synthesis engine, such as `nina` or `omar` for ArboTTS. Default `"nina"`. |
+
+## DubbingTts
+
+Speech synthesis engine for a speech source dubbing output.
+
+One of:
+
+- `"arbo"`: Local open-weight ArboTTS (default).
+- `"say"`: Optional macOS `say` voice adapter.
+- `"siri"`: Optional macOS Siri voice adapter.
+
+## SubtitlesOptions
+
+Caption output settings of an Audio Subtitles & Dubbing source.
+
+| Field | Type | Description |
+|---|---|---|
+| `embed_container` | boolean | Embed subtitle cues in the recording container and stream where the protocol or container supports a timed-text track. Default `false`. |
+| `embed_file` | boolean | Write a subtitle sidecar file (for example `.srt`) alongside each recording file. Default `false`. |
+| `target_language` | [SubtitlesTargetLanguage](#subtitlestargetlanguage) | Language the captions are translated into: `id` (default), `en`, or `none` to show only the original-language captions without a translator backend. Default `"id"`. |
+
+## SubtitlesTargetLanguage
+
+Language captions are translated into for a speech source subtitles output; none disables translation and the translator backend.
+
+One of:
+
+- `"en"` \| `"id"`
+- `"none"`: Do not translate: original-language captions only, no translator backend loaded.
+
+## SubtitlesTranslator
+
+Translation engine for a speech source.
+
+One of:
+
+- `"opus"`: Local OPUS-MT (fast, default).
+- `"foundation"`: Apple Foundation Models (macOS 26+, slower, cleaner).
+
+## AudioSpectrumSource
+
+A live audio spectrum visualizer source. It selects an audio source (or "program") and draws an array of spectrum layers on a transparent picture, for example bars, a mirrored equalizer, a wave, or a circular ring.
+
+| Field | Type | Description |
+|---|---|---|
+| `audio_source` | string | Source id whose audio drives the visualizer, or "program" for the program mix. Default `"program"`. |
+| `height` | integer (optional) | |
+| `spectra` | list of [AudioSpectrumOption](#audiospectrumoption) | Spectrum layers to draw, in order. Default `[{"bar_length": 0.75, "bar_width": 0.58, "bars": 48, "color_high": "#b388ff", "color_low": "#6cc5ff", "glow": 0.5, "inner_radius": 0.55, "opacity": 1.0, "rotation": 0.0, "style": "bars"}]`. |
+| `width` | integer (optional) | Size in pixels; the canvas size if absent. |
+
+## AudioSpectrumOption
+
+One spectrum layer drawn by an Audio Spectrum source.
+
+| Field | Type | Description |
+|---|---|---|
+| `bar_length` | number | Longest bar/layer extent as a fraction of the usable height or radius, 0.0 to 1.0. Default `0.75`. |
+| `bar_width` | number | Bar width or wave thickness as a fraction of its slot, 0.05 to 1.0. Default `0.58`. |
+| `bars` | integer | Number of bars/bands, 8 to 128. Default `48`. |
+| `color_high` | [Color](#color) | Colour at the tips or far edge. Default `"#b388ff"`. |
+| `color_low` | [Color](#color) | Colour at the base or inner edge. Default `"#6cc5ff"`. |
+| `glow` | number | Brightness of the inner ring glow for circular style, 0.0 to 1.0. Default `0.5`. |
+| `inner_radius` | number | Radius of the inner hole for circular style, as a fraction of half the smaller side, 0.05 to 0.95. Default `0.55`. |
+| `opacity` | number | Overall opacity, 0.0 to 1.0. Default `1.0`. |
+| `rotation` | number | Rotation of the first bar for circular style, in degrees clockwise. Default `0.0`. |
+| `style` | [AudioSpectrumStyle](#audiospectrumstyle) | How the bands are drawn: bars (bottom-up columns), mirrored (around the centre), horizontal (left-to-right rows), wave (smooth line), or circular (radial ring). Default `"bars"`. |
+
+## AudioSpectrumStyle
+
+How one Audio Spectrum layer draws the live bands.
+
+One of:
+
+- `"bars"`: Vertical bars rising from the bottom edge.
+- `"mirrored"`: Vertical bars mirrored above and below the centre line.
+- `"horizontal"`: Horizontal bars growing from the left edge, one row per band.
+- `"wave"`: A smooth waveform-like line across the width.
+- `"circular"`: Radial bars around a circular ring.
 
 ## MediaSource
 

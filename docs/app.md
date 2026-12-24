@@ -160,8 +160,8 @@ finds everything where they expect it (`ui/ui/app.js`):
   (`scenes.js`), Sources (`sources.js`: eye, lock and ISO per row; OBS's
   right-click menu with Order, Transform, Show/Hide Transition, Scale
   Filtering, Blending Mode, Record ISO File, Lock, Filters, Properties),
-  Audio Mixer (`mixer.js`: audio-only sources, which play in every
-  scene, and the sources with sound the scene on air or in preview shows;
+  Audio Mixer (`mixer.js`: audio-only sources without `follow_scene`, which play in every
+  scene, and the sources with sound the scene on air or in preview shows; `follow_scene` audio-only sources appear only while the scene shows them;
   meters drawn outside Preact, so levels never re-render anything), Scene Transitions (`transitions.js`) and Controls
   (`controls-dock.js`: Start Streaming, Start Recording with marker and
   split while recording, Studio Mode, Settings, Exit).

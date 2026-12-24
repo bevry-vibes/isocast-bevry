@@ -74,9 +74,9 @@ appears in a parent. ISO files keep the unfiltered source picture unless
 | Advanced Masks plugin: source masks (a source or scene as the mask) | `source_mask`, by luminance, alpha or one channel, with threshold and softness (done, #115) |
 | Advanced Masks plugin: image masks | `image_mask` (the plugin's image masks aren't imported; add one with the file) |
 | Advanced Masks plugin: adjustment masks, BSM alpha wipe, squircle/superformula, custom channel mix | not built; import leaves them out with a note |
-| Audio spectrum ring (Bevry fork extension) | `spectrum` filter reads live mixer FFT bands; see [Setup reference](setup-reference.md#spectrumfilter) |
-| Face-following auto-crop (Bevry fork extension) | `face_crop` filter uses the bundled MIT YuNet detector, easing and hold; see [Setup reference](setup-reference.md#facecropfilter) |
-| Human background matte (Bevry fork extension) | `matte` filter uses the bundled Apache-2.0 PP-HumanSeg model with temporal blend and feather; see [Setup reference](setup-reference.md#mattefilter) |
+| Circle & Spectrum (Bevry fork extension) | `circle_spectrum` filter combines aspect-correct circular cropping with an optional live mixer FFT ring (`spectrum = false` disables the ring); legacy `spectrum` still loads. Audio Spectrum source (`audio_spectrum`) renders arrays of bars/mirrored/horizontal/wave/circular layers. |
+| Face-following auto-crop (Bevry fork extension) | `face_crop` filter uses the bundled MIT YuNet detector, easing and hold; see [Setup reference](setup-reference.md#facecropfilter). Face Avatar Fallback (`face_avatar`) shows a preset avatar when no face is found and shares face-found state along the ordered filter chain. |
+| Background Removal (Bevry fork extension) | `background_removal` filter (renamed from `matte`; legacy alias loads) uses the bundled Apache-2.0 MODNet/PP-HumanSeg models with temporal blend and feather; see [Setup reference](setup-reference.md#backgroundremovalfilter) |
 
 Mask filters stack: each one's `combine` (`intersect`, `add`,
 `subtract`) says how it joins the masks before it, and their numbers

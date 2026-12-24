@@ -8,7 +8,10 @@ root="$PWD"
 app_target="${ISOCAST_APP_TARGET:-isocast-rune}" # Native default; one-line UI switch.
 identity="${ISOCAST_SIGN_IDENTITY:-Developer ID Application: Ryan Vogel (9G68SMNHEU)}"
 keychain="${ISOCAST_SIGN_KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}"
-target="${CARGO_TARGET_DIR:-$root/target}"
+cargo_config="${CARGO_HOME:-$HOME/.cargo}/config.toml"
+config_target="$(sed -n 's/^[[:space:]]*target-dir[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$cargo_config" 2>/dev/null | head -1)"
+case "$config_target" in "~/"*) config_target="$HOME/${config_target#\~/}" ;; esac
+target="${CARGO_TARGET_DIR:-${config_target:-$root/target}}"
 dry_run=0
 ad_hoc=0
 draft=0
