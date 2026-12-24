@@ -13,10 +13,42 @@ files = ["../../samples/genesis-reading-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
-  { id = "circle-spectrum", kind = "circle_spectrum", audio_source = "reading", radius = 0.74, spectrum = true, bars = 64, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.95 },
+  { id = "floating-face", kind = "floating_face", avatar = "../../samples/avatar.jpeg", face_detection = true, face_model = "builtin", face_lookup = true, face_crop = true, fallback_avatar = true, mode = "sitting", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, deadband = 0.03, hold_ms = 500, circle_crop = true, radius = 0.74, border = true, border_width = 0.025, border_color = "#ffffff", spectrum = true, audio_source = "reading", bars = 64, bar_length = 0.7, bar_width = 0.55, rotation = 0.0, glow = 0.8, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.95 },
 ]
+
+[[sources]]
+id = "floating-source"
+name = "Floating Face Source"
+kind = "floating_face"
+source = "reading"
+avatar = "../../samples/avatar.jpeg"
+face_detection = true
+face_model = "builtin"
+face_lookup = true
+face_crop = true
+fallback_avatar = true
+mode = "sitting"
+face_fraction = 0.62
+threshold = 0.6
+detect_fps = 8
+smoothing = 0.12
+deadband = 0.03
+hold_ms = 500
+circle_crop = true
+radius = 0.74
+border = true
+border_width = 0.025
+border_color = "#ffffff"
+spectrum = true
+audio_source = "reading"
+bars = 48
+bar_length = 0.7
+bar_width = 0.58
+rotation = 0.0
+glow = 0.6
+color_low = "#8ef5c5"
+color_high = "#ffcf6c"
+opacity = 0.95
 
 [[sources]]
 id = "reading-speech"
@@ -87,6 +119,7 @@ name = "Floating Face Circle"
 items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
   { id = "speaker-circle", source = "reading", rect = { x = 1210, y = 380, width = 700, height = 700 }, fit = "cover" },
+  { id = "speaker-floating-source", source = "floating-source", rect = { x = 360, y = 200, width = 460, height = 460 }, fit = "none" },
   { id = "caption-en-item", source = "caption-en", rect = { x = 80, y = 820, width = 1100, height = 64 }, fit = "scale_down" },
   { id = "caption-id-item", source = "caption-id", rect = { x = 80, y = 896, width = 1100, height = 64 }, fit = "scale_down" },
 ]

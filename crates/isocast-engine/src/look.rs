@@ -910,7 +910,7 @@ fn judge_pictures(setup: &Setup, seen: &[Seen<'_>], canvas: [f32; 2], found: &mu
         let keyed = own.item.video_source().is_some_and(|id| {
             setup
                 .source(id)
-                .is_some_and(|source| source.filters.iter().any(|filter| filter.enabled))
+                .is_some_and(|source| !crate::filter::enabled_source_filters(source).is_empty())
         });
         let is_text = matches!(kind, Some(SourceKind::Text(_)))
             || matches!(

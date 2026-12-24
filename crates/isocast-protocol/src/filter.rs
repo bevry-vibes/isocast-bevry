@@ -1237,6 +1237,211 @@ impl Check for FaceAvatarFilter {
     }
 }
 
+/// Which detector/descriptor model a Floating Face filter or source uses
+/// for face detection and Face Lookup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceModel {
+    /// Built-in YuNet detector with a lightweight appearance descriptor (default; in process).
+    #[default]
+    Builtin,
+    /// Desert Ant Face model through the installed `desertant` CLI (128-number faceprints; requires the face model pulled).
+    DesertAnt,
+}
+
+/// Floating Face: one combined square filter with shared bounds for face
+/// detection/cropping, avatar fallback, circle crop, optional circle border
+/// and radial audio spectrum. Face detection switches on face lookup (using
+/// the Face Avatar picture as the reference so multiple Floating Faces can
+/// follow different people), face cropping, and fallback to the avatar when
+/// the face is missing. The output is always square.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FloatingFaceFilter {
+    /// Enable face detection. When off, the Face Avatar picture fills the circle.
+    #[serde(default = "yes")]
+    pub face_detection: bool,
+    /// Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching).
+    #[serde(default)]
+    pub face_model: FaceModel,
+    /// Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.
+    #[serde(default)]
+    pub face_lookup: bool,
+    /// Crop the picture to the detected face. When off, the full frame fills the circle.
+    #[serde(default = "yes")]
+    pub face_crop: bool,
+    /// Show the Face Avatar picture while no face is found (or Face Lookup finds no match).
+    #[serde(default = "yes")]
+    pub fallback_avatar: bool,
+    /// How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop).
+    #[serde(default)]
+    pub mode: FaceCropMode,
+    /// Fraction of the square output height the detected face should fill, 0.1 to 0.9.
+    #[serde(default = "floating_face_fraction")]
+    pub face_fraction: f32,
+    /// Minimum YuNet confidence score, 0.1 to 0.95.
+    #[serde(default = "face_threshold")]
+    pub threshold: f32,
+    /// Detections per second, 1 to 30.
+    #[serde(default = "face_detect_fps")]
+    pub detect_fps: u32,
+    /// Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0.
+    #[serde(default = "face_smoothing")]
+    pub smoothing: f32,
+    /// Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2.
+    #[serde(default = "face_deadband")]
+    pub deadband: f32,
+    /// Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000.
+    #[serde(default = "face_hold_ms")]
+    pub hold_ms: u32,
+    /// Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled.
+    #[serde(default)]
+    pub avatar: String,
+    /// Mask everything outside the circle. When off, the square picture fills the whole frame.
+    #[serde(default = "yes")]
+    pub circle_crop: bool,
+    /// Circle radius as a fraction of half the square side, 0.05 to 0.95.
+    #[serde(default = "floating_face_radius")]
+    pub radius: f32,
+    /// Draw a border around the circle.
+    #[serde(default)]
+    pub border: bool,
+    /// Circle border thickness as a fraction of half the square side, 0.0 to 0.2.
+    #[serde(default = "floating_face_border_width")]
+    pub border_width: f32,
+    /// Circle border colour.
+    #[serde(default = "floating_face_border_color")]
+    pub border_color: Color,
+    /// Draw the radial audio spectrum ring around the circle. The bars start at the circle radius and stay inside the square bounds.
+    #[serde(default = "yes")]
+    pub spectrum: bool,
+    /// Audio source id whose bands drive the spectrum ring, or "program" for the program mix.
+    #[serde(default = "spectrum_source")]
+    pub audio_source: String,
+    /// Number of radial bars, 8 to 128.
+    #[serde(default = "spectrum_bars")]
+    pub bars: u32,
+    /// Length of the longest bar as a fraction of the space between the circle and the square edge, 0.0 to 1.0.
+    #[serde(default = "floating_face_bar_length")]
+    pub bar_length: f32,
+    /// Angular width of each bar as a fraction of its slot, 0.05 to 1.0.
+    #[serde(default = "spectrum_width")]
+    pub bar_width: f32,
+    /// Rotation of the first bar in degrees clockwise.
+    #[serde(default)]
+    pub rotation: f32,
+    /// Brightness of the inner ring glow, 0.0 to 1.0.
+    #[serde(default = "spectrum_glow")]
+    pub glow: f32,
+    /// Colour near the inner ring.
+    #[serde(default = "spectrum_low")]
+    pub color_low: Color,
+    /// Colour at the bar tips.
+    #[serde(default = "spectrum_high")]
+    pub color_high: Color,
+    /// Overall opacity of the spectrum overlay, 0.0 to 1.0.
+    #[serde(default = "spectrum_opacity")]
+    pub opacity: f32,
+}
+
+fn floating_face_fraction() -> f32 {
+    0.62
+}
+fn floating_face_radius() -> f32 {
+    0.74
+}
+fn floating_face_border_width() -> f32 {
+    0.025
+}
+fn floating_face_border_color() -> Color {
+    Color("#ffffff".into())
+}
+fn floating_face_bar_length() -> f32 {
+    0.7
+}
+
+impl Default for FloatingFaceFilter {
+    fn default() -> Self {
+        Self {
+            face_detection: true,
+            face_model: FaceModel::default(),
+            face_lookup: false,
+            face_crop: true,
+            fallback_avatar: true,
+            mode: FaceCropMode::default(),
+            face_fraction: floating_face_fraction(),
+            threshold: face_threshold(),
+            detect_fps: face_detect_fps(),
+            smoothing: face_smoothing(),
+            deadband: face_deadband(),
+            hold_ms: face_hold_ms(),
+            avatar: String::new(),
+            circle_crop: true,
+            radius: floating_face_radius(),
+            border: false,
+            border_width: floating_face_border_width(),
+            border_color: floating_face_border_color(),
+            spectrum: true,
+            audio_source: spectrum_source(),
+            bars: spectrum_bars(),
+            bar_length: floating_face_bar_length(),
+            bar_width: spectrum_width(),
+            rotation: 0.0,
+            glow: spectrum_glow(),
+            color_low: spectrum_low(),
+            color_high: spectrum_high(),
+            opacity: spectrum_opacity(),
+        }
+    }
+}
+
+impl Check for FloatingFaceFilter {
+    fn check(&self, path: &str, issues: &mut Issues) {
+        if self.face_detection {
+            within(issues, path, "face_fraction", self.face_fraction, 0.1, 0.9);
+            within(issues, path, "threshold", self.threshold, 0.1, 0.95);
+            within(
+                issues,
+                path,
+                "detect_fps",
+                self.detect_fps as f32,
+                1.0,
+                30.0,
+            );
+            within(issues, path, "smoothing", self.smoothing, 0.01, 1.0);
+            within(issues, path, "deadband", self.deadband, 0.0, 0.2);
+            within(issues, path, "hold_ms", self.hold_ms as f32, 0.0, 5000.0);
+        }
+        let needs_avatar = !self.face_detection || self.face_lookup || self.fallback_avatar;
+        if needs_avatar && self.avatar.trim().is_empty() {
+            let why = if !self.face_detection {
+                "give the Face Avatar image path shown while face detection is off"
+            } else if self.face_lookup {
+                "give the Face Avatar image path used by Face Lookup"
+            } else {
+                "give the Face Avatar image path shown when the face is missing"
+            };
+            issues.add(format!("{path}.avatar"), why);
+        }
+        within(issues, path, "radius", self.radius, 0.05, 0.95);
+        within(issues, path, "border_width", self.border_width, 0.0, 0.2);
+        color(issues, path, "border_color", &self.border_color);
+        if self.audio_source.trim().is_empty() {
+            issues.add(
+                format!("{path}.audio_source"),
+                "give an audio source id, or 'program' for the program mix",
+            );
+        }
+        within(issues, path, "bars", self.bars as f32, 8.0, 128.0);
+        within(issues, path, "bar_length", self.bar_length, 0.0, 1.0);
+        within(issues, path, "bar_width", self.bar_width, 0.05, 1.0);
+        within(issues, path, "rotation", self.rotation, -3600.0, 3600.0);
+        within(issues, path, "glow", self.glow, 0.0, 1.0);
+        within(issues, path, "opacity", self.opacity, 0.0, 1.0);
+        color(issues, path, "color_low", &self.color_low);
+        color(issues, path, "color_high", &self.color_high);
+    }
+}
+
 /// Custom WGSL fragment shader effect (Shader ABI 1).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ShaderFilter {
@@ -1530,6 +1735,7 @@ filter_kinds! {
     "face_crop" => FaceCrop(FaceCropFilter),
     #[serde(alias = "face_avatar_fallback")]
     "face_avatar" => FaceAvatar(FaceAvatarFilter),
+    "floating_face" => FloatingFace(FloatingFaceFilter),
     /// Legacy standalone radial spectrum. Use `circle_spectrum` for the
     /// combined circular crop and spectrum, or the Audio Spectrum source.
     "spectrum" => Spectrum(SpectrumFilter),
@@ -1666,6 +1872,50 @@ mod tests {
             ..Default::default()
         }
         .check("f", &mut issues);
+        assert!(issues.0.is_empty(), "{:?}", issues.0);
+    }
+
+    #[test]
+    fn floating_face_filter_defaults_and_validates_avatar_and_face() {
+        let filter: Filter = serde_json::from_value(serde_json::json!({
+            "kind": "floating_face", "avatar": "avatar.jpeg"
+        }))
+        .unwrap();
+        let FilterKind::FloatingFace(settings) = filter.kind else {
+            panic!("expected floating_face");
+        };
+        assert!(settings.face_detection);
+        assert!(!settings.face_lookup);
+        assert!(settings.face_crop);
+        assert!(settings.fallback_avatar);
+        assert!(settings.circle_crop);
+        assert!(!settings.border);
+        assert_eq!(settings.face_fraction, 0.62);
+        assert!(settings.spectrum);
+        assert_eq!(settings.radius, 0.74);
+        assert_eq!(settings.audio_source, "program");
+        let mut issues = Issues::default();
+        settings.check("f", &mut issues);
+        assert!(issues.0.is_empty(), "{:?}", issues.0);
+        let mut bad = settings.clone();
+        bad.avatar.clear();
+        bad.face_lookup = true;
+        bad.bar_length = 2.0;
+        let mut issues = Issues::default();
+        bad.check("f", &mut issues);
+        assert!(issues.0.iter().any(|i| i.path == "f.avatar"));
+        assert!(issues.0.iter().any(|i| i.path == "f.bar_length"));
+        let mut no_detect = FloatingFaceFilter {
+            face_detection: false,
+            face_crop: false,
+            ..Default::default()
+        };
+        let mut issues = Issues::default();
+        no_detect.check("f", &mut issues);
+        assert!(issues.0.iter().any(|i| i.path == "f.avatar"));
+        no_detect.avatar = "avatar.jpeg".into();
+        let mut issues = Issues::default();
+        no_detect.check("f", &mut issues);
         assert!(issues.0.is_empty(), "{:?}", issues.0);
     }
 }

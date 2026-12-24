@@ -298,8 +298,10 @@ fn source_filters(setup: &Setup) -> HashMap<String, Arc<[Filter]>> {
     setup
         .sources
         .iter()
-        .filter(|source| !source.filters.is_empty())
-        .map(|source| (source.id.clone(), source.filters.as_slice().into()))
+        .filter_map(|source| {
+            let filters = crate::filter::source_render_filters(source);
+            (!filters.is_empty()).then(|| (source.id.clone(), filters.into()))
+        })
         .collect()
 }
 

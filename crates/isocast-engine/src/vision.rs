@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Instant;
 
+use isocast_protocol::FaceModel;
 use parking_lot::Mutex;
 use serde_json::json;
 use tract_onnx::prelude::*;
@@ -113,23 +114,93 @@ pub struct FaceTracker {
 
 impl FaceTracker {
     /// Spawn a worker for `source`, optionally publishing face keys to `data`.
-    pub fn spawn(source: String, data: Option<Arc<DataStore>>, threshold: f32) -> Self {
+    /// When `reference` is a Face Avatar photo path, Face Lookup is on: the worker
+    /// picks the detected face most similar to that reference face, or reports no face when
+    /// none matches. Without a reference, it picks the primary (largest/strongest) face.
+    /// `model` chooses the built-in YuNet tracker or the optional Desert Ant Face CLI model.
+    pub fn spawn(
+        source: String,
+        data: Option<Arc<DataStore>>,
+        threshold: f32,
+        reference: Option<String>,
+        model: FaceModel,
+    ) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
         let state = Arc::new(Mutex::new(FaceState::default()));
         let worker_state = state.clone();
         thread::Builder::new()
             .name(format!("face-tracker:{source}"))
             .spawn(move || {
-                let mut model = load_model().ok();
+                let lookup = reference.is_some();
+                let use_desert = match model {
+                    FaceModel::Builtin => false,
+                    FaceModel::DesertAnt => {
+                        if crate::desertant::available() {
+                            true
+                        } else {
+                            isocast_diagnostics::diagnostic!(
+                                "warn"; "face tracker {source}: Desert Ant CLI not found; using built-in YuNet"
+                            );
+                            false
+                        }
+                    }
+                };
+                let mut loaded = if use_desert { None } else { load_model().ok() };
+                let builtin_reference = if !use_desert && lookup {
+                    reference.as_deref().and_then(|path| {
+                        let model = loaded.as_mut()?;
+                        reference_descriptor(model, path, threshold)
+                    })
+                } else {
+                    None
+                };
+                let mut desert_warned = !use_desert;
+                let desert_reference = if use_desert && lookup {
+                    reference.as_deref().and_then(|path| {
+                        match crate::desertant::faceprint(std::path::Path::new(path), threshold) {
+                            Ok(faceprint) => faceprint,
+                            Err(err) => {
+                                isocast_diagnostics::diagnostic!(
+                                    "warn"; "face tracker {source}: Desert Ant reference failed: {err:#}"
+                                );
+                                None
+                            }
+                        }
+                    })
+                } else {
+                    None
+                };
                 while let Ok(mut bgra) = rx.recv() {
                     // Latest frame wins: discard frames queued during inference.
                     while let Ok(newer) = rx.try_recv() {
                         bgra = newer;
                     }
-                    let Some(loaded) = model.as_mut() else {
-                        continue;
+                    let selected = if use_desert {
+                        match desert_ant_select(
+                            &bgra,
+                            threshold,
+                            lookup,
+                            desert_reference.as_deref(),
+                        ) {
+                            Ok(selected) => selected,
+                            Err(err) => {
+                                if !desert_warned {
+                                    desert_warned = true;
+                                    isocast_diagnostics::diagnostic!(
+                                        "warn"; "face tracker {source}: Desert Ant Face failed: {err:#}"
+                                    );
+                                }
+                                None
+                            }
+                        }
+                    } else {
+                        let Some(loaded) = loaded.as_mut() else {
+                            continue;
+                        };
+                        let faces = detect_all(loaded, &bgra, threshold);
+                        select_face(&faces, &bgra, lookup, builtin_reference.as_ref())
                     };
-                    let Some((bbox, landmarks, score)) = detect(loaded, &bgra, threshold) else {
+                    let Some((bbox, landmarks, score)) = selected else {
                         let mut latest = worker_state.lock();
                         latest.bbox = None;
                         latest.center = None;
@@ -196,13 +267,226 @@ fn load_model() -> TractResult<impl Runnable> {
         .into_runnable()
 }
 
+/// A compact open-weight appearance descriptor for one detected face:
+/// normalized luminance layout plus colour layout. Used only to pick the
+/// face matching an optional reference photo; it is not a recognition model.
+#[derive(Clone, Debug)]
+struct FaceDescriptor {
+    values: Vec<f32>,
+}
+
+fn face_descriptor(bgra: &[u8], bbox: &FaceBox) -> FaceDescriptor {
+    if bgra.len() < INPUT_WIDTH * INPUT_HEIGHT * 4 {
+        return FaceDescriptor { values: Vec::new() };
+    }
+    let cx = (bbox.x + bbox.width * 0.5) * INPUT_WIDTH as f32;
+    let cy = (bbox.y + bbox.height * 0.5) * INPUT_HEIGHT as f32;
+    let side = (bbox.width * INPUT_WIDTH as f32).max(bbox.height * INPUT_HEIGHT as f32) * 1.15;
+    let half = (side * 0.5).max(4.0);
+    let left = cx - half;
+    let top = cy - half;
+    let sample = |u: f32, v: f32| -> [f32; 4] {
+        let x = (left + u * side).clamp(0.0, (INPUT_WIDTH - 1) as f32) as usize;
+        let y = (top + v * side).clamp(0.0, (INPUT_HEIGHT - 1) as f32) as usize;
+        let i = (y * INPUT_WIDTH + x) * 4;
+        [
+            bgra[i + 2] as f32 / 255.0,
+            bgra[i + 1] as f32 / 255.0,
+            bgra[i] as f32 / 255.0,
+            bgra[i + 3] as f32 / 255.0,
+        ]
+    };
+    let mut gray = Vec::with_capacity(12 * 12);
+    for j in 0..12 {
+        for i in 0..12 {
+            let mut lum = 0.0;
+            for &(u, v) in &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let c = sample((i as f32 + u) / 12.0, (j as f32 + v) / 12.0);
+                lum += 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            }
+            gray.push(lum * 0.25);
+        }
+    }
+    let mut color = Vec::with_capacity(6 * 6 * 3);
+    for j in 0..6 {
+        for i in 0..6 {
+            let mut rgb = [0.0f32; 3];
+            for &(u, v) in &[(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let c = sample((i as f32 + u) / 6.0, (j as f32 + v) / 6.0);
+                rgb[0] += c[0] * 0.25;
+                rgb[1] += c[1] * 0.25;
+                rgb[2] += c[2] * 0.25;
+            }
+            color.extend(rgb);
+        }
+    }
+    normalize(&mut gray);
+    normalize(&mut color);
+    let mut values = Vec::with_capacity(gray.len() + color.len());
+    values.extend(gray.iter().map(|v| v * 0.75));
+    values.extend(color.iter().map(|v| v * 0.25));
+    normalize(&mut values);
+    FaceDescriptor { values }
+}
+
+fn normalize(values: &mut [f32]) {
+    let mean = values.iter().sum::<f32>() / values.len().max(1) as f32;
+    for value in values.iter_mut() {
+        *value -= mean;
+    }
+    let norm = values.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if norm > 1e-6 {
+        for value in values.iter_mut() {
+            *value /= norm;
+        }
+    }
+}
+
+fn similarity(a: &FaceDescriptor, b: &FaceDescriptor) -> f32 {
+    a.values
+        .iter()
+        .zip(&b.values)
+        .map(|(x, y)| x * y)
+        .sum::<f32>()
+        .clamp(-1.0, 1.0)
+}
+
+/// Load a reference face photo (stretched into the detector's BGRA input
+/// format like a frame) and describe its primary face.
+fn reference_descriptor(
+    model: &mut impl Runnable,
+    path: &str,
+    threshold: f32,
+) -> Option<FaceDescriptor> {
+    let full = crate::record::expand_home(path);
+    let image = image::open(&full).ok()?.to_rgba8();
+    let (w, h) = (image.width().max(1), image.height().max(1));
+    // The built-in YuNet detector expects the same stretched input as the
+    // live face tracker capture, so the reference photo uses that layout too.
+    let mut bgra = vec![0u8; INPUT_WIDTH * INPUT_HEIGHT * 4];
+    for y in 0..INPUT_HEIGHT {
+        for x in 0..INPUT_WIDTH {
+            let sx = (x * w as usize / INPUT_WIDTH).min(w as usize - 1) as u32;
+            let sy = (y * h as usize / INPUT_HEIGHT).min(h as usize - 1) as u32;
+            let p = image.get_pixel(sx, sy);
+            let at = (y * INPUT_WIDTH + x) * 4;
+            bgra[at] = p[2];
+            bgra[at + 1] = p[1];
+            bgra[at + 2] = p[0];
+            bgra[at + 3] = p[3];
+        }
+    }
+    let faces = detect_all(model, &bgra, threshold);
+    let (bbox, _, _) = faces.first()?;
+    Some(face_descriptor(&bgra, bbox))
+}
+
+const REFERENCE_MIN_SIMILARITY: f32 = 0.08;
+
+fn select_face(
+    faces: &[(FaceBox, FaceLandmarks, f32)],
+    bgra: &[u8],
+    lookup: bool,
+    reference: Option<&FaceDescriptor>,
+) -> Option<(FaceBox, FaceLandmarks, f32)> {
+    if !lookup {
+        return faces.first().copied();
+    }
+    // Face Lookup is on: a missing or unreadable reference matches nobody,
+    // so the fallback avatar/background shows instead of the wrong person.
+    let reference = reference.filter(|r| !r.values.is_empty())?;
+    faces
+        .iter()
+        .map(|face| (similarity(reference, &face_descriptor(bgra, &face.0)), face))
+        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .filter(|(score, _)| *score >= REFERENCE_MIN_SIMILARITY)
+        .map(|(_, face)| *face)
+}
+
+/// Face Lookup threshold for Desert Ant Face embeddings (cosine similarity).
+const DESERT_ANT_MATCH_THRESHOLD: f32 = 0.4;
+
+/// Run the Desert Ant Face CLI model on a captured BGRA frame and choose one
+/// face: the primary (largest/strongest) face, or with Face Lookup the face
+/// whose 128-number faceprint best matches the Face Avatar faceprint.
+fn desert_ant_select(
+    bgra: &[u8],
+    threshold: f32,
+    lookup: bool,
+    reference: Option<&[f32]>,
+) -> anyhow::Result<Option<(FaceBox, FaceLandmarks, f32)>> {
+    let temp = crate::desertant::TempFile::new("png");
+    crate::desertant::write_bgra_png(&temp.0, INPUT_WIDTH, INPUT_HEIGHT, bgra)?;
+    let faces = crate::desertant::face_detect(&temp.0, threshold)?;
+    let mut candidates: Vec<(FaceBox, FaceLandmarks, f32, Option<Vec<f32>>)> = faces
+        .into_iter()
+        .map(|face| {
+            let bbox = FaceBox {
+                x: face.x,
+                y: face.y,
+                width: face.width,
+                height: face.height,
+            };
+            let center = (face.x + face.width * 0.5, face.y + face.height * 0.5);
+            let point = |i: usize| {
+                let (x, y) = face.landmarks.get(i).copied().unwrap_or(center);
+                FacePoint { x, y }
+            };
+            let landmarks = FaceLandmarks {
+                right_eye: point(0),
+                left_eye: point(1),
+                nose: point(2),
+                right_mouth: point(3),
+                left_mouth: point(4),
+            };
+            (bbox, landmarks, face.confidence, face.faceprint)
+        })
+        .collect();
+    candidates.sort_by(|a, b| {
+        (b.0.area() * b.2)
+            .partial_cmp(&(a.0.area() * a.2))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    if !lookup {
+        return Ok(candidates
+            .into_iter()
+            .next()
+            .map(|(bbox, landmarks, score, _)| (bbox, landmarks, score)));
+    }
+    let Some(reference) = reference else {
+        return Ok(None);
+    };
+    let mut best: Option<(f32, (FaceBox, FaceLandmarks, f32))> = None;
+    for (bbox, landmarks, score, faceprint) in candidates {
+        let Some(faceprint) = faceprint else {
+            continue;
+        };
+        let similarity = crate::desertant::match_score(reference, &faceprint);
+        if similarity >= DESERT_ANT_MATCH_THRESHOLD
+            && best.as_ref().is_none_or(|(top, _)| similarity > *top)
+        {
+            best = Some((similarity, (bbox, landmarks, score)));
+        }
+    }
+    Ok(best.map(|(_, face)| face))
+}
+
+#[cfg(test)]
 fn detect(
     model: &mut impl Runnable,
     bgra: &[u8],
     threshold: f32,
 ) -> Option<(FaceBox, FaceLandmarks, f32)> {
+    detect_all(model, bgra, threshold).into_iter().next()
+}
+
+fn detect_all(
+    model: &mut impl Runnable,
+    bgra: &[u8],
+    threshold: f32,
+) -> Vec<(FaceBox, FaceLandmarks, f32)> {
     if bgra.len() < INPUT_WIDTH * INPUT_HEIGHT * 4 {
-        return None;
+        return Vec::new();
     }
     // YuNet takes BGR planar f32 in 0..255. A BGRA capture already has the
     // channels in B, G, R order.
@@ -213,10 +497,14 @@ fn detect(
         planar[plane + index] = f32::from(pixel[1]);
         planar[2 * plane + index] = f32::from(pixel[2]);
     }
-    let input = Tensor::from_shape(&[1, 3, INPUT_HEIGHT, INPUT_WIDTH], &planar).ok()?;
-    let outputs = model.run(tvec!(input.into())).ok()?;
+    let Ok(input) = Tensor::from_shape(&[1, 3, INPUT_HEIGHT, INPUT_WIDTH], &planar) else {
+        return Vec::new();
+    };
+    let Some(outputs) = model.run(tvec!(input.into())).ok() else {
+        return Vec::new();
+    };
     if outputs.len() < 12 {
-        return None;
+        return Vec::new();
     }
     let floats = |index: usize| -> Option<Vec<f32>> {
         outputs[index]
@@ -225,10 +513,40 @@ fn detect(
             .as_slice()
             .map(|slice| slice.to_vec())
     };
-    let cls = [floats(0)?, floats(1)?, floats(2)?];
-    let obj = [floats(3)?, floats(4)?, floats(5)?];
-    let bbox = [floats(6)?, floats(7)?, floats(8)?];
-    let kps = [floats(9)?, floats(10)?, floats(11)?];
+    let (
+        Some(c0),
+        Some(c1),
+        Some(c2),
+        Some(o0),
+        Some(o1),
+        Some(o2),
+        Some(b0),
+        Some(b1),
+        Some(b2),
+        Some(k0),
+        Some(k1),
+        Some(k2),
+    ) = (
+        floats(0),
+        floats(1),
+        floats(2),
+        floats(3),
+        floats(4),
+        floats(5),
+        floats(6),
+        floats(7),
+        floats(8),
+        floats(9),
+        floats(10),
+        floats(11),
+    )
+    else {
+        return Vec::new();
+    };
+    let cls = [c0, c1, c2];
+    let obj = [o0, o1, o2];
+    let bbox = [b0, b1, b2];
+    let kps = [k0, k1, k2];
     let mut candidates: Vec<(FaceBox, FaceLandmarks, f32)> = Vec::new();
     for (level, stride) in STRIDES.into_iter().enumerate() {
         let cols = INPUT_WIDTH / stride;
@@ -296,13 +614,15 @@ fn detect(
             }
         }
     }
-    // Choose the largest face among the strong detections. For one speaker
-    // this is the primary face; a small background face does not steal the crop.
-    kept.into_iter().max_by(|a, b| {
-        (a.0.area() * a.2)
-            .partial_cmp(&(b.0.area() * b.2))
+    // Primary face first: the largest face among the strong detections. For
+    // one speaker this is the crop; a small background face does not steal it.
+    // Other kept faces stay available for "Which face?" reference matching.
+    kept.sort_by(|a, b| {
+        (b.0.area() * b.2)
+            .partial_cmp(&(a.0.area() * a.2))
             .unwrap_or(std::cmp::Ordering::Equal)
-    })
+    });
+    kept
 }
 
 #[cfg(test)]
@@ -368,5 +688,41 @@ mod tests {
         );
         assert_eq!(cy, bbox.center().1);
         assert!(cx > bbox.center().0 + 0.05);
+    }
+
+    #[test]
+    fn reference_avatar_faceprint_matches_itself_for_face_lookup() {
+        let avatar = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/avatar.jpeg");
+        let image = image::load_from_memory(include_bytes!("../../../samples/avatar.jpeg"))
+            .expect("avatar JPEG")
+            .to_rgba8();
+        let (width, height) = image.dimensions();
+        let mut bgra = vec![0u8; INPUT_WIDTH * INPUT_HEIGHT * 4];
+        for y in 0..INPUT_HEIGHT {
+            for x in 0..INPUT_WIDTH {
+                let sx = (x as u32 * width / INPUT_WIDTH as u32).min(width - 1);
+                let sy = (y as u32 * height / INPUT_HEIGHT as u32).min(height - 1);
+                let pixel = image.get_pixel(sx, sy);
+                let at = (y * INPUT_WIDTH + x) * 4;
+                bgra[at] = pixel[2];
+                bgra[at + 1] = pixel[1];
+                bgra[at + 2] = pixel[0];
+                bgra[at + 3] = pixel[3];
+            }
+        }
+        let mut model = load_model().expect("YuNet loads in tract");
+        let reference = reference_descriptor(&mut model, avatar, 0.6).expect("avatar faceprint");
+        assert!(!reference.values.is_empty());
+        assert!((similarity(&reference, &reference) - 1.0).abs() < 1e-4);
+        let faces = detect_all(&mut model, &bgra, 0.6);
+        assert!(!faces.is_empty());
+        assert!(
+            select_face(&faces, &bgra, true, Some(&reference)).is_some(),
+            "Face Lookup should pick the matching face"
+        );
+        assert!(
+            select_face(&faces, &bgra, true, None).is_none(),
+            "Face Lookup without a usable reference matches nobody"
+        );
     }
 }

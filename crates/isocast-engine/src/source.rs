@@ -1568,6 +1568,9 @@ fn open_native<P: Platform>(
             let store = spectrum.cloned().unwrap_or_else(SpectrumStore::new);
             audio_spectrum_generator(platform, setup, id, settings, timeline, &store)
         }
+        SourceKind::FloatingFace(_) => {
+            bail!("Floating Face is a derived source view and does not capture on its own")
+        }
     }
 }
 

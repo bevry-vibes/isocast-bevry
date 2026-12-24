@@ -2379,7 +2379,7 @@ impl<P: Platform> Engine<P> {
                 let setup = inner.state.read().setup.clone();
                 let filters = setup
                     .source(&id)
-                    .map_or_else(Vec::new, |s| s.filters.clone());
+                    .map_or_else(Vec::new, crate::filter::source_render_filters);
                 (filters, inner.epoch())
             }) as shared_frames::LiveFilters
         });
@@ -2987,14 +2987,37 @@ fn pinned<P: Platform>(state: &State<P>, id: &str) -> bool {
 }
 
 fn statuses<P: Platform>(state: &State<P>, now: Time) -> Vec<SourceStatus> {
-    state
+    let mut out: Vec<SourceStatus> = state
         .sources
         .iter()
         .map(|(id, live)| SourceStatus {
             received_fps: live.video.as_ref().map(|v| v.slot.received_fps()),
             ..live.source_status(id, now)
         })
-        .collect()
+        .collect();
+    // Derived Floating Face sources report the underlying capture's state
+    // with their square output dimensions.
+    for source in &state.setup.sources {
+        let SourceKind::FloatingFace(face) = &source.kind else {
+            continue;
+        };
+        let Some(live) = state.sources.get(face.source.trim()) else {
+            continue;
+        };
+        let mut status = SourceStatus {
+            received_fps: live.video.as_ref().map(|v| v.slot.received_fps()),
+            ..live.source_status(&source.id, now)
+        };
+        if let (Some(width), Some(height)) = (status.width, status.height) {
+            let filters = crate::filter::source_render_filters(source);
+            let (width, height) = crate::filter::output_size(&filters, (width, height));
+            status.width = Some(width);
+            status.height = Some(height);
+        }
+        status.channels = None;
+        out.push(status);
+    }
+    out
 }
 
 /// The sources a setup runs: every scene's (so switching never waits for
@@ -3053,8 +3076,20 @@ fn needed_sources(setup: &Setup) -> Vec<String> {
     ids.extend(masks);
     let mut unique: Vec<String> = Vec::new();
     for id in ids {
-        if setup.source(id).is_some() && !unique.iter().any(|u| u == id) {
-            unique.push(id.to_string());
+        let Some(source) = setup.source(id) else {
+            continue;
+        };
+        // A Floating Face source is a derived view of another video source:
+        // open that source once and share its frame slot.
+        let actual = match &source.kind {
+            SourceKind::FloatingFace(face) => face.source.trim(),
+            _ => id,
+        };
+        if actual.is_empty() || setup.source(actual).is_none() {
+            continue;
+        }
+        if !unique.iter().any(|u| u == actual) {
+            unique.push(actual.to_string());
         }
     }
     unique
@@ -3997,11 +4032,22 @@ impl<F: Clone + Send + 'static> AudioRun<F> {
 /// engine clock has started.
 fn publish<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
     let setup = state.setup.clone();
-    let slots: Slots<P::Frame> = state
+    let base_slots: HashMap<String, Arc<FrameSlot<P::Frame>>> = state
         .sources
         .iter()
         .filter_map(|(id, live)| Some((id.clone(), live.video.as_ref()?.slot.clone())))
         .collect();
+    let mut slots: Slots<P::Frame> = base_slots
+        .iter()
+        .map(|(id, slot)| (id.clone(), slot.clone()))
+        .collect();
+    for source in &setup.sources {
+        if let SourceKind::FloatingFace(face) = &source.kind
+            && let Some(slot) = base_slots.get(face.source.trim())
+        {
+            slots.push((source.id.clone(), slot.clone()));
+        }
+    }
     // What runs now, which is not always what the setup says (see
     // `SceneInput::screens`).
     let running = |kinds: &[&str]| -> Vec<String> {
@@ -4681,13 +4727,21 @@ fn slot_of_sized_for<P: Platform>(
         id => {
             let slot = {
                 let state = inner.state.read();
+                let actual = match state.setup.source(id).map(|s| &s.kind) {
+                    Some(SourceKind::FloatingFace(face)) => face.source.trim(),
+                    _ => id,
+                };
                 // An audio source has no frames to wait for.
-                match state.sources.get(id).and_then(|live| live.video.as_ref()) {
+                match state
+                    .sources
+                    .get(actual)
+                    .and_then(|live| live.video.as_ref())
+                {
                     Some(video) => Ok(video.slot.clone()),
                     None => {
                         // A canvas target (`vertical-program`) of a canvas
                         // that's off.
-                        if !state.sources.contains_key(id)
+                        if !state.sources.contains_key(actual)
                             && let Some((canvas, _)) = CanvasId::from_target(id)
                         {
                             return Err(canvas_off(canvas));
@@ -4698,7 +4752,7 @@ fn slot_of_sized_for<P: Platform>(
                             .filter(|(_, live)| live.video.is_some())
                             .map(|(id, _)| id.as_str())
                             .collect();
-                        let why = match state.sources.get(id) {
+                        let why = match state.sources.get(actual) {
                             Some(Live {
                                 error: Some(error), ..
                             }) => format!(" (it failed: {error})"),
@@ -4717,7 +4771,14 @@ fn slot_of_sized_for<P: Platform>(
                     }
                 }
             }?;
-            inner.want_source(id);
+            let actual = {
+                let state = inner.state.read();
+                match state.setup.source(id).map(|s| &s.kind) {
+                    Some(SourceKind::FloatingFace(face)) => face.source.trim().to_string(),
+                    _ => id.to_string(),
+                }
+            };
+            inner.want_source(&actual);
             Ok(slot)
         }
     }
@@ -6295,16 +6356,17 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
         gate.without_replay(commit)
     }))?;
 
-    // Sources whose ISO files are filtered.
-    let filtered: Vec<&str> = match iso.filtered {
-        true => setup
-            .sources
-            .iter()
-            .filter(|source| source.filters.iter().any(|f| f.enabled))
-            .map(|source| source.id.as_str())
-            .collect(),
-        false => Vec::new(),
-    };
+    // Sources whose ISO files are filtered. A Floating Face source is a
+    // derived view, so its synthetic filter always shapes its ISO file.
+    let filtered: Vec<&str> = setup
+        .sources
+        .iter()
+        .filter(|source| {
+            matches!(source.kind, SourceKind::FloatingFace(_))
+                || (iso.filtered && !crate::filter::enabled_source_filters(source).is_empty())
+        })
+        .map(|source| source.id.as_str())
+        .collect();
     // What each recorded source delivers, and the readers to route from.
     let mut formats = Formats {
         video: BTreeMap::new(),
@@ -6324,8 +6386,9 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             if let Some(video) = &live.video {
                 let mut size = (video.width, video.height);
                 if filtered.contains(&id.as_str()) {
-                    let filters = &setup.source(id).expect("validated").filters;
-                    size = crate::filter::output_size(filters, size);
+                    let filters =
+                        crate::filter::source_render_filters(setup.source(id).expect("validated"));
+                    size = crate::filter::output_size(&filters, size);
                 }
                 formats
                     .video
@@ -6367,6 +6430,22 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                     };
                     warnings.push(format!("{id} isn't running, {effect}: {detail}"));
                 }
+            }
+        }
+        // Floating Face ISO sources share the underlying source's capture
+        // slot and report the square size their synthetic filter outputs.
+        for source in &setup.sources {
+            let SourceKind::FloatingFace(face) = &source.kind else {
+                continue;
+            };
+            let Some(&(width, height, fps)) = formats.video.get(face.source.trim()) else {
+                continue;
+            };
+            let filters = crate::filter::source_render_filters(source);
+            let (out_w, out_h) = crate::filter::output_size(&filters, (width, height));
+            formats.video.insert(source.id.clone(), (out_w, out_h, fps));
+            if let Some(slot) = slots.get(face.source.trim()).cloned() {
+                slots.insert(source.id.clone(), slot);
             }
         }
         // A listed audio source that turned out to have no sound (a media

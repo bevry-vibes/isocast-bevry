@@ -2,7 +2,7 @@
 //! `caption.<source>.<language>` data keys derived from them, and the
 //! pre-mix audio taps that feed speech workers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -16,7 +16,8 @@ use isocast_protocol::{
 };
 use isocast_speech::{
     ArboTts, ArboVoice, Direction, EcapaEmbedder, EnergyVad, ModelRegistry, OnlineDiarizer, OpusMt,
-    VadConfig, VadEvent, WhisperAsr, clean_transcript, whisper_available,
+    Transcript, TranscriptSegment, VadConfig, VadEvent, WhisperAsr, clean_transcript,
+    whisper_available,
 };
 use parking_lot::{Condvar, Mutex};
 use serde_json::{Value, json};
@@ -556,6 +557,65 @@ impl Shared {
         drop(guard);
         model.translate(text)
     }
+
+    /// Transcribe one utterance with the optional Desert Ant Voz model
+    /// through the installed `desertant` CLI.
+    fn desert_ant_transcribe(&self, samples: &[f32]) -> anyhow::Result<Transcript> {
+        let temp = crate::desertant::TempFile::new("wav");
+        isocast_speech::write_wav_mono(&temp.0, 16_000, samples)?;
+        let started = std::time::Instant::now();
+        let value = crate::desertant::run_json(&[
+            "voz".to_string(),
+            "--json".to_string(),
+            temp.0.to_string_lossy().into_owned(),
+        ])?;
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        Ok(parse_desert_ant_transcript(&value, elapsed_ms))
+    }
+}
+
+fn parse_desert_ant_transcript(value: &Value, elapsed_ms: f64) -> Transcript {
+    let entries = value
+        .get("sentences")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .or_else(|| value.get("captions").and_then(Value::as_array));
+    let mut segments = Vec::new();
+    if let Some(entries) = entries {
+        for entry in entries {
+            let text = entry
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                continue;
+            }
+            let seconds = |key: &str| entry.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+            segments.push(TranscriptSegment {
+                start_ms: (seconds("start").max(0.0) * 1000.0).round() as u64,
+                end_ms: (seconds("end").max(0.0) * 1000.0).round() as u64,
+                text,
+            });
+        }
+    }
+    if segments.is_empty()
+        && let Some(text) = value.get("text").and_then(Value::as_str)
+    {
+        let text = text.trim().to_string();
+        if !text.is_empty() {
+            segments.push(TranscriptSegment {
+                start_ms: 0,
+                end_ms: 0,
+                text,
+            });
+        }
+    }
+    Transcript {
+        segments,
+        elapsed_ms,
+    }
 }
 
 struct WorkerHandle {
@@ -714,6 +774,14 @@ impl SpeechRuntime {
                         config.source, pipeline.pipeline
                     ));
                 }
+                if pipeline.settings.asr_engine == SubtitlesAsr::DesertAnt
+                    && !crate::desertant::available()
+                {
+                    self.shared.warn(format!(
+                        "speech: {} ({}): Desert Ant Voz needs the desertant CLI installed",
+                        config.source, pipeline.pipeline
+                    ));
+                }
                 let translates = target_language(pipeline.settings.target_language)
                     .is_some_and(|target| target != pipeline.settings.source_language);
                 if translates
@@ -729,6 +797,14 @@ impl SpeechRuntime {
                 if pipeline.settings.asr_engine == SubtitlesAsr::Trelis {
                     self.shared.warn(format!(
                         "speech: {} ({}): Trelis ASR is not included in this build; using native Whisper",
+                        config.source, pipeline.pipeline
+                    ));
+                }
+                if pipeline.settings.asr_engine == SubtitlesAsr::DesertAnt
+                    && !crate::desertant::available()
+                {
+                    self.shared.warn(format!(
+                        "speech: {} ({}): Desert Ant Voz needs the desertant CLI installed",
                         config.source, pipeline.pipeline
                     ));
                 }
@@ -758,14 +834,32 @@ impl SpeechRuntime {
                 .get(&config.source)
                 .is_some_and(|handle| handle.alive.load(Ordering::SeqCst));
             for pipeline in &config.subtitles {
+                let desert = pipeline.settings.asr_engine == SubtitlesAsr::DesertAnt;
                 let model_id = whisper_model_id(pipeline.settings.source_language);
                 let model = ModelRegistry::spec(model_id)
                     .map(|spec| self.shared.registry.status(spec))
                     .ok();
-                let installed = model.as_ref().is_some_and(|m| m.installed);
+                let installed = if desert {
+                    crate::desertant::available()
+                } else {
+                    model.as_ref().is_some_and(|m| m.installed)
+                };
                 let diarizes = pipeline.settings.diarize;
                 let ecapa_ready = ecapa_model_ready(&self.shared.registry);
-                let mut detail = if !whisper_available() {
+                let mut detail = if desert && !installed {
+                    "waiting for the desertant CLI: install Desert Ant or choose Whisper"
+                        .to_string()
+                } else if desert {
+                    if !running {
+                        "source audio is not running yet".to_string()
+                    } else if diarizes && !ecapa_ready {
+                        "listening; waiting for ECAPA speaker model".to_string()
+                    } else if diarizes {
+                        "listening; diarizing with Desert Ant Voz".to_string()
+                    } else {
+                        "listening; using Desert Ant Voz".to_string()
+                    }
+                } else if !whisper_available() {
                     "whisper.cpp is not linked in this build".to_string()
                 } else if !installed {
                     format!(
@@ -785,7 +879,13 @@ impl SpeechRuntime {
                 } else {
                     "source audio is not running yet".to_string()
                 };
-                let mut models = if installed {
+                let mut models = if desert {
+                    if installed {
+                        vec!["desert-ant-voz".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                } else if installed {
                     vec![model_id.to_string()]
                 } else {
                     Vec::new()
@@ -820,11 +920,16 @@ impl SpeechRuntime {
                 });
             }
             for pipeline in &config.dubbing {
+                let desert = pipeline.settings.asr_engine == SubtitlesAsr::DesertAnt;
                 let model_id = whisper_model_id(pipeline.settings.source_language);
                 let model = ModelRegistry::spec(model_id)
                     .map(|spec| self.shared.registry.status(spec))
                     .ok();
-                let installed = model.as_ref().is_some_and(|m| m.installed);
+                let installed = if desert {
+                    crate::desertant::available()
+                } else {
+                    model.as_ref().is_some_and(|m| m.installed)
+                };
                 let target = pipeline.settings.target_language;
                 let needs_translation = target != pipeline.settings.source_language;
                 let translation_ready = !needs_translation
@@ -836,7 +941,10 @@ impl SpeechRuntime {
                 let arbo_ready = arbo_model_ready(&self.shared.registry, &pipeline.settings.voice);
                 let diarizes = pipeline.settings.diarize;
                 let ecapa_ready = ecapa_model_ready(&self.shared.registry);
-                let mut detail = if !installed {
+                let mut detail = if desert && !installed {
+                    "waiting for the desertant CLI: install Desert Ant or choose Whisper"
+                        .to_string()
+                } else if !installed {
                     format!("waiting for {}: not cached", model_id)
                 } else if !running {
                     "source audio is not running yet".to_string()
@@ -846,6 +954,12 @@ impl SpeechRuntime {
                     "listening; waiting for OPUS-MT models".to_string()
                 } else if !arbo_ready {
                     "listening; waiting for ArboTTS model".to_string()
+                } else if desert {
+                    if diarizes {
+                        "listening; diarizing and dubbing with Desert Ant Voz".to_string()
+                    } else {
+                        "listening; dubbing with Desert Ant Voz".to_string()
+                    }
                 } else if diarizes {
                     "listening; diarizing and dubbing".to_string()
                 } else {
@@ -854,7 +968,13 @@ impl SpeechRuntime {
                 if !arbo_ready {
                     detail.push_str(" (ArboTTS weights not cached)");
                 }
-                let mut models = if installed {
+                let mut models = if desert {
+                    if installed {
+                        vec!["desert-ant-voz".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                } else if installed {
                     vec![model_id.to_string()]
                 } else {
                     Vec::new()
@@ -1047,30 +1167,45 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                 } => (samples_16k, start_ms, end_ms, SubtitleCueState::Final),
                 VadEvent::Started { .. } | VadEvent::Ended { .. } => continue,
             };
-            let languages: HashSet<SubtitlesLanguage> = config
-                .subtitles
-                .iter()
-                .map(|pipeline| pipeline.settings.source_language)
-                .chain(
-                    config
-                        .dubbing
-                        .iter()
-                        .map(|pipeline| pipeline.settings.source_language),
-                )
-                .collect();
+            let mut language_engines: Vec<(SubtitlesLanguage, SubtitlesAsr)> = Vec::new();
+            for pipeline in &config.subtitles {
+                let pair = (
+                    pipeline.settings.source_language,
+                    pipeline.settings.asr_engine,
+                );
+                if !language_engines.contains(&pair) {
+                    language_engines.push(pair);
+                }
+            }
+            for pipeline in &config.dubbing {
+                let pair = (
+                    pipeline.settings.source_language,
+                    pipeline.settings.asr_engine,
+                );
+                if !language_engines.contains(&pair) {
+                    language_engines.push(pair);
+                }
+            }
             let mut utterance_speaker: Option<Option<u8>> = None;
-            for language in languages {
+            for (language, engine) in language_engines {
                 // Diarized subtitles publish only final utterances, and
                 // dubbing never publishes partials.
                 if state == SubtitleCueState::Partial
                     && !config.subtitles.iter().any(|pipeline| {
-                        pipeline.settings.source_language == language && !pipeline.settings.diarize
+                        pipeline.settings.source_language == language
+                            && pipeline.settings.asr_engine == engine
+                            && !pipeline.settings.diarize
                     })
                 {
                     continue;
                 }
-                let asr = shared.asr(language);
-                let transcript = match asr.transcribe(&samples, language.code(), false) {
+                let transcript = match engine {
+                    SubtitlesAsr::Whisper | SubtitlesAsr::Trelis => shared
+                        .asr(language)
+                        .transcribe(&samples, language.code(), false),
+                    SubtitlesAsr::DesertAnt => shared.desert_ant_transcribe(&samples),
+                };
+                let transcript = match transcript {
                     Ok(transcript) => transcript,
                     Err(err) => {
                         shared.warn(format!(
@@ -1169,7 +1304,9 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                     }
                 }
                 for pipeline in &config.subtitles {
-                    if pipeline.settings.source_language != language {
+                    if pipeline.settings.source_language != language
+                        || pipeline.settings.asr_engine != engine
+                    {
                         continue;
                     }
                     let Some(cue_speakers) =
@@ -1213,7 +1350,9 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                 }
                 if state == SubtitleCueState::Final {
                     for pipeline in &config.dubbing {
-                        if pipeline.settings.source_language != language {
+                        if pipeline.settings.source_language != language
+                            || pipeline.settings.asr_engine != engine
+                        {
                             continue;
                         }
                         if !dubbing_routes(&pipeline.settings, speaker) {
@@ -1332,6 +1471,25 @@ mod tests {
             text: text.into(),
             state,
         }
+    }
+
+    #[test]
+    fn desert_ant_voz_json_becomes_transcript_segments() {
+        let value = serde_json::json!({
+            "text": "Hello world",
+            "sentences": [
+                {"start": 1.5, "end": 2.25, "text": "Hello"},
+                {"start": 2.25, "end": 3.0, "text": "world"}
+            ]
+        });
+        let transcript = parse_desert_ant_transcript(&value, 12.5);
+        assert_eq!(transcript.text(), "Hello world");
+        assert_eq!(transcript.segments.len(), 2);
+        assert_eq!(transcript.segments[0].start_ms, 1500);
+        assert_eq!(transcript.segments[1].end_ms, 3000);
+        assert_eq!(transcript.elapsed_ms, 12.5);
+        let fallback = parse_desert_ant_transcript(&serde_json::json!({"text": "Only"}), 1.0);
+        assert_eq!(fallback.text(), "Only");
     }
 
     #[test]

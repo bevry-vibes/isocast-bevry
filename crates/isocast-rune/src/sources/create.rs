@@ -130,6 +130,7 @@ fn is_choice(kind: &str) -> bool {
             | "subtitles"
             | "speech"
             | "audio_spectrum"
+            | "floating_face"
     ) && !portal(kind)
 }
 
@@ -199,6 +200,23 @@ fn choices(s: &App, kind: &str) -> Vec<Choice> {
             ));
         }
         return options;
+    }
+    if kind == "floating_face" {
+        return setup
+            .sources
+            .iter()
+            .filter(|src| src.kind.can_feed_floating_face())
+            .map(|src| {
+                (
+                    format!(
+                        "{} · {}",
+                        model::source_name(src),
+                        model::kind_info(src.kind.label()).label
+                    ),
+                    json!({"source": src.id}),
+                )
+            })
+            .collect();
     }
     if kind == "speech" {
         return setup
@@ -356,9 +374,8 @@ fn picked<'a>(draft: &Draft, options: &'a [Choice]) -> Option<&'a Value> {
         return options.iter().find(|(_, v)| v == pick).map(|(_, v)| v);
     }
     match draft.kind {
-        "camera" | "display" | "microphone" | "subtitles" | "speech" | "audio_spectrum" => {
-            options.first().map(|(_, v)| v)
-        }
+        "camera" | "display" | "microphone" | "subtitles" | "speech" | "audio_spectrum"
+        | "floating_face" => options.first().map(|(_, v)| v),
         _ => None,
     }
 }
@@ -370,6 +387,7 @@ fn choose_input(s: &App) -> El {
     let pick = picked(draft, &options);
     let label = match kind {
         "existing" => "Source",
+        "floating_face" => "Video source",
         "speech" | "audio_spectrum" => "Audio source",
         "scene" => "Scene",
         "display" => "Display",
@@ -420,6 +438,7 @@ fn choose_input(s: &App) -> El {
             "speech" | "audio_spectrum" => {
                 "No audio sources yet. Add a microphone, media or other sound source first."
             }
+            "floating_face" => "No video sources yet. Add a camera, display or media source first.",
             "subtitles" => {
                 "No caption pipelines yet. Add Audio Subtitles & Dubbing and enable Subtitles first."
             }
@@ -685,6 +704,12 @@ fn settings(s: &App) -> Result<Value, &'static str> {
                     .cloned()
                     .ok_or("Choose an audio source from the list.")?;
                 json!({"source": source, "subtitles": {}, "dubbing": {}})
+            } else if kind == "floating_face" {
+                let source = picked(d, &options)
+                    .and_then(|value| value.get("source"))
+                    .cloned()
+                    .ok_or("Choose a video source from the list.")?;
+                json!({"source": source, "fallback_avatar": false})
             } else if kind == "audio_spectrum" && options.is_empty() {
                 return Err("Add an audio source first.");
             } else {
@@ -758,6 +783,18 @@ fn native_size(s: &App, source: &Source) -> Option<(u32, u32)> {
         SourceKind::Text(v) => v.width.zip(v.height),
         SourceKind::Subtitles(v) => v.style.width.zip(v.style.height),
         SourceKind::AudioSpectrum(v) => v.width.zip(v.height),
+        SourceKind::FloatingFace(v) => {
+            let setup = s.session.setup.as_deref()?;
+            let base = setup
+                .source(v.source.trim())
+                .and_then(|src| native_size(s, src));
+            let canvas = &setup.canvas;
+            let side = base
+                .map(|(width, height)| width.min(height))
+                .filter(|side| *side > 0)
+                .unwrap_or_else(|| ((canvas.height as f64 * 0.65).round() as u32).max(64));
+            Some((side, side))
+        }
         SourceKind::Color(v) => {
             let main = &s.session.setup.as_ref()?.canvas;
             Some(v.width.zip(v.height).unwrap_or((main.width, main.height)))

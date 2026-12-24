@@ -7479,8 +7479,11 @@ fn source_png(
         }
         None => isocast_engine::snapshot::take_frame(native(), setup, id, data)?,
     };
-    let filters = setup.source(id).map_or(&[][..], |s| &s.filters[..]);
-    with_graphics(|graphics| graphics.png(id, &frame, filters, width))
+    let filters = setup
+        .source(id)
+        .map(isocast_engine::filter::source_render_filters)
+        .unwrap_or_default();
+    with_graphics(|graphics| graphics.png(id, &frame, &filters, width))
 }
 
 /// Free space on the disk holding `folder` (or the nearest folder above

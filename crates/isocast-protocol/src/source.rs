@@ -936,8 +936,8 @@ pub struct SpeechSource {
     /// Existing audio source whose sound is captioned and dubbed.
     pub source: String,
     /// Speech recognition engine: `whisper` (default; local open-weight
-    /// Whisper) or `trelis` (Trelis streaming-transcription-1, 20 languages
-    /// including Indonesian, slower to load).
+    /// Whisper), `trelis` (Trelis streaming-transcription-1), or
+    /// `desert_ant` (Desert Ant Voz through the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: crate::SubtitlesAsr,
     /// Translation engine: `opus` (default; local OPUS-MT) or
@@ -1793,6 +1793,250 @@ impl Kind for AudioSpectrumSource {
     }
 }
 
+/// Floating Face source: a square derived video source that displays a
+/// floating face/avatar inside a circle with the live audio spectrum ring,
+/// using one combined pipeline over an existing video source. It has the
+/// same settings as the combined Floating Face filter plus the source it
+/// derives from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FloatingFaceSource {
+    /// Existing video source whose frames feed this Floating Face source.
+    pub source: String,
+    /// Enable face detection. When off, the Face Avatar picture fills the circle.
+    #[serde(default = "yes")]
+    pub face_detection: bool,
+    /// Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching).
+    #[serde(default)]
+    pub face_model: crate::FaceModel,
+    /// Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.
+    #[serde(default)]
+    pub face_lookup: bool,
+    /// Crop the picture to the detected face. When off, the full frame fills the circle.
+    #[serde(default = "yes")]
+    pub face_crop: bool,
+    /// Show the Face Avatar picture while no face is found (or Face Lookup finds no match).
+    #[serde(default = "yes")]
+    pub fallback_avatar: bool,
+    /// How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop).
+    #[serde(default)]
+    pub mode: crate::FaceCropMode,
+    /// Fraction of the square output height the detected face should fill, 0.1 to 0.9.
+    #[serde(default = "floating_face_fraction")]
+    pub face_fraction: f32,
+    /// Minimum YuNet confidence score, 0.1 to 0.95.
+    #[serde(default = "floating_face_threshold")]
+    pub threshold: f32,
+    /// Detections per second, 1 to 30.
+    #[serde(default = "floating_face_detect_fps")]
+    pub detect_fps: u32,
+    /// Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0.
+    #[serde(default = "floating_face_smoothing")]
+    pub smoothing: f32,
+    /// Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2.
+    #[serde(default = "floating_face_deadband")]
+    pub deadband: f32,
+    /// Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000.
+    #[serde(default = "floating_face_hold_ms")]
+    pub hold_ms: u32,
+    /// Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled.
+    #[serde(default)]
+    pub avatar: String,
+    /// Mask everything outside the circle. When off, the square picture fills the whole frame.
+    #[serde(default = "yes")]
+    pub circle_crop: bool,
+    /// Circle radius as a fraction of half the square side, 0.05 to 0.95.
+    #[serde(default = "floating_face_radius")]
+    pub radius: f32,
+    /// Draw a border around the circle.
+    #[serde(default)]
+    pub border: bool,
+    /// Circle border thickness as a fraction of half the square side, 0.0 to 0.2.
+    #[serde(default = "floating_face_border_width")]
+    pub border_width: f32,
+    /// Circle border colour.
+    #[serde(default = "floating_face_border_color")]
+    pub border_color: Color,
+    /// Draw the radial audio spectrum ring around the circle. The bars start at the circle radius and stay inside the square bounds.
+    #[serde(default = "yes")]
+    pub spectrum: bool,
+    /// Audio source id whose bands drive the spectrum ring, or "program" for the program mix.
+    #[serde(default = "floating_face_audio_source")]
+    pub audio_source: String,
+    /// Number of radial bars, 8 to 128.
+    #[serde(default = "floating_face_bars")]
+    pub bars: u32,
+    /// Length of the longest bar as a fraction of the space between the circle and the square edge, 0.0 to 1.0.
+    #[serde(default = "floating_face_bar_length")]
+    pub bar_length: f32,
+    /// Angular width of each bar as a fraction of its slot, 0.05 to 1.0.
+    #[serde(default = "floating_face_bar_width")]
+    pub bar_width: f32,
+    /// Rotation of the first bar in degrees clockwise.
+    #[serde(default)]
+    pub rotation: f32,
+    /// Brightness of the inner ring glow, 0.0 to 1.0.
+    #[serde(default = "floating_face_glow")]
+    pub glow: f32,
+    /// Colour near the inner ring.
+    #[serde(default = "floating_face_low")]
+    pub color_low: Color,
+    /// Colour at the bar tips.
+    #[serde(default = "floating_face_high")]
+    pub color_high: Color,
+    /// Overall opacity of the spectrum overlay, 0.0 to 1.0.
+    #[serde(default = "floating_face_opacity")]
+    pub opacity: f32,
+}
+
+fn floating_face_fraction() -> f32 {
+    0.62
+}
+fn floating_face_threshold() -> f32 {
+    0.6
+}
+fn floating_face_detect_fps() -> u32 {
+    8
+}
+fn floating_face_smoothing() -> f32 {
+    0.12
+}
+fn floating_face_deadband() -> f32 {
+    0.03
+}
+fn floating_face_hold_ms() -> u32 {
+    500
+}
+fn floating_face_audio_source() -> String {
+    "program".into()
+}
+fn floating_face_radius() -> f32 {
+    0.74
+}
+fn floating_face_border_width() -> f32 {
+    0.025
+}
+fn floating_face_border_color() -> Color {
+    Color("#ffffff".into())
+}
+fn floating_face_bars() -> u32 {
+    48
+}
+fn floating_face_bar_length() -> f32 {
+    0.7
+}
+fn floating_face_bar_width() -> f32 {
+    0.58
+}
+fn floating_face_glow() -> f32 {
+    0.5
+}
+fn floating_face_low() -> Color {
+    Color("#6cc5ff".into())
+}
+fn floating_face_high() -> Color {
+    Color("#b388ff".into())
+}
+fn floating_face_opacity() -> f32 {
+    0.95
+}
+
+impl Default for FloatingFaceSource {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            face_detection: true,
+            face_model: crate::FaceModel::default(),
+            face_lookup: false,
+            face_crop: true,
+            fallback_avatar: true,
+            mode: crate::FaceCropMode::default(),
+            face_fraction: floating_face_fraction(),
+            threshold: floating_face_threshold(),
+            detect_fps: floating_face_detect_fps(),
+            smoothing: floating_face_smoothing(),
+            deadband: floating_face_deadband(),
+            hold_ms: floating_face_hold_ms(),
+            avatar: String::new(),
+            circle_crop: true,
+            radius: floating_face_radius(),
+            border: false,
+            border_width: floating_face_border_width(),
+            border_color: floating_face_border_color(),
+            spectrum: true,
+            audio_source: floating_face_audio_source(),
+            bars: floating_face_bars(),
+            bar_length: floating_face_bar_length(),
+            bar_width: floating_face_bar_width(),
+            rotation: 0.0,
+            glow: floating_face_glow(),
+            color_low: floating_face_low(),
+            color_high: floating_face_high(),
+            opacity: floating_face_opacity(),
+        }
+    }
+}
+
+impl FloatingFaceSource {
+    /// The combined Floating Face filter settings represented by this source.
+    pub fn filter_settings(&self) -> crate::FloatingFaceFilter {
+        crate::FloatingFaceFilter {
+            face_detection: self.face_detection,
+            face_model: self.face_model,
+            face_lookup: self.face_lookup,
+            face_crop: self.face_crop,
+            fallback_avatar: self.fallback_avatar,
+            mode: self.mode,
+            face_fraction: self.face_fraction,
+            threshold: self.threshold,
+            detect_fps: self.detect_fps,
+            smoothing: self.smoothing,
+            deadband: self.deadband,
+            hold_ms: self.hold_ms,
+            avatar: self.avatar.clone(),
+            circle_crop: self.circle_crop,
+            radius: self.radius,
+            border: self.border,
+            border_width: self.border_width,
+            border_color: self.border_color.clone(),
+            spectrum: self.spectrum,
+            audio_source: self.audio_source.clone(),
+            bars: self.bars,
+            bar_length: self.bar_length,
+            bar_width: self.bar_width,
+            rotation: self.rotation,
+            glow: self.glow,
+            color_low: self.color_low.clone(),
+            color_high: self.color_high.clone(),
+            opacity: self.opacity,
+        }
+    }
+
+    /// The synthetic filter that renders this source from its underlying
+    /// video frames.
+    pub fn synthetic_filter(&self) -> crate::Filter {
+        crate::Filter {
+            id: Some("floating-face".into()),
+            enabled: true,
+            kind: crate::FilterKind::FloatingFace(self.filter_settings()),
+            unknown: Default::default(),
+        }
+    }
+}
+
+impl Kind for FloatingFaceSource {
+    const VIDEO: bool = true;
+
+    fn check(&self, path: &str, issues: &mut Issues) {
+        if self.source.trim().is_empty() {
+            issues.add(
+                format!("{path}.source"),
+                "select an existing video source for this Floating Face source",
+            );
+        }
+        crate::filter::Check::check(&self.filter_settings(), path, issues);
+    }
+}
+
 macro_rules! source_kinds {
     ($($name:literal => $variant:ident($settings:ident),)*) => {
         /// What a source records, by `kind`.
@@ -1835,6 +2079,16 @@ macro_rules! source_kinds {
                 match self {
                     $(Self::$variant(settings) => settings.audio(),)*
                 }
+            }
+
+            /// Whether this source can be the underlying feed of a Floating
+            /// Face source (a real video source, not another derived/text/spectrum source).
+            pub fn can_feed_floating_face(&self) -> bool {
+                self.has_video()
+                    && !matches!(
+                        self,
+                        Self::FloatingFace(_) | Self::Subtitles(_) | Self::AudioSpectrum(_)
+                    )
             }
 
             /// Check the kind's settings for the source at `path`.
@@ -1899,6 +2153,7 @@ source_kinds! {
     "subtitles" => Subtitles(SubtitlesSource),
     "speech" => Speech(SpeechSource),
     "audio_spectrum" => AudioSpectrum(AudioSpectrumSource),
+    "floating_face" => FloatingFace(FloatingFaceSource),
     "media" => Media(MediaSource),
     "browser" => Browser(BrowserSource),
     "chat" => Chat(ChatSource),

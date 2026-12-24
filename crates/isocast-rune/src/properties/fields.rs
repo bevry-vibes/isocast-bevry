@@ -305,6 +305,24 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
             "audio_source" | "bars" | "bar_length" | "bar_width" | "rotation" | "glow"
             | "color_low" | "color_high" | "opacity",
         ) => obj["spectrum"].as_bool() != Some(false),
+        (
+            "floating_face",
+            "face_model" | "face_lookup" | "face_crop" | "fallback_avatar" | "threshold"
+            | "detect_fps" | "hold_ms",
+        ) => obj["face_detection"].as_bool().unwrap_or(true),
+        ("floating_face", "mode" | "face_fraction" | "smoothing" | "deadband") => {
+            obj["face_detection"].as_bool().unwrap_or(true)
+                && obj["face_crop"].as_bool().unwrap_or(true)
+        }
+        ("floating_face", "radius" | "border") => obj["circle_crop"].as_bool().unwrap_or(true),
+        ("floating_face", "border_width" | "border_color") => {
+            obj["circle_crop"].as_bool().unwrap_or(true) && obj["border"].as_bool().unwrap_or(false)
+        }
+        (
+            "floating_face",
+            "audio_source" | "bars" | "bar_length" | "bar_width" | "rotation" | "glow"
+            | "color_low" | "color_high" | "opacity",
+        ) => obj["spectrum"].as_bool() != Some(false),
         (_, "animations") => false,
         _ => true,
     }
@@ -383,7 +401,30 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
         choice(s, path, "Audio source", v, options, move |s, value| {
             write(&mut s.properties, &dest, value)
         })
-    } else if (kind == "circle_spectrum" || kind == "spectrum") && path == "audio_source" {
+    } else if s.properties.tab == Tab::Properties && kind == "floating_face" && path == "source" {
+        let mut options: Options = Vec::new();
+        if let Some(setup) = s.session.setup.as_deref() {
+            for src in setup
+                .sources
+                .iter()
+                .filter(|src| src.kind.can_feed_floating_face() && src.id != s.arg)
+            {
+                options.push((
+                    json!(src.id),
+                    format!(
+                        "{} · {}",
+                        model::source_name(src),
+                        model::kind_info(src.kind.label()).label
+                    ),
+                ));
+            }
+        }
+        choice(s, path, "Video source", v, options, move |s, value| {
+            write(&mut s.properties, &dest, value)
+        })
+    } else if matches!(kind, "circle_spectrum" | "spectrum" | "floating_face")
+        && path == "audio_source"
+    {
         let mut options: Options = vec![(json!("program"), "Program mix".into())];
         if let Some(setup) = s.session.setup.as_deref() {
             for src in setup.sources.iter().filter(|src| src.kind.has_audio()) {
@@ -541,10 +582,15 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                             f.name.as_str(),
                             "language" | "source_language" | "target_language"
                         );
-                        let label = match (language, value) {
-                            (true, "en") => "English".to_owned(),
-                            (true, "id") => "Indonesian".to_owned(),
-                            (true, "none") => "None / Do not translate".to_owned(),
+                        let label = match (f.name.as_str(), value) {
+                            (_, _) if language && value == "en" => "English".to_owned(),
+                            (_, _) if language && value == "id" => "Indonesian".to_owned(),
+                            (_, _) if language && value == "none" => {
+                                "None / Do not translate".to_owned()
+                            }
+                            ("face_model", "builtin") => "Built-in YuNet".to_owned(),
+                            ("face_model", "desert_ant") => "Desert Ant Face".to_owned(),
+                            ("asr_engine", "desert_ant") => "Desert Ant Voz".to_owned(),
                             _ => schema::humanize(&text(o)),
                         };
                         (o.clone(), label)
@@ -581,7 +627,10 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             FieldType::String if matches!(path, "text" | "css") => paragraph(s, key, &label, dest),
             FieldType::String => {
                 let optional = f.optional;
-                let file = matches!(f.name.as_str(), "path" | "file" | "image" | "matte");
+                let file = matches!(
+                    f.name.as_str(),
+                    "path" | "file" | "image" | "matte" | "avatar"
+                );
                 let hint = if file {
                     "File path"
                 } else if optional {

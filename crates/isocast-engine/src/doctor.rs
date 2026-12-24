@@ -668,6 +668,7 @@ fn guarded_files(setup: &Setup, home: &str) -> Vec<String> {
             SourceKind::Text(text) => files.extend(text.file.as_deref()),
             SourceKind::Media(media) => files.extend(media.files.iter().map(String::as_str)),
             SourceKind::Browser(page) => files.extend(page.file.as_deref()),
+            SourceKind::FloatingFace(face) => files.push(&face.avatar),
             _ => {}
         }
     }
@@ -680,6 +681,8 @@ fn guarded_files(setup: &Setup, home: &str) -> Vec<String> {
         match &filter.kind {
             FilterKind::ImageMask(mask) => files.push(&mask.path),
             FilterKind::ApplyLut(lut) => files.push(&lut.path),
+            FilterKind::FaceAvatar(avatar) => files.push(&avatar.path),
+            FilterKind::FloatingFace(face) => files.push(&face.avatar),
             FilterKind::Shader(shader) => files.push(&shader.file),
             _ => {}
         }

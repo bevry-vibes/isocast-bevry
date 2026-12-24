@@ -2466,6 +2466,9 @@ impl Setup {
                     FilterKind::FaceAvatar(avatar) => {
                         f(format!("{at}.filters[{i}].path"), &mut avatar.path)
                     }
+                    FilterKind::FloatingFace(face) => {
+                        f(format!("{at}.filters[{i}].avatar"), &mut face.avatar)
+                    }
                     FilterKind::Shader(shader) => {
                         f(format!("{at}.filters[{i}].file"), &mut shader.file)
                     }
@@ -2501,6 +2504,7 @@ impl Setup {
                         f(format!("{at}.file"), file);
                     }
                 }
+                SourceKind::FloatingFace(face) => f(format!("{at}.avatar"), &mut face.avatar),
                 _ => {}
             }
             filters(&mut source.filters, &at, f);
@@ -3270,6 +3274,38 @@ impl Setup {
                     format!("{path}.audio_source"),
                     format!(
                         "{:?} is a {} source with no sound; select an audio source or program",
+                        other.id,
+                        other.kind.label()
+                    ),
+                ),
+                Some(_) => {}
+            }
+        }
+        for (i, source) in self.sources.iter().enumerate() {
+            let SourceKind::FloatingFace(face) = &source.kind else {
+                continue;
+            };
+            let path = format!("sources[{i}]");
+            let target = face.source.trim();
+            if target.is_empty() {
+                continue;
+            }
+            match self.source(target) {
+                None => issues.add(
+                    format!("{path}.source"),
+                    format!(
+                        "{:?} is not a source in this setup; select an existing video source",
+                        face.source
+                    ),
+                ),
+                Some(other) if other.id == source.id => issues.add(
+                    format!("{path}.source"),
+                    "a Floating Face source cannot use its own picture",
+                ),
+                Some(other) if !other.kind.can_feed_floating_face() => issues.add(
+                    format!("{path}.source"),
+                    format!(
+                        "{:?} is a {} source and cannot feed a Floating Face source; select an existing video source",
                         other.id,
                         other.kind.label()
                     ),
@@ -5603,5 +5639,78 @@ program = { encoder = { codec = "hevc", quality = 70 } }
             unknown: Default::default(),
         });
         assert!(!invalid_0011.validate_loaded().is_empty());
+    }
+
+    #[test]
+    fn floating_face_sources_share_a_video_source_and_reject_derived_feeds() {
+        let setup = Setup::from_toml(
+            r#"
+version = 1
+name = "Floating faces"
+
+[canvas]
+width = 1920
+height = 1080
+fps = 30
+
+[[sources]]
+id = "reading"
+kind = "test_pattern"
+
+[[sources]]
+id = "face-a"
+kind = "floating_face"
+source = "reading"
+avatar = "a.jpeg"
+face_lookup = true
+
+[[sources]]
+id = "face-b"
+kind = "floating_face"
+source = "reading"
+avatar = "b.jpeg"
+face_lookup = true
+
+[[sources]]
+id = "nested"
+kind = "floating_face"
+source = "face-a"
+avatar = "c.jpeg"
+
+[recording]
+folder = "/tmp"
+program = { encoder = { codec = "hevc", quality = 70 } }
+iso = { enabled = false, encoder = { codec = "hevc", quality = 70 } }
+
+[[scenes]]
+id = "main"
+items = []
+"#,
+        )
+        .unwrap();
+        let issues = setup.validate();
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|i| i.path == "sources.nested.source")
+                .count(),
+            1,
+            "{issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path == "sources.nested.source" && i.message.contains("cannot feed")),
+            "{issues:?}"
+        );
+        assert!(
+            !issues.iter().any(|i| i.path.starts_with("sources.face")),
+            "{issues:?}"
+        );
+        let mut valid = setup;
+        if let SourceKind::FloatingFace(face) = &mut valid.sources[3].kind {
+            face.source = "reading".into();
+        }
+        assert!(valid.validate().is_empty());
     }
 }

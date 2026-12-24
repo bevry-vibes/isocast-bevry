@@ -52,6 +52,7 @@ pub const KINDS: &[KindInfo] = &[
     kind("subtitles", "Subtitles", "subtitles"),
     kind("speech", "Audio Subtitles & Dubbing", "subtitles"),
     kind("audio_spectrum", "Audio Spectrum", "speaker"),
+    kind("floating_face", "Floating Face", "scan"),
     kind("browser", "Browser", "browser"),
     kind("chat", "Chat", "chat"),
     kind("color", "Color Source", "color"),

@@ -160,7 +160,16 @@ impl Drawing<'_> {
         let canvas = (setup.canvas.width, setup.canvas.height);
         let (width, height) = fit(canvas.0, canvas.1, max_width);
         let scale = width as f32 / canvas.0 as f32;
-        let filters_of = |id: &str| setup.source(id).map_or(&[][..], |s| &s.filters[..]);
+        let effective: std::collections::HashMap<String, Vec<Filter>> = setup
+            .sources
+            .iter()
+            .map(|s| (s.id.clone(), crate::filter::source_render_filters(s)))
+            .collect();
+        let filters_of = |id: &str| {
+            effective
+                .get(id)
+                .map_or(&[][..], |filters| filters.as_slice())
+        };
         let size_of = |id: &str| picture_size(setup, imported, id);
         let mut ids = NodeIds::default();
         let mut scenes = setup.scenes.clone();
@@ -289,12 +298,27 @@ pub(crate) fn picture_size(
     id: &str,
 ) -> Option<(u32, u32)> {
     let source = setup.source(id)?;
-    imported
+    let filters = crate::filter::source_render_filters(source);
+    let base = imported
         .iter()
         .find(|(source, _)| source == id)
-        .map(|(_, frame)| (frame.width, frame.height))
-        .or_else(|| settings_size(&source.kind, (setup.canvas.width, setup.canvas.height)))
-        .map(|size| crate::filter::output_size(&source.filters, size))
+        .map(|(_, frame)| (frame.width, frame.height));
+    let base = match base {
+        Some(size) => Some(size),
+        None => match &source.kind {
+            SourceKind::FloatingFace(face) => imported
+                .iter()
+                .find(|(source, _)| source == face.source.trim())
+                .map(|(_, frame)| (frame.width, frame.height))
+                .or_else(|| {
+                    setup.source(face.source.trim()).and_then(|s| {
+                        settings_size(&s.kind, (setup.canvas.width, setup.canvas.height))
+                    })
+                }),
+            _ => settings_size(&source.kind, (setup.canvas.width, setup.canvas.height)),
+        },
+    };
+    base.map(|size| crate::filter::output_size(&filters, size))
 }
 
 /// `ids` in an order where what a source's masks show comes before it.
@@ -669,14 +693,23 @@ fn take_frame_optional<P: Platform>(
     id: &str,
     data: &Arc<DataStore>,
 ) -> Result<Option<P::Frame>> {
-    if setup.source(id).is_some_and(|s| !s.kind.has_video()) {
+    let Some(source) = setup.source(id) else {
+        bail!("source {id:?} is not in the setup");
+    };
+    if !source.kind.has_video() {
         return Ok(None);
     }
+    // A Floating Face source shares the frames of the video source it
+    // derives from and is shaped by its synthetic filter afterwards.
+    let opened_id = match &source.kind {
+        SourceKind::FloatingFace(face) => face.source.trim(),
+        _ => id,
+    };
     // Generators start their timeline now.
     let timeline = Arc::new(Timeline::default());
     timeline.set_start(platform.now());
-    let budget = source::begin_open(platform, setup, id);
-    let opened = source::open(platform, setup, id, &timeline, data, budget)?;
+    let budget = source::begin_open(platform, setup, opened_id);
+    let opened = source::open(platform, setup, opened_id, &timeline, data, budget)?;
     let Some(video) = &opened.video else {
         return Ok(None);
     };
@@ -691,7 +724,7 @@ fn take_frame_optional<P: Platform>(
         std::thread::sleep(Duration::from_millis(10));
     }
     let camera = setup
-        .source(id)
+        .source(opened_id)
         .is_some_and(|s| matches!(s.kind, SourceKind::Camera(_)));
     if camera {
         std::thread::sleep(SETTLE);

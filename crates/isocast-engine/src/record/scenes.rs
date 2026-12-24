@@ -467,12 +467,18 @@ fn resolve<F: Clone>(
     let reported = &resolver.reported;
     let size_of = |id: &str| {
         let source = setup.source(id)?;
+        let filters = filter::source_render_filters(source);
         reported.get(id).copied().or_else(|| {
             slot(id)
                 .and_then(|slot| slot.newest())
                 .map(|frame| frame_size(&frame))
-                .or_else(|| settings_size(&source.kind, canvas))
-                .map(|size| output_size(&source.filters, size))
+                .or_else(|| match &source.kind {
+                    isocast_protocol::SourceKind::FloatingFace(face) => setup
+                        .source(face.source.trim())
+                        .and_then(|s| settings_size(&s.kind, canvas)),
+                    _ => settings_size(&source.kind, canvas),
+                })
+                .map(|size| output_size(&filters, size))
         })
     };
     resolver.contents.begin();
@@ -526,14 +532,7 @@ fn resolve<F: Clone>(
         .map(|id| {
             setup.source(id).map_or_else(
                 || Arc::from(Vec::new()),
-                |source| {
-                    source
-                        .filters
-                        .iter()
-                        .filter(|filter| filter.enabled)
-                        .cloned()
-                        .collect()
-                },
+                |source| filter::enabled_source_filters(source).into(),
             )
         })
         .collect();

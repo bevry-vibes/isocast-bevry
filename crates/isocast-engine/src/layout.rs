@@ -425,7 +425,14 @@ pub fn follow_source_sizes(
     let main = (sizes.canvas.width, sizes.canvas.height);
     let size_of = |id: &str| {
         let source = sizes.source(id)?;
-        settings_size(&source.kind, main).or_else(|| {
+        let filters = crate::filter::source_render_filters(source);
+        let base = match &source.kind {
+            SourceKind::FloatingFace(face) => sizes
+                .source(face.source.trim())
+                .and_then(|s| settings_size(&s.kind, main)),
+            _ => settings_size(&source.kind, main),
+        };
+        base.map(|size| output_size(&filters, size)).or_else(|| {
             live.iter()
                 .find(|(key, _)| key == id)
                 .map(|(_, size)| *size)
@@ -963,7 +970,14 @@ fn laid_out(
     let mut scenes = setup.scenes.clone();
     let size_of = |id: &str| {
         let source = setup.source(id)?;
-        settings_size(&source.kind, sources_canvas).map(|size| output_size(&source.filters, size))
+        let filters = crate::filter::source_render_filters(source);
+        let base = match &source.kind {
+            SourceKind::FloatingFace(face) => {
+                settings_size(&setup.source(face.source.trim())?.kind, sources_canvas)?
+            }
+            _ => settings_size(&source.kind, sources_canvas)?,
+        };
+        Some(output_size(&filters, base))
     };
     let mut sizer = Sizer::new(contents, data);
     Layouter::default().resolve(

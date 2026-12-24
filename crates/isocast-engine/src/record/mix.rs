@@ -416,12 +416,44 @@ impl SceneAudio {
             .scenes
             .iter()
             .map(|scene| {
-                let sources = scene
+                let mut sources: HashSet<String> = scene
                     .shown_sources(&setup.scenes)
                     .into_iter()
                     .filter(|id| scoped.contains(*id))
                     .map(str::to_owned)
                     .collect();
+                // A Floating Face source shows (and should keep hearing)
+                // the source whose frames it derives from.
+                let shown_here: Vec<String> = scene
+                    .shown_sources(&setup.scenes)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                let mut shown_basis = shown_here.clone();
+                for id in &shown_here {
+                    if let Some(isocast_protocol::SourceKind::FloatingFace(face)) =
+                        setup.source(id).map(|s| &s.kind)
+                    {
+                        let underlying = face.source.trim();
+                        if scoped.contains(underlying) {
+                            sources.insert(underlying.to_string());
+                        }
+                        shown_basis.push(underlying.to_string());
+                    }
+                }
+                // An Audio Subtitles & Dubbing source follows the scenes
+                // that show the source it listens to (directly or through a
+                // derived Floating Face view).
+                for source in &setup.sources {
+                    if !scoped.contains(&source.id) {
+                        continue;
+                    }
+                    if let isocast_protocol::SourceKind::Speech(speech) = &source.kind
+                        && shown_basis.iter().any(|id| id == speech.source.trim())
+                    {
+                        sources.insert(source.id.clone());
+                    }
+                }
                 (scene.id.clone(), sources)
             })
             .collect();

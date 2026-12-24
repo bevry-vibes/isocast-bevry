@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use isocast_protocol::{
-    BackgroundRemovalBackend, ColorCorrection, Crop, CropPad, FaceCropMode, Filter, FilterKind,
-    KeyAdjust, MaskMode, MaskRef, Scaling, Scene, Scroll,
+    BackgroundRemovalBackend, ColorCorrection, Crop, CropPad, FaceCropMode, FaceModel, Filter,
+    FilterKind, KeyAdjust, MaskMode, MaskRef, Scaling, Scene, Scroll, Source, SourceKind,
 };
 use wgpu::util::DeviceExt;
 
@@ -399,6 +399,92 @@ fn circle_spectrum(in: Varyings) -> @location(0) vec4<f32> {
     return bars_px + inside * (1.0 - alpha);
 }
 
+// Floating Face: square output combining face crop, avatar fallback/use,
+// circle crop, optional circle border and radial audio spectrum in the
+// same bounds. crop_rect.rect is the normalized square crop in the input
+// frame; crop_rect.face.x is 1 while a face is available.
+// v0: radius, bars, bar length, bar width;
+// v1: rotation turns, glow, spectrum on, border on;
+// v2: border width, face detection on, face crop on, fallback avatar on;
+// v3: circle crop on, avatar texture ready, unused, unused;
+// v4: border colour; v5: inner spectrum colour; v6: tip colour;
+// v7.x: spectrum opacity.
+@fragment
+fn floating_face(in: Varyings) -> @location(0) vec4<f32> {
+    let p = params.v;
+    let sq = (in.uv - vec2<f32>(0.5)) * 2.0;
+    let radius_px = length(sq);
+    let circle = clamp(p[0].x, 0.05, 0.95);
+    let aa = max(fwidth(radius_px), 0.002);
+    let detection = p[2].y > 0.5;
+    let crop = p[2].z > 0.5;
+    let fallback = p[2].w > 0.5;
+    let avatar_ready = p[3].y > 0.5;
+    let has_face = detection && crop_rect.face.x > 0.5;
+    let show_avatar = !detection || (!has_face && fallback);
+    var pic = vec4<f32>(0.0);
+    if (show_avatar) {
+        if (avatar_ready) {
+            let tex_size = vec2<f32>(textureDimensions(mask));
+            let art = tex_size.x / max(tex_size.y, 1.0);
+            var uv: vec2<f32>;
+            if (art >= 1.0) {
+                uv = vec2<f32>(in.uv.x, (in.uv.y - 0.5) * art + 0.5);
+            } else {
+                uv = vec2<f32>((in.uv.x - 0.5) / art + 0.5, in.uv.y);
+            }
+            if (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0))) {
+                pic = premultiplied(textureSampleLevel(mask, smp, uv, 0.0));
+            }
+        }
+    } else if (has_face && crop) {
+        let r = crop_rect.rect;
+        let uv = r.xy + in.uv * r.zw;
+        pic = textureSampleLevel(input, smp, uv, 0.0);
+    } else {
+        // Face detection is on but no crop applies: cover-fit the full
+        // frame into the square without stretching it.
+        let tex_size = vec2<f32>(textureDimensions(input));
+        let aspect = tex_size.x / max(tex_size.y, 1.0);
+        let scale = vec2<f32>(min(1.0, 1.0 / aspect), min(1.0, aspect));
+        let uv = (in.uv - vec2<f32>(0.5)) * scale + vec2<f32>(0.5);
+        pic = textureSampleLevel(input, smp, uv, 0.0);
+    }
+    let circle_mask = select(1.0, 1.0 - smoothstep(circle - aa, circle + aa, radius_px), p[3].x > 0.5);
+    let inside = pic * circle_mask;
+    let border_on = p[1].w > 0.5 && p[3].x > 0.5;
+    let border_width = clamp(p[2].x, 0.0, 0.2);
+    let edge = abs(radius_px - circle);
+    let stroke = 1.0 - smoothstep(border_width * 0.5 - aa, border_width * 0.5 + aa, edge);
+    let border_alpha = select(0.0, stroke * p[4].a, border_on && border_width > 0.0);
+    let border_px = vec4<f32>(p[4].rgb * border_alpha, border_alpha);
+    var out = inside * (1.0 - border_alpha) + border_px;
+    let bars = max(p[0].y, 1.0);
+    let length_max = p[0].z * (1.0 - circle);
+    let width = clamp(p[0].w, 0.05, 1.0);
+    let turns = fract(atan2(sq.y, sq.x) * 0.15915494 + p[1].x + 0.5);
+    let slot = turns * bars;
+    let bar_index = i32(floor(slot)) % i32(bars);
+    let q = audio_spectrum.bands[bar_index >> 2];
+    let lane = bar_index & 3;
+    var level = q.x;
+    if (lane == 1) { level = q.y; }
+    if (lane == 2) { level = q.z; }
+    if (lane == 3) { level = q.w; }
+    let frac = fract(slot) - 0.5;
+    let aa_angle = max(fwidth(frac), 0.002);
+    let outer = circle + length_max * level;
+    let radial = smoothstep(circle - aa, circle + aa, radius_px)
+        * (1.0 - smoothstep(outer - aa, outer + aa, radius_px));
+    let angular = 1.0 - smoothstep(width * 0.5 - aa_angle, width * 0.5 + aa_angle, abs(frac));
+    let ring = 1.0 - smoothstep(0.0, aa * 1.5, abs(radius_px - circle));
+    let t = clamp((radius_px - circle) / max(length_max, 1e-4), 0.0, 1.0);
+    let tint = mix(p[5], p[6], t);
+    let alpha = select(0.0, clamp(radial * angular + ring * p[1].y, 0.0, 1.0) * p[7].x, p[1].z > 0.5);
+    let bars_px = vec4<f32>(tint.rgb * alpha, alpha);
+    return bars_px + out * (1.0 - alpha);
+}
+
 // Face Avatar Fallback: pass the face-cropped picture while the chain's
 // trickled face flag is on; otherwise show the preset avatar image (binding
 // 4) fitted with the cover scale in v2.xy.
@@ -456,6 +542,7 @@ const PASSES: &[&str] = &[
     "source_mask",
     "spectrum",
     "circle_spectrum",
+    "floating_face",
     "face_crop",
     "face_avatar",
     "matte",
@@ -565,6 +652,21 @@ struct Bound {
     group: wgpu::BindGroup,
 }
 
+struct TrackerSpec {
+    index: usize,
+    threshold: f32,
+    detect_fps: u32,
+    smoothing: f32,
+    hold_ms: u32,
+    face_fraction: f32,
+    deadband: f32,
+    mode: FaceCropMode,
+    avatar: bool,
+    square: bool,
+    reference: Option<String>,
+    face_model: FaceModel,
+}
+
 struct TrackerEntry {
     tracker: FaceTracker,
     threshold: f32,
@@ -589,6 +691,12 @@ struct TrackerEntry {
     current: [f32; 4],
     /// This tracker belongs to a Face Avatar Fallback filter.
     avatar: bool,
+    /// Crop target uses square physical crop (Floating Face).
+    square: bool,
+    /// Optional reference photo path for "Which face?" selection.
+    reference: Option<String>,
+    /// Detector/descriptor model (built-in YuNet or Desert Ant Face CLI).
+    face_model: FaceModel,
     /// Last frame the tracker reported a face, for the avatar hold time.
     last_face: Option<Instant>,
 }
@@ -681,6 +789,9 @@ impl SceneAssets {
             let file = match &filter.kind {
                 FilterKind::ImageMask(mask) => File::Image(mask.path.clone()),
                 FilterKind::FaceAvatar(avatar) => File::Image(avatar.path.clone()),
+                FilterKind::FloatingFace(face) if !face.avatar.trim().is_empty() => {
+                    File::Image(face.avatar.clone())
+                }
                 FilterKind::ApplyLut(lut) => File::Table(lut.path.clone()),
                 _ => continue,
             };
@@ -1182,7 +1293,11 @@ impl Filters {
                 now.duration_since(seen) <= Duration::from_millis(u64::from(entry.hold_ms))
             })
         });
-        let goal = face_crop_target_at(bbox, state.center, entry.face_fraction, size);
+        let goal = if entry.square {
+            floating_face_target_at(bbox, state.center, entry.face_fraction, size)
+        } else {
+            face_crop_target_at(bbox, state.center, entry.face_fraction, size)
+        };
         let (target, locked) = stabilize_face_target(
             entry.mode,
             entry.target,
@@ -1253,6 +1368,10 @@ impl Filters {
                     provider = Some(index);
                     trackers.push((index, false));
                 }
+                FilterKind::FloatingFace(settings) if settings.face_detection => {
+                    provider = Some(index);
+                    trackers.push((index, false));
+                }
                 FilterKind::FaceAvatar(_) => {
                     if let Some(existing) = provider {
                         providers.insert(index, Some(existing));
@@ -1289,68 +1408,88 @@ impl Filters {
         {
             match &filter.kind {
                 FilterKind::FaceCrop(settings) => {
-                    active.push((
+                    active.push(TrackerSpec {
                         index,
-                        settings.threshold,
-                        settings.detect_fps.max(1),
-                        settings.smoothing,
-                        settings.hold_ms,
-                        settings.face_fraction,
-                        settings.deadband,
-                        settings.mode,
-                        false,
-                    ));
+                        threshold: settings.threshold,
+                        detect_fps: settings.detect_fps.max(1),
+                        smoothing: settings.smoothing,
+                        hold_ms: settings.hold_ms,
+                        face_fraction: settings.face_fraction,
+                        deadband: settings.deadband,
+                        mode: settings.mode,
+                        avatar: false,
+                        square: false,
+                        reference: None,
+                        face_model: FaceModel::Builtin,
+                    });
                 }
                 FilterKind::FaceAvatar(settings) if plan.contains(&(index, true)) => {
-                    active.push((
+                    active.push(TrackerSpec {
                         index,
-                        settings.threshold,
-                        settings.detect_fps.max(1),
-                        0.12,
-                        settings.hold_ms,
-                        0.62,
-                        0.03,
-                        FaceCropMode::default(),
-                        true,
-                    ));
+                        threshold: settings.threshold,
+                        detect_fps: settings.detect_fps.max(1),
+                        smoothing: 0.12,
+                        hold_ms: settings.hold_ms,
+                        face_fraction: 0.62,
+                        deadband: 0.03,
+                        mode: FaceCropMode::default(),
+                        avatar: true,
+                        square: false,
+                        reference: None,
+                        face_model: FaceModel::Builtin,
+                    });
+                }
+                FilterKind::FloatingFace(settings) if settings.face_detection => {
+                    active.push(TrackerSpec {
+                        index,
+                        threshold: settings.threshold,
+                        detect_fps: settings.detect_fps.max(1),
+                        smoothing: settings.smoothing,
+                        hold_ms: settings.hold_ms,
+                        face_fraction: settings.face_fraction,
+                        deadband: settings.deadband,
+                        mode: settings.mode,
+                        avatar: false,
+                        square: true,
+                        reference: settings.face_lookup.then(|| settings.avatar.clone()),
+                        face_model: settings.face_model,
+                    });
                 }
                 _ => {}
             }
         }
         self.trackers.retain(|(source, index), entry| {
             source.as_str() != id
-                || active.iter().any(|(i, threshold, .., avatar)| {
-                    i == index
-                        && entry.avatar == *avatar
-                        && (entry.threshold - *threshold).abs() < f32::EPSILON
+                || active.iter().any(|spec| {
+                    spec.index == *index
+                        && entry.avatar == spec.avatar
+                        && entry.square == spec.square
+                        && entry.reference == spec.reference
+                        && entry.face_model == spec.face_model
+                        && (entry.threshold - spec.threshold).abs() < f32::EPSILON
                 })
         });
         if active.is_empty() {
             return;
         }
         let data = self.data.clone();
-        for (
-            index,
-            threshold,
-            detect_fps,
-            smoothing,
-            hold_ms,
-            face_fraction,
-            deadband,
-            mode,
-            avatar,
-        ) in active
-        {
-            let key = (id.to_string(), index);
+        for spec in active {
+            let key = (id.to_string(), spec.index);
             let entry = self.trackers.entry(key).or_insert_with(|| TrackerEntry {
-                tracker: FaceTracker::spawn(id.to_string(), data.clone(), threshold),
-                threshold,
-                mode,
-                detect_fps,
-                smoothing,
-                deadband,
-                hold_ms,
-                face_fraction,
+                tracker: FaceTracker::spawn(
+                    id.to_string(),
+                    data.clone(),
+                    spec.threshold,
+                    spec.reference.clone(),
+                    spec.face_model,
+                ),
+                threshold: spec.threshold,
+                mode: spec.mode,
+                detect_fps: spec.detect_fps,
+                smoothing: spec.smoothing,
+                deadband: spec.deadband,
+                hold_ms: spec.hold_ms,
+                face_fraction: spec.face_fraction,
                 pending: None,
                 last_capture: None,
                 last_frame: None,
@@ -1358,26 +1497,26 @@ impl Filters {
                 locked: false,
                 force_target: false,
                 current: [0.0, 0.0, 1.0, 1.0],
-                avatar,
+                avatar: spec.avatar,
+                square: spec.square,
+                reference: spec.reference.clone(),
+                face_model: spec.face_model,
                 last_face: None,
             });
-            // Keep live settings changes effective without restarting the
-            // detector. A changed face fraction or mode applies at once
-            // instead of waiting for the deadband.
-            if (entry.face_fraction - face_fraction).abs() > f32::EPSILON {
-                entry.face_fraction = face_fraction;
+            if (entry.face_fraction - spec.face_fraction).abs() > f32::EPSILON {
+                entry.face_fraction = spec.face_fraction;
                 entry.force_target = true;
                 entry.locked = false;
             }
-            if entry.mode != mode {
-                entry.mode = mode;
+            if entry.mode != spec.mode {
+                entry.mode = spec.mode;
                 entry.locked = false;
                 entry.force_target = true;
             }
-            entry.detect_fps = detect_fps;
-            entry.smoothing = smoothing;
-            entry.deadband = deadband;
-            entry.hold_ms = hold_ms;
+            entry.detect_fps = spec.detect_fps;
+            entry.smoothing = spec.smoothing;
+            entry.deadband = spec.deadband;
+            entry.hold_ms = spec.hold_ms;
         }
         let any_pending = self
             .trackers
@@ -1780,16 +1919,31 @@ impl Filters {
             let Some(mut pass) = pass(&filter.kind, size, &clock) else {
                 continue;
             };
-            if matches!(filter.kind, FilterKind::FaceCrop(_)) {
-                pass.live_rect = self.face_crop_rect(id, index, size);
-                face_provider = Some(index);
+            let mut keep_face_provider = true;
+            match &filter.kind {
+                FilterKind::FaceCrop(_) => {
+                    pass.live_rect = self.face_crop_rect(id, index, size);
+                    face_provider = Some(index);
+                }
+                FilterKind::FloatingFace(settings) if settings.face_detection => {
+                    pass.live_rect = self.face_crop_rect(id, index, size);
+                    face_provider = Some(index);
+                }
+                FilterKind::FloatingFace(_) => {
+                    pass.live_rect = [0.0, 0.0, 1.0, 1.0];
+                    pass.face = None;
+                    keep_face_provider = false;
+                }
+                FilterKind::FaceAvatar(_) => {
+                    // Reuse the earlier Face Crop/Fallback provider, or this
+                    // filter's own tracker when none came before it.
+                    face_provider = face_plan.get(&index).copied().flatten();
+                }
+                _ => {}
             }
-            if matches!(filter.kind, FilterKind::FaceAvatar(_)) {
-                // Reuse the earlier Face Crop/Fallback provider, or this
-                // filter's own tracker when none came before it.
-                face_provider = face_plan.get(&index).copied().flatten();
+            if keep_face_provider {
+                pass.face = face_provider;
             }
-            pass.face = face_provider;
             if matches!(filter.kind, FilterKind::BackgroundRemoval(_)) {
                 pass.matte = Some(index);
             }
@@ -1817,11 +1971,16 @@ impl Filters {
             }
             if let Some(file) = &pass.file {
                 match self.asset(gpu, file) {
-                    // Passes that read files keep the size, so skipping one
-                    // changes no other.
+                    // A missing avatar still lets the face picture render;
+                    // other image passes are skipped so size stays unchanged.
+                    None if matches!(pass.entry, "floating_face" | "face_avatar") => {
+                        pass.file = None;
+                    }
                     None => continue,
                     Some(Asset::Image(image)) => {
-                        if pass.params[2] == [0.0; 4] {
+                        if pass.entry == "floating_face" {
+                            pass.params[3][1] = 1.0;
+                        } else if pass.params[2] == [0.0; 4] {
                             pass.params[2] = cover(pass.size, (image.width(), image.height()));
                         }
                     }
@@ -2239,6 +2398,7 @@ pub(crate) fn moving(filters: &[Filter]) -> bool {
                 | FilterKind::Shader(_)
                 | FilterKind::Spectrum(_)
                 | FilterKind::CircleSpectrum(_)
+                | FilterKind::FloatingFace(_)
                 | FilterKind::FaceCrop(_)
                 | FilterKind::FaceAvatar(_)
                 | FilterKind::BackgroundRemoval(_) => true,
@@ -2254,6 +2414,25 @@ pub(crate) fn moving(filters: &[Filter]) -> bool {
 }
 
 /// The size of a picture of `size` after `filters` (those that are on).
+/// A source's effective video filter chain: a Floating Face source adds its
+/// combined synthetic filter before any extra user filters.
+pub fn source_render_filters(source: &Source) -> Vec<Filter> {
+    let mut filters = Vec::new();
+    if let SourceKind::FloatingFace(face) = &source.kind {
+        filters.push(face.synthetic_filter());
+    }
+    filters.extend(source.filters.iter().cloned());
+    filters
+}
+
+/// Enabled effective video filters of the source.
+pub fn enabled_source_filters(source: &Source) -> Vec<Filter> {
+    source_render_filters(source)
+        .into_iter()
+        .filter(|filter| filter.enabled)
+        .collect()
+}
+
 pub fn output_size(filters: &[Filter], size: (u32, u32)) -> (u32, u32) {
     filters
         .iter()
@@ -2517,6 +2696,48 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 params,
                 size,
                 file: None,
+                delay: None,
+                mask: None,
+                base: 0,
+                shader: None,
+                spectrum: Some(settings.audio_source.clone()),
+                live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
+                matte: None,
+            });
+        }
+        FilterKind::FloatingFace(settings) => {
+            let side = size.0.min(size.1).max(1);
+            let mut params = [[0.0; 4]; PARAMS];
+            params[0] = [
+                settings.radius,
+                settings.bars as f32,
+                settings.bar_length,
+                settings.bar_width,
+            ];
+            params[1] = [
+                settings.rotation / 360.0,
+                settings.glow,
+                if settings.spectrum { 1.0 } else { 0.0 },
+                if settings.border { 1.0 } else { 0.0 },
+            ];
+            params[2] = [
+                settings.border_width,
+                if settings.face_detection { 1.0 } else { 0.0 },
+                if settings.face_crop { 1.0 } else { 0.0 },
+                if settings.fallback_avatar { 1.0 } else { 0.0 },
+            ];
+            params[3][0] = if settings.circle_crop { 1.0 } else { 0.0 };
+            params[4] = settings.border_color.rgba().unwrap_or([1.0; 4]);
+            params[5] = settings.color_low.rgba().unwrap_or([0.43, 0.77, 1.0, 1.0]);
+            params[6] = settings.color_high.rgba().unwrap_or([0.70, 0.53, 1.0, 1.0]);
+            params[7][0] = settings.opacity;
+            return Some(Pass {
+                entry: "floating_face",
+                params,
+                size: (side, side),
+                file: (!settings.avatar.trim().is_empty())
+                    .then(|| File::Image(settings.avatar.clone())),
                 delay: None,
                 mask: None,
                 base: 0,
@@ -3009,6 +3230,30 @@ fn face_crop_target_at(
     [left, top, zoom, zoom]
 }
 
+fn floating_face_target_at(
+    bbox: Option<FaceBox>,
+    center: Option<(f32, f32)>,
+    face_fraction: f32,
+    size: (u32, u32),
+) -> [f32; 4] {
+    let (width, height) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    let aspect = width / height;
+    let max_zoom = aspect.min(1.0).clamp(0.02, 1.0);
+    let Some(bbox) = bbox else {
+        let zy = max_zoom;
+        let zx = (zy / aspect).clamp(0.02, 1.0);
+        return [(1.0 - zx) * 0.5, (1.0 - zy) * 0.5, zx, zy];
+    };
+    let fraction = face_fraction.clamp(0.1, 0.9);
+    let needed = bbox.height.max(bbox.width * aspect) / fraction;
+    let zy = needed.clamp(0.02, max_zoom);
+    let zx = (zy / aspect).clamp(0.02, 1.0);
+    let (cx, cy) = center.unwrap_or_else(|| bbox.center());
+    let left = (cx - zx * 0.5).clamp(0.0, (1.0 - zx).max(0.0));
+    let top = (cy - zy * 0.5).clamp(0.0, (1.0 - zy).max(0.0));
+    [left, top, zx, zy]
+}
+
 fn begin_vision_capture(
     gpu: &Gpu,
     renderer: &Renderer,
@@ -3483,6 +3728,92 @@ mod tests {
         assert!(close(turn(120.0, [1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]));
         assert!(close(turn(120.0, [0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]));
         assert!(close(turn(73.0, [0.4, 0.4, 0.4]), [0.4, 0.4, 0.4]));
+    }
+
+    #[test]
+    fn floating_face_outputs_a_square_with_a_physical_square_crop() {
+        let filter: Filter = serde_json::from_value(serde_json::json!({
+            "kind": "floating_face", "avatar": "avatar.jpeg"
+        }))
+        .unwrap();
+        let wide = pass(&filter.kind, (1280, 720), &Clock::ZERO).unwrap();
+        assert_eq!(wide.size, (720, 720));
+        let tall = pass(&filter.kind, (720, 1280), &Clock::ZERO).unwrap();
+        assert_eq!(tall.size, (720, 720));
+        assert!((wide.params[0][0] - 0.74).abs() < 1e-6);
+        assert_eq!(wide.params[2][1], 1.0);
+        assert_eq!(wide.params[3][0], 1.0);
+
+        let bbox = FaceBox {
+            x: 0.35,
+            y: 0.25,
+            width: 0.20,
+            height: 0.40,
+        };
+        let rect = floating_face_target_at(Some(bbox), None, 0.5, (1280, 720));
+        let pixel_width = rect[2] * 1280.0;
+        let pixel_height = rect[3] * 720.0;
+        assert!((pixel_width - pixel_height).abs() < 0.01, "{rect:?}");
+        assert!(rect[2] > 0.0 && rect[3] > 0.0);
+        assert!(rect[0] >= 0.0 && rect[1] >= 0.0);
+        assert!(rect[0] + rect[2] <= 1.0 + 1e-5 && rect[1] + rect[3] <= 1.0 + 1e-5);
+        assert!(rect[3] >= bbox.height / 0.5 - 1e-4, "{rect:?}");
+        let full = floating_face_target_at(None, None, 0.5, (1280, 720));
+        assert!((full[2] * 1280.0 - full[3] * 720.0).abs() < 0.01);
+        assert!((full[0] + full[2] * 0.5 - 0.5).abs() < 1e-5);
+        assert!((full[1] + full[3] * 0.5 - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn floating_face_source_prepends_its_synthetic_filter() {
+        let setup = isocast_protocol::Setup::from_toml(
+            r#"
+version = 1
+name = "Floating face source"
+
+[canvas]
+width = 1920
+height = 1080
+fps = 30
+
+[[sources]]
+id = "camera"
+kind = "test_pattern"
+width = 1280
+height = 720
+
+[[sources]]
+id = "face"
+kind = "floating_face"
+source = "camera"
+avatar = "avatar.jpeg"
+face_detection = false
+
+[recording]
+folder = "/tmp"
+program = { encoder = { codec = "hevc", quality = 70 } }
+iso = { enabled = false, encoder = { codec = "hevc", quality = 70 } }
+
+[[scenes]]
+id = "main"
+items = []
+"#,
+        )
+        .unwrap();
+        let source = setup.source("face").unwrap();
+        let filters = source_render_filters(source);
+        assert!(matches!(filters[0].kind, FilterKind::FloatingFace(_)));
+        assert_eq!(filters.len(), 1);
+        assert_eq!(enabled_source_filters(source).len(), 1);
+        assert_eq!(output_size(&filters, (1280, 720)), (720, 720));
+        // Face detection off: no tracker, and the pass knows it.
+        let (trackers, _) = Filters::face_chain_plan(&filters);
+        assert!(trackers.is_empty());
+        let settings = match &filters[0].kind {
+            FilterKind::FloatingFace(settings) => settings,
+            _ => unreachable!(),
+        };
+        assert!(!settings.face_detection);
     }
 
     #[test]

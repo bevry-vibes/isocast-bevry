@@ -626,8 +626,8 @@ macro_rules! audio_filter_kinds {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Subtitles {
     /// Speech recognition engine: `whisper` (default; local open-weight
-    /// Whisper) or `trelis` (Trelis streaming-transcription-1, 20
-    /// languages including Indonesian, slower to load).
+    /// Whisper), `trelis` (Trelis streaming-transcription-1), or
+    /// `desert_ant` (Desert Ant Voz through the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: SubtitlesAsr,
     /// Translation engine: `opus` (default; local OPUS-MT) or
@@ -668,7 +668,8 @@ pub struct Subtitles {
 /// recognition and translation with the source's subtitles output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Dubbing {
-    /// Speech recognition engine: `whisper` (default) or `trelis`.
+    /// Speech recognition engine: `whisper` (default), `trelis`, or
+    /// `desert_ant` (Desert Ant Voz through the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: SubtitlesAsr,
     /// Translation engine: `opus` (default) or `foundation`.
@@ -735,6 +736,8 @@ pub enum SubtitlesAsr {
     Whisper,
     /// Trelis streaming-transcription-1 (20 languages, slow model load).
     Trelis,
+    /// Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).
+    DesertAnt,
 }
 
 /// Translation engine for a speech source.

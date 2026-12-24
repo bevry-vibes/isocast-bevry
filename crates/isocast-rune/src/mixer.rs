@@ -540,6 +540,11 @@ fn collect<'a>(setup: &'a Setup, items: &'a [SceneItem], shown: &mut HashSet<&'a
     for item in items {
         if let Some(id) = item.source.as_deref() {
             shown.insert(id);
+            if let Some(src) = setup.source(id)
+                && let isocast_protocol::SourceKind::FloatingFace(face) = &src.kind
+            {
+                shown.insert(face.source.trim());
+            }
         }
         if depth < 8
             && let Some(id) = item.scene.as_deref()
@@ -583,10 +588,20 @@ pub fn dock(s: &App) -> El {
         for src in setup.sources.iter().filter(|src| src.kind.has_audio()) {
             has_audio = true;
             let id = &src.id;
+            let shown_here = shown.contains(id.as_str())
+                || match &src.kind {
+                    isocast_protocol::SourceKind::Speech(speech) => {
+                        shown.contains(speech.source.trim())
+                    }
+                    isocast_protocol::SourceKind::FloatingFace(face) => {
+                        shown.contains(face.source.trim())
+                    }
+                    _ => false,
+                };
             // Video sources only matter while shown; audio-only sources play
             // in every scene unless Follow Scene scopes them to the scenes
-            // that show them.
-            if (src.kind.has_video() || src.audio.follow_scene) && !shown.contains(id.as_str()) {
+            // that show them. Subtitles & Dubbing follows its listened source.
+            if (src.kind.has_video() || src.audio.follow_scene) && !shown_here {
                 continue;
             }
             available += 1;
@@ -602,6 +617,7 @@ pub fn dock(s: &App) -> El {
                 model::source_name(src),
                 a.muted,
                 a.gain_db.to_bits(),
+                a.follow_scene,
                 a.monitor as u8,
                 mixed,
                 soloed,

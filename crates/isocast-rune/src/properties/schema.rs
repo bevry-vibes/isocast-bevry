@@ -71,6 +71,7 @@ pub fn filter_label(kind: &str) -> String {
         "face_crop" => "Face Crop".into(),
         "face_avatar" | "face_avatar_fallback" => "Face Avatar Fallback".into(),
         "circle_spectrum" => "Circle & Spectrum".into(),
+        "floating_face" => "Floating Face".into(),
         "spectrum" => "Spectrum (legacy)".into(),
         _ => humanize(kind),
     }

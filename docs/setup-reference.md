@@ -895,6 +895,7 @@ Plus one of these, chosen by its tag:
 - `kind = "background_removal"`: [BackgroundRemovalFilter](#backgroundremovalfilter)
 - `kind = "face_crop"`: [FaceCropFilter](#facecropfilter)
 - `kind = "face_avatar"`: [FaceAvatarFilter](#faceavatarfilter)
+- `kind = "floating_face"`: [FloatingFaceFilter](#floatingfacefilter)
 - `kind = "spectrum"`: [SpectrumFilter](#spectrumfilter) Legacy standalone radial spectrum. Use `circle_spectrum` for the combined circular crop and spectrum, or the Audio Spectrum source.
 - `kind = "circle_spectrum"`: [CircleSpectrumFilter](#circlespectrumfilter)
 - `kind = "shader"`: [ShaderFilter](#shaderfilter)
@@ -1275,6 +1276,50 @@ Face Avatar Fallback: shows a preset avatar image while no face is found in the 
 | `path` (required) | string | Avatar image path (absolute, `~/...`, or relative to the setup file) shown while no face is found. |
 | `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
 
+## FloatingFaceFilter
+
+Floating Face: one combined square filter with shared bounds for face detection/cropping, avatar fallback, circle crop, optional circle border and radial audio spectrum. Face detection switches on face lookup (using the Face Avatar picture as the reference so multiple Floating Faces can follow different people), face cropping, and fallback to the avatar when the face is missing. The output is always square.
+
+| Field | Type | Description |
+|---|---|---|
+| `audio_source` | string | Audio source id whose bands drive the spectrum ring, or "program" for the program mix. Default `"program"`. |
+| `avatar` | string | Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled. Default `""`. |
+| `bar_length` | number | Length of the longest bar as a fraction of the space between the circle and the square edge, 0.0 to 1.0. Default `0.7`. |
+| `bar_width` | number | Angular width of each bar as a fraction of its slot, 0.05 to 1.0. Default `0.58`. |
+| `bars` | integer | Number of radial bars, 8 to 128. Default `48`. |
+| `border` | boolean | Draw a border around the circle. Default `false`. |
+| `border_color` | [Color](#color) | Circle border colour. Default `"#ffffff"`. |
+| `border_width` | number | Circle border thickness as a fraction of half the square side, 0.0 to 0.2. Default `0.025`. |
+| `circle_crop` | boolean | Mask everything outside the circle. When off, the square picture fills the whole frame. Default `true`. |
+| `color_high` | [Color](#color) | Colour at the bar tips. Default `"#b388ff"`. |
+| `color_low` | [Color](#color) | Colour near the inner ring. Default `"#6cc5ff"`. |
+| `deadband` | number | Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2. Default `0.03`. |
+| `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
+| `face_crop` | boolean | Crop the picture to the detected face. When off, the full frame fills the circle. Default `true`. |
+| `face_detection` | boolean | Enable face detection. When off, the Face Avatar picture fills the circle. Default `true`. |
+| `face_fraction` | number | Fraction of the square output height the detected face should fill, 0.1 to 0.9. Default `0.62`. |
+| `face_lookup` | boolean | Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people. Default `false`. |
+| `face_model` | [FaceModel](#facemodel) | Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching). Default `"builtin"`. |
+| `fallback_avatar` | boolean | Show the Face Avatar picture while no face is found (or Face Lookup finds no match). Default `true`. |
+| `glow` | number | Brightness of the inner ring glow, 0.0 to 1.0. Default `0.5`. |
+| `hold_ms` | integer | Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000. Default `500`. |
+| `mode` | [FaceCropMode](#facecropmode) | How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop). Default `"sitting"`. |
+| `opacity` | number | Overall opacity of the spectrum overlay, 0.0 to 1.0. Default `1.0`. |
+| `radius` | number | Circle radius as a fraction of half the square side, 0.05 to 0.95. Default `0.74`. |
+| `rotation` | number | Rotation of the first bar in degrees clockwise. Default `0.0`. |
+| `smoothing` | number | Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0. Default `0.12`. |
+| `spectrum` | boolean | Draw the radial audio spectrum ring around the circle. The bars start at the circle radius and stay inside the square bounds. Default `true`. |
+| `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
+
+## FaceModel
+
+Which detector/descriptor model a Floating Face filter or source uses for face detection and Face Lookup.
+
+One of:
+
+- `"builtin"`: Built-in YuNet detector with a lightweight appearance descriptor (default; in process).
+- `"desert_ant"`: Desert Ant Face model through the installed `desertant` CLI (128-number faceprints; requires the face model pulled).
+
 ## SpectrumFilter
 
 A live circular audio spectrum drawn from the mixer's FFT bands, overlaid on the source's picture. On a transparent colour source only the bars show; on a camera or face crop the picture stays beneath them.
@@ -1477,6 +1522,7 @@ Plus one of these, chosen by its tag:
 - `kind = "subtitles"`: [SubtitlesSource](#subtitlessource)
 - `kind = "speech"`: [SpeechSource](#speechsource)
 - `kind = "audio_spectrum"`: [AudioSpectrumSource](#audiospectrumsource)
+- `kind = "floating_face"`: [FloatingFaceSource](#floatingfacesource)
 - `kind = "media"`: [MediaSource](#mediasource)
 - `kind = "browser"`: [BrowserSource](#browsersource)
 - `kind = "chat"`: [ChatSource](#chatsource)
@@ -1793,7 +1839,7 @@ Audio Subtitles & Dubbing: captions and dubbing for an existing audio source, sh
 
 | Field | Type | Description |
 |---|---|---|
-| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). Default `"whisper"`. |
+| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper), `trelis` (Trelis streaming-transcription-1), or `desert_ant` (Desert Ant Voz through the installed desertant CLI). Default `"whisper"`. |
 | `diarize` | boolean | Identify speakers on a shared microphone with ECAPA embeddings and publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`). Default `false`. |
 | `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
 | `dubbing` | [DubbingOptions](#dubbingoptions) (optional) | Enable synthesized dubbing into the native dub bus and track. |
@@ -1811,6 +1857,7 @@ One of:
 
 - `"whisper"`: Local whisper.cpp `small.en` (fast, default).
 - `"trelis"`: Trelis streaming-transcription-1 (20 languages, slow model load).
+- `"desert_ant"`: Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).
 
 ## DubbingOptions
 
@@ -1902,6 +1949,42 @@ One of:
 - `"horizontal"`: Horizontal bars growing from the left edge, one row per band.
 - `"wave"`: A smooth waveform-like line across the width.
 - `"circular"`: Radial bars around a circular ring.
+
+## FloatingFaceSource
+
+Floating Face source: a square derived video source that displays a floating face/avatar inside a circle with the live audio spectrum ring, using one combined pipeline over an existing video source. It has the same settings as the combined Floating Face filter plus the source it derives from.
+
+| Field | Type | Description |
+|---|---|---|
+| `audio_source` | string | Audio source id whose bands drive the spectrum ring, or "program" for the program mix. Default `"program"`. |
+| `avatar` | string | Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled. Default `""`. |
+| `bar_length` | number | Length of the longest bar as a fraction of the space between the circle and the square edge, 0.0 to 1.0. Default `0.7`. |
+| `bar_width` | number | Angular width of each bar as a fraction of its slot, 0.05 to 1.0. Default `0.58`. |
+| `bars` | integer | Number of radial bars, 8 to 128. Default `48`. |
+| `border` | boolean | Draw a border around the circle. Default `false`. |
+| `border_color` | [Color](#color) | Circle border colour. Default `"#ffffff"`. |
+| `border_width` | number | Circle border thickness as a fraction of half the square side, 0.0 to 0.2. Default `0.025`. |
+| `circle_crop` | boolean | Mask everything outside the circle. When off, the square picture fills the whole frame. Default `true`. |
+| `color_high` | [Color](#color) | Colour at the bar tips. Default `"#b388ff"`. |
+| `color_low` | [Color](#color) | Colour near the inner ring. Default `"#6cc5ff"`. |
+| `deadband` | number | Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2. Default `0.03`. |
+| `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
+| `face_crop` | boolean | Crop the picture to the detected face. When off, the full frame fills the circle. Default `true`. |
+| `face_detection` | boolean | Enable face detection. When off, the Face Avatar picture fills the circle. Default `true`. |
+| `face_fraction` | number | Fraction of the square output height the detected face should fill, 0.1 to 0.9. Default `0.62`. |
+| `face_lookup` | boolean | Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people. Default `false`. |
+| `face_model` | [FaceModel](#facemodel) | Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching). Default `"builtin"`. |
+| `fallback_avatar` | boolean | Show the Face Avatar picture while no face is found (or Face Lookup finds no match). Default `true`. |
+| `glow` | number | Brightness of the inner ring glow, 0.0 to 1.0. Default `0.5`. |
+| `hold_ms` | integer | Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000. Default `500`. |
+| `mode` | [FaceCropMode](#facecropmode) | How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop). Default `"sitting"`. |
+| `opacity` | number | Overall opacity of the spectrum overlay, 0.0 to 1.0. Default `0.95`. |
+| `radius` | number | Circle radius as a fraction of half the square side, 0.05 to 0.95. Default `0.74`. |
+| `rotation` | number | Rotation of the first bar in degrees clockwise. Default `0.0`. |
+| `smoothing` | number | Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0. Default `0.12`. |
+| `source` (required) | string | Existing video source whose frames feed this Floating Face source. |
+| `spectrum` | boolean | Draw the radial audio spectrum ring around the circle. The bars start at the circle radius and stay inside the square bounds. Default `true`. |
+| `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
 
 ## MediaSource
 

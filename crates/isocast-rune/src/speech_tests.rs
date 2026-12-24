@@ -415,3 +415,215 @@ fn face_avatar_filter_exposes_its_avatar_path_and_detection_fields() {
     desk.shows("Spectrum");
     desk.hides("Bars");
 }
+
+#[test]
+fn add_source_creates_floating_face_square_and_exposes_properties() {
+    let mut desk = Desk::sized((1280., 1400.));
+    desk.click("sources:add");
+    desk.shows("Floating Face");
+    desk.click("source:add:floating_face");
+    desk.shows("Video source");
+    desk.click("source:new:add");
+    let (id, params) = take_apply(&mut desk);
+    let source = &params["patch"]["sources"][0];
+    assert_eq!(source["kind"], "floating_face");
+    assert_eq!(source["source"], "camera");
+    assert_eq!(source["fallback_avatar"], false);
+    let item = &params["patch"]["scenes"][0]["items"][0];
+    assert_eq!(item["source"], source["id"]);
+    assert_eq!(item["fit"], "none");
+    assert_eq!(item["rect"]["width"], item["rect"]["height"]);
+    let added = source["id"].as_str().unwrap().to_owned();
+    desk.setup = merge_patch(&desk.setup, &params["patch"]);
+    answer(&mut desk, id);
+    desk.changed("floating-face");
+    desk.wait(1.);
+    desk.rt.update(|s, _| crate::properties::open(s, &added));
+    desk.settle();
+    desk.shows("Video source");
+    desk.shows("Avatar");
+    desk.shows("Face detection");
+    desk.shows("Face model");
+    desk.shows("Circle crop");
+    desk.shows("Border");
+    desk.shows("Spectrum");
+    desk.shows("Audio source");
+}
+
+#[test]
+fn floating_face_filter_exposes_combined_controls_and_visibility() {
+    let mut desk = Desk::sized((1280., 1400.));
+    desk.setup["sources"][0]["filters"] = json!([
+        {
+            "id": "floating-face",
+            "kind": "floating_face",
+            "avatar": "../../samples/avatar.jpeg",
+            "face_detection": true,
+            "face_model": "desert_ant",
+            "face_lookup": true,
+            "face_crop": true,
+            "fallback_avatar": true,
+            "circle_crop": true,
+            "border": true,
+            "border_width": 0.03,
+            "spectrum": true,
+            "audio_source": "program"
+        }
+    ]);
+    desk.changed("camera");
+    desk.wait(1.);
+    desk.rt.update(|s, _| crate::properties::open(s, "camera"));
+    desk.settle();
+    desk.click("properties/tab/Filters");
+    desk.shows("Floating Face");
+    desk.click("properties/filters/floating-face");
+    desk.shows("Face detection");
+    desk.shows("Face model");
+    desk.shows("Desert Ant Face");
+    desk.shows("Face lookup");
+    desk.shows("Face crop");
+    desk.shows("Fallback avatar");
+    desk.shows("Avatar");
+    desk.shows("Circle crop");
+    desk.shows("Radius");
+    desk.shows("Border");
+    desk.shows("Border width");
+    desk.shows("Border color");
+    desk.shows("Spectrum");
+    desk.shows("Audio source");
+    desk.shows("Bars");
+}
+
+#[test]
+fn floating_face_detection_off_shows_avatar_and_hides_detection_controls() {
+    let mut desk = Desk::sized((1280., 1400.));
+    desk.setup["sources"][0]["filters"] = json!([
+        {
+            "id": "floating-face",
+            "kind": "floating_face",
+            "avatar": "../../samples/avatar.jpeg",
+            "face_detection": false,
+            "face_lookup": true,
+            "face_crop": true,
+            "fallback_avatar": true,
+            "circle_crop": true,
+            "border": true,
+            "spectrum": true
+        }
+    ]);
+    desk.changed("camera");
+    desk.wait(1.);
+    desk.rt.update(|s, _| crate::properties::open(s, "camera"));
+    desk.settle();
+    desk.click("properties/tab/Filters");
+    desk.click("properties/filters/floating-face");
+    desk.shows("Avatar");
+    desk.shows("Face detection");
+    desk.hides("Face model");
+    desk.hides("Face lookup");
+    desk.hides("Face crop");
+    desk.hides("Fallback avatar");
+    desk.shows("Circle crop");
+}
+
+#[test]
+fn advanced_audio_properties_lists_scenes_and_header_help() {
+    let mut desk = Desk::sized((1280., 1600.));
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "speech",
+        "name": "Speech",
+        "kind": "speech",
+        "source": "mic",
+        "subtitles": {}
+    }));
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "spare",
+        "name": "Spare Tone",
+        "kind": "tone"
+    }));
+    desk.setup["scenes"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "mic-item", "source": "mic"}));
+    desk.status["scene"] = json!("main");
+    desk.changed("scenes");
+    desk.wait(1.);
+    desk.rt.update(|s, _| s.open_dialog("mixer", ""));
+    desk.settle();
+    desk.shows("Scenes");
+    desk.shows("Main");
+    desk.shows("Not in any scene");
+    let helps: Vec<String> = desk
+        .rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.help)
+        .collect();
+    for needle in [
+        "Name:",
+        "Scenes:",
+        "Volume:",
+        "Mute:",
+        "Mono:",
+        "Balance:",
+        "Sync Offset:",
+        "Audio Monitoring:",
+        "Tracks:",
+        "Follow scene:",
+    ] {
+        assert!(
+            helps.iter().any(|help| help.contains(needle)),
+            "header tooltip missing for {needle}: {helps:?}"
+        );
+    }
+}
+
+#[test]
+fn follow_scene_on_speech_tracks_the_underlying_source_scene() {
+    let mut desk = Desk::new();
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "speech",
+        "name": "Speech",
+        "kind": "speech",
+        "source": "mic",
+        "audio": {"follow_scene": true},
+        "subtitles": {}
+    }));
+    desk.status["scene"] = json!("main");
+    desk.changed("speech-follow");
+    desk.wait(1.);
+    assert!(
+        !has_key(&desk, "mixer:M:speech"),
+        "follow-scene speech is hidden while no scene shows the source it listens to"
+    );
+    desk.setup["scenes"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "mic-item", "source": "mic"}));
+    desk.changed("show-mic");
+    desk.wait(1.);
+    assert!(
+        has_key(&desk, "mixer:M:speech"),
+        "follow-scene speech appears while the scene shows its underlying source"
+    );
+    desk.rt.update(|s, _| s.open_dialog("mixer", ""));
+    desk.settle();
+    desk.click("mixer:follow:speech");
+    let (id, params) = take_apply(&mut desk);
+    assert_eq!(
+        params["patch"],
+        json!({"sources": [{"id": "speech", "audio": {"follow_scene": false}}]})
+    );
+    desk.setup = merge_patch(&desk.setup, &params["patch"]);
+    answer(&mut desk, id);
+    desk.changed("follow-off");
+    serve(&mut desk);
+    desk.click("mixer:close");
+    desk.status["scene"] = json!("intro");
+    desk.changed("intro");
+    desk.wait(1.);
+    assert!(
+        has_key(&desk, "mixer:M:speech"),
+        "follow-scene off shows speech in every scene"
+    );
+}

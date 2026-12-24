@@ -15,6 +15,7 @@ mod content;
 pub mod cover;
 pub mod critical;
 pub mod data;
+mod desertant;
 pub mod device_match;
 pub mod doctor;
 pub(crate) mod draw_list;

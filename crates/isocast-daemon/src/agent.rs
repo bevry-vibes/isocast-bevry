@@ -1488,6 +1488,7 @@ fn source_target_summary(kind: &SourceKind) -> Option<String> {
         SourceKind::Microphone(m) => Some(m.device.clone()),
         SourceKind::Image(i) => Some(i.path.clone()),
         SourceKind::Media(m) => m.files.first().cloned(),
+        SourceKind::FloatingFace(f) => Some(f.source.clone()),
         SourceKind::Browser(b) => b.url.clone().or_else(|| b.file.clone()),
         SourceKind::Color(c) => Some(c.color.0.clone()),
         SourceKind::Text(t) => t

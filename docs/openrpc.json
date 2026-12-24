@@ -9303,6 +9303,21 @@
           }
         ]
       },
+      "FaceModel": {
+        "description": "Which detector/descriptor model a Floating Face filter or source uses\nfor face detection and Face Lookup.",
+        "oneOf": [
+          {
+            "const": "builtin",
+            "description": "Built-in YuNet detector with a lightweight appearance descriptor (default; in process).",
+            "type": "string"
+          },
+          {
+            "const": "desert_ant",
+            "description": "Desert Ant Face model through the installed `desertant` CLI (128-number faceprints; requires the face model pulled).",
+            "type": "string"
+          }
+        ]
+      },
       "FadeToColor": {
         "properties": {
           "color": {
@@ -9863,6 +9878,23 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/FloatingFaceFilter"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "floating_face",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/SpectrumFilter"
               }
             ],
@@ -10223,6 +10255,23 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/FloatingFaceFilterResult"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "floating_face",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/SpectrumFilterResult"
               }
             ],
@@ -10399,6 +10448,810 @@
           "wrap_reverse"
         ],
         "type": "string"
+      },
+      "FloatingFaceFilter": {
+        "description": "Floating Face: one combined square filter with shared bounds for face\ndetection/cropping, avatar fallback, circle crop, optional circle border\nand radial audio spectrum. Face detection switches on face lookup (using\nthe Face Avatar picture as the reference so multiple Floating Faces can\nfollow different people), face cropping, and fallback to the avatar when\nthe face is missing. The output is always square.",
+        "properties": {
+          "audio_source": {
+            "default": "program",
+            "description": "Audio source id whose bands drive the spectrum ring, or \"program\" for the program mix.",
+            "type": "string"
+          },
+          "avatar": {
+            "default": "",
+            "description": "Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled.",
+            "type": "string"
+          },
+          "bar_length": {
+            "default": 0.7,
+            "description": "Length of the longest bar as a fraction of the space between the circle and the square edge, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bar_width": {
+            "default": 0.58,
+            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bars": {
+            "default": 48,
+            "description": "Number of radial bars, 8 to 128.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "border": {
+            "default": false,
+            "description": "Draw a border around the circle.",
+            "type": "boolean"
+          },
+          "border_color": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#ffffff",
+            "description": "Circle border colour."
+          },
+          "border_width": {
+            "default": 0.025,
+            "description": "Circle border thickness as a fraction of half the square side, 0.0 to 0.2.",
+            "format": "float",
+            "type": "number"
+          },
+          "circle_crop": {
+            "default": true,
+            "description": "Mask everything outside the circle. When off, the square picture fills the whole frame.",
+            "type": "boolean"
+          },
+          "color_high": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#b388ff",
+            "description": "Colour at the bar tips."
+          },
+          "color_low": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#6cc5ff",
+            "description": "Colour near the inner ring."
+          },
+          "deadband": {
+            "default": 0.03,
+            "description": "Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2.",
+            "format": "float",
+            "type": "number"
+          },
+          "detect_fps": {
+            "default": 8,
+            "description": "Detections per second, 1 to 30.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "face_crop": {
+            "default": true,
+            "description": "Crop the picture to the detected face. When off, the full frame fills the circle.",
+            "type": "boolean"
+          },
+          "face_detection": {
+            "default": true,
+            "description": "Enable face detection. When off, the Face Avatar picture fills the circle.",
+            "type": "boolean"
+          },
+          "face_fraction": {
+            "default": 0.62,
+            "description": "Fraction of the square output height the detected face should fill, 0.1 to 0.9.",
+            "format": "float",
+            "type": "number"
+          },
+          "face_lookup": {
+            "default": false,
+            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.",
+            "type": "boolean"
+          },
+          "face_model": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceModel"
+              }
+            ],
+            "default": "builtin",
+            "description": "Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching)."
+          },
+          "fallback_avatar": {
+            "default": true,
+            "description": "Show the Face Avatar picture while no face is found (or Face Lookup finds no match).",
+            "type": "boolean"
+          },
+          "glow": {
+            "default": 0.5,
+            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "hold_ms": {
+            "default": 500,
+            "description": "Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceCropMode"
+              }
+            ],
+            "default": "sitting",
+            "description": "How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop)."
+          },
+          "opacity": {
+            "default": 1.0,
+            "description": "Overall opacity of the spectrum overlay, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "radius": {
+            "default": 0.74,
+            "description": "Circle radius as a fraction of half the square side, 0.05 to 0.95.",
+            "format": "float",
+            "type": "number"
+          },
+          "rotation": {
+            "default": 0.0,
+            "description": "Rotation of the first bar in degrees clockwise.",
+            "format": "float",
+            "type": "number"
+          },
+          "smoothing": {
+            "default": 0.12,
+            "description": "Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "spectrum": {
+            "default": true,
+            "description": "Draw the radial audio spectrum ring around the circle. The bars start at the circle radius and stay inside the square bounds.",
+            "type": "boolean"
+          },
+          "threshold": {
+            "default": 0.6,
+            "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "FloatingFaceFilterResult": {
+        "description": "Floating Face: one combined square filter with shared bounds for face\ndetection/cropping, avatar fallback, circle crop, optional circle border\nand radial audio spectrum. Face detection switches on face lookup (using\nthe Face Avatar picture as the reference so multiple Floating Faces can\nfollow different people), face cropping, and fallback to the avatar when\nthe face is missing. The output is always square.",
+        "properties": {
+          "audio_source": {
+            "default": "program",
+            "description": "Audio source id whose bands drive the spectrum ring, or \"program\" for the program mix.",
+            "type": "string"
+          },
+          "avatar": {
+            "default": "",
+            "description": "Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled.",
+            "type": "string"
+          },
+          "bar_length": {
+            "default": 0.7,
+            "description": "Length of the longest bar as a fraction of the space between the circle and the square edge, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bar_width": {
+            "default": 0.58,
+            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bars": {
+            "default": 48,
+            "description": "Number of radial bars, 8 to 128.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "border": {
+            "default": false,
+            "description": "Draw a border around the circle.",
+            "type": "boolean"
+          },
+          "border_color": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#ffffff",
+            "description": "Circle border colour."
+          },
+          "border_width": {
+            "default": 0.025,
+            "description": "Circle border thickness as a fraction of half the square side, 0.0 to 0.2.",
+            "format": "float",
+            "type": "number"
+          },
+          "circle_crop": {
+            "default": true,
+            "description": "Mask everything outside the circle. When off, the square picture fills the whole frame.",
+            "type": "boolean"
+          },
+          "color_high": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#b388ff",
+            "description": "Colour at the bar tips."
+          },
+          "color_low": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#6cc5ff",
+            "description": "Colour near the inner ring."
+          },
+          "deadband": {
+            "default": 0.03,
+            "description": "Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2.",
+            "format": "float",
+            "type": "number"
+          },
+          "detect_fps": {
+            "default": 8,
+            "description": "Detections per second, 1 to 30.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "face_crop": {
+            "default": true,
+            "description": "Crop the picture to the detected face. When off, the full frame fills the circle.",
+            "type": "boolean"
+          },
+          "face_detection": {
+            "default": true,
+            "description": "Enable face detection. When off, the Face Avatar picture fills the circle.",
+            "type": "boolean"
+          },
+          "face_fraction": {
+            "default": 0.62,
+            "description": "Fraction of the square output height the detected face should fill, 0.1 to 0.9.",
+            "format": "float",
+            "type": "number"
+          },
+          "face_lookup": {
+            "default": false,
+            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.",
+            "type": "boolean"
+          },
+          "face_model": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceModel"
+              }
+            ],
+            "default": "builtin",
+            "description": "Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching)."
+          },
+          "fallback_avatar": {
+            "default": true,
+            "description": "Show the Face Avatar picture while no face is found (or Face Lookup finds no match).",
+            "type": "boolean"
+          },
+          "glow": {
+            "default": 0.5,
+            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "hold_ms": {
+            "default": 500,
+            "description": "Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceCropMode"
+              }
+            ],
+            "default": "sitting",
+            "description": "How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop)."
+          },
+          "opacity": {
+            "default": 1.0,
+            "description": "Overall opacity of the spectrum overlay, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "radius": {
+            "default": 0.74,
+            "description": "Circle radius as a fraction of half the square side, 0.05 to 0.95.",
+            "format": "float",
+            "type": "number"
+          },
+          "rotation": {
+            "default": 0.0,
+            "description": "Rotation of the first bar in degrees clockwise.",
+            "format": "float",
+            "type": "number"
+          },
+          "smoothing": {
+            "default": 0.12,
+            "description": "Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "spectrum": {
+            "default": true,
+            "description": "Draw the radial audio spectrum ring around the circle. The bars start at the circle radius and stay inside the square bounds.",
+            "type": "boolean"
+          },
+          "threshold": {
+            "default": 0.6,
+            "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "face_detection",
+          "face_model",
+          "face_lookup",
+          "face_crop",
+          "fallback_avatar",
+          "mode",
+          "face_fraction",
+          "threshold",
+          "detect_fps",
+          "smoothing",
+          "deadband",
+          "hold_ms",
+          "avatar",
+          "circle_crop",
+          "radius",
+          "border",
+          "border_width",
+          "border_color",
+          "spectrum",
+          "audio_source",
+          "bars",
+          "bar_length",
+          "bar_width",
+          "rotation",
+          "glow",
+          "color_low",
+          "color_high",
+          "opacity"
+        ],
+        "type": "object"
+      },
+      "FloatingFaceSource": {
+        "description": "Floating Face source: a square derived video source that displays a\nfloating face/avatar inside a circle with the live audio spectrum ring,\nusing one combined pipeline over an existing video source. It has the\nsame settings as the combined Floating Face filter plus the source it\nderives from.",
+        "properties": {
+          "audio_source": {
+            "default": "program",
+            "description": "Audio source id whose bands drive the spectrum ring, or \"program\" for the program mix.",
+            "type": "string"
+          },
+          "avatar": {
+            "default": "",
+            "description": "Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled.",
+            "type": "string"
+          },
+          "bar_length": {
+            "default": 0.7,
+            "description": "Length of the longest bar as a fraction of the space between the circle and the square edge, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bar_width": {
+            "default": 0.58,
+            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bars": {
+            "default": 48,
+            "description": "Number of radial bars, 8 to 128.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "border": {
+            "default": false,
+            "description": "Draw a border around the circle.",
+            "type": "boolean"
+          },
+          "border_color": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#ffffff",
+            "description": "Circle border colour."
+          },
+          "border_width": {
+            "default": 0.025,
+            "description": "Circle border thickness as a fraction of half the square side, 0.0 to 0.2.",
+            "format": "float",
+            "type": "number"
+          },
+          "circle_crop": {
+            "default": true,
+            "description": "Mask everything outside the circle. When off, the square picture fills the whole frame.",
+            "type": "boolean"
+          },
+          "color_high": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#b388ff",
+            "description": "Colour at the bar tips."
+          },
+          "color_low": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#6cc5ff",
+            "description": "Colour near the inner ring."
+          },
+          "deadband": {
+            "default": 0.03,
+            "description": "Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2.",
+            "format": "float",
+            "type": "number"
+          },
+          "detect_fps": {
+            "default": 8,
+            "description": "Detections per second, 1 to 30.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "face_crop": {
+            "default": true,
+            "description": "Crop the picture to the detected face. When off, the full frame fills the circle.",
+            "type": "boolean"
+          },
+          "face_detection": {
+            "default": true,
+            "description": "Enable face detection. When off, the Face Avatar picture fills the circle.",
+            "type": "boolean"
+          },
+          "face_fraction": {
+            "default": 0.62,
+            "description": "Fraction of the square output height the detected face should fill, 0.1 to 0.9.",
+            "format": "float",
+            "type": "number"
+          },
+          "face_lookup": {
+            "default": false,
+            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.",
+            "type": "boolean"
+          },
+          "face_model": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceModel"
+              }
+            ],
+            "default": "builtin",
+            "description": "Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching)."
+          },
+          "fallback_avatar": {
+            "default": true,
+            "description": "Show the Face Avatar picture while no face is found (or Face Lookup finds no match).",
+            "type": "boolean"
+          },
+          "glow": {
+            "default": 0.5,
+            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "hold_ms": {
+            "default": 500,
+            "description": "Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceCropMode"
+              }
+            ],
+            "default": "sitting",
+            "description": "How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop)."
+          },
+          "opacity": {
+            "default": 0.95,
+            "description": "Overall opacity of the spectrum overlay, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "radius": {
+            "default": 0.74,
+            "description": "Circle radius as a fraction of half the square side, 0.05 to 0.95.",
+            "format": "float",
+            "type": "number"
+          },
+          "rotation": {
+            "default": 0.0,
+            "description": "Rotation of the first bar in degrees clockwise.",
+            "format": "float",
+            "type": "number"
+          },
+          "smoothing": {
+            "default": 0.12,
+            "description": "Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "source": {
+            "description": "Existing video source whose frames feed this Floating Face source.",
+            "type": "string"
+          },
+          "spectrum": {
+            "default": true,
+            "description": "Draw the radial audio spectrum ring around the circle. The bars start at the circle radius and stay inside the square bounds.",
+            "type": "boolean"
+          },
+          "threshold": {
+            "default": 0.6,
+            "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "FloatingFaceSourceResult": {
+        "description": "Floating Face source: a square derived video source that displays a\nfloating face/avatar inside a circle with the live audio spectrum ring,\nusing one combined pipeline over an existing video source. It has the\nsame settings as the combined Floating Face filter plus the source it\nderives from.",
+        "properties": {
+          "audio_source": {
+            "default": "program",
+            "description": "Audio source id whose bands drive the spectrum ring, or \"program\" for the program mix.",
+            "type": "string"
+          },
+          "avatar": {
+            "default": "",
+            "description": "Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled.",
+            "type": "string"
+          },
+          "bar_length": {
+            "default": 0.7,
+            "description": "Length of the longest bar as a fraction of the space between the circle and the square edge, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bar_width": {
+            "default": 0.58,
+            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "bars": {
+            "default": 48,
+            "description": "Number of radial bars, 8 to 128.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "border": {
+            "default": false,
+            "description": "Draw a border around the circle.",
+            "type": "boolean"
+          },
+          "border_color": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#ffffff",
+            "description": "Circle border colour."
+          },
+          "border_width": {
+            "default": 0.025,
+            "description": "Circle border thickness as a fraction of half the square side, 0.0 to 0.2.",
+            "format": "float",
+            "type": "number"
+          },
+          "circle_crop": {
+            "default": true,
+            "description": "Mask everything outside the circle. When off, the square picture fills the whole frame.",
+            "type": "boolean"
+          },
+          "color_high": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#b388ff",
+            "description": "Colour at the bar tips."
+          },
+          "color_low": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#6cc5ff",
+            "description": "Colour near the inner ring."
+          },
+          "deadband": {
+            "default": 0.03,
+            "description": "Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2.",
+            "format": "float",
+            "type": "number"
+          },
+          "detect_fps": {
+            "default": 8,
+            "description": "Detections per second, 1 to 30.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "face_crop": {
+            "default": true,
+            "description": "Crop the picture to the detected face. When off, the full frame fills the circle.",
+            "type": "boolean"
+          },
+          "face_detection": {
+            "default": true,
+            "description": "Enable face detection. When off, the Face Avatar picture fills the circle.",
+            "type": "boolean"
+          },
+          "face_fraction": {
+            "default": 0.62,
+            "description": "Fraction of the square output height the detected face should fill, 0.1 to 0.9.",
+            "format": "float",
+            "type": "number"
+          },
+          "face_lookup": {
+            "default": false,
+            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.",
+            "type": "boolean"
+          },
+          "face_model": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceModel"
+              }
+            ],
+            "default": "builtin",
+            "description": "Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching)."
+          },
+          "fallback_avatar": {
+            "default": true,
+            "description": "Show the Face Avatar picture while no face is found (or Face Lookup finds no match).",
+            "type": "boolean"
+          },
+          "glow": {
+            "default": 0.5,
+            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "hold_ms": {
+            "default": 500,
+            "description": "Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceCropMode"
+              }
+            ],
+            "default": "sitting",
+            "description": "How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop)."
+          },
+          "opacity": {
+            "default": 0.95,
+            "description": "Overall opacity of the spectrum overlay, 0.0 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "radius": {
+            "default": 0.74,
+            "description": "Circle radius as a fraction of half the square side, 0.05 to 0.95.",
+            "format": "float",
+            "type": "number"
+          },
+          "rotation": {
+            "default": 0.0,
+            "description": "Rotation of the first bar in degrees clockwise.",
+            "format": "float",
+            "type": "number"
+          },
+          "smoothing": {
+            "default": 0.12,
+            "description": "Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "source": {
+            "description": "Existing video source whose frames feed this Floating Face source.",
+            "type": "string"
+          },
+          "spectrum": {
+            "default": true,
+            "description": "Draw the radial audio spectrum ring around the circle. The bars start at the circle radius and stay inside the square bounds.",
+            "type": "boolean"
+          },
+          "threshold": {
+            "default": 0.6,
+            "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "source",
+          "face_detection",
+          "face_model",
+          "face_lookup",
+          "face_crop",
+          "fallback_avatar",
+          "mode",
+          "face_fraction",
+          "threshold",
+          "detect_fps",
+          "smoothing",
+          "deadband",
+          "hold_ms",
+          "avatar",
+          "circle_crop",
+          "radius",
+          "border",
+          "border_width",
+          "border_color",
+          "spectrum",
+          "audio_source",
+          "bars",
+          "bar_length",
+          "bar_width",
+          "rotation",
+          "glow",
+          "color_low",
+          "color_high",
+          "opacity"
+        ],
+        "type": "object"
       },
       "FolderRoot": {
         "description": "One folder other computers can use.",
@@ -24093,6 +24946,23 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/FloatingFaceSource"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "floating_face",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/MediaSource"
               }
             ],
@@ -24689,6 +25559,23 @@
             "properties": {
               "kind": {
                 "const": "audio_spectrum",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FloatingFaceSourceResult"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "floating_face",
                 "type": "string"
               }
             },
@@ -25333,7 +26220,7 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20 languages\nincluding Indonesian, slower to load)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), or\n`desert_ant` (Desert Ant Voz through the installed desertant CLI)."
           },
           "diarize": {
             "default": false,
@@ -25414,7 +26301,7 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20 languages\nincluding Indonesian, slower to load)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), or\n`desert_ant` (Desert Ant Voz through the installed desertant CLI)."
           },
           "diarize": {
             "default": false,
@@ -27667,6 +28554,11 @@
           {
             "const": "trelis",
             "description": "Trelis streaming-transcription-1 (20 languages, slow model load).",
+            "type": "string"
+          },
+          {
+            "const": "desert_ant",
+            "description": "Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).",
             "type": "string"
           }
         ]

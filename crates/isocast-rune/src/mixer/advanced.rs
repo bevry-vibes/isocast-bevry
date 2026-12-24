@@ -1,5 +1,7 @@
 //! Advanced Audio Properties and the strip's secondary actions.
-use isocast_protocol::{Monitoring, Setup, Source};
+use std::collections::HashSet;
+
+use isocast_protocol::{Monitoring, SceneItem, Setup, Source, SourceKind};
 use rune::{El, InputMode, Key, TextStyle, col, el, row};
 use serde_json::json;
 
@@ -436,38 +438,130 @@ fn check(src: &Source, mono: bool) -> El {
     row().center().child(check)
 }
 
-const HEAD: [&str; 9] = [
-    "Name",
-    "Volume",
-    "Mute",
-    "Mono",
-    "Balance",
-    "Sync Offset",
-    "Audio Monitoring",
-    "Tracks",
-    "Follow scene",
+const HEAD: [(&str, &str); 10] = [
+    (
+        "Name",
+        "Name: source name in this setup, as shown in the Sources list.",
+    ),
+    (
+        "Scenes",
+        "Scenes: scenes that place this source. For Audio Subtitles & Dubbing, these are the scenes showing the audio source it listens to.",
+    ),
+    (
+        "Volume",
+        "Volume: gain in dB applied in the program mix and monitoring. ISO files keep the captured audio.",
+    ),
+    (
+        "Mute",
+        "Mute: silence this source in the program mix and monitoring. ISO files still record it.",
+    ),
+    (
+        "Mono",
+        "Mono: downmix stereo to mono in the program mix and monitoring. ISO files keep the original channels.",
+    ),
+    (
+        "Balance",
+        "Balance: pan between the left and right channels, from -1 (left) to 1 (right).",
+    ),
+    (
+        "Sync Offset",
+        "Sync Offset: shift this source's audio later (positive) or earlier (negative) in milliseconds.",
+    ),
+    (
+        "Audio Monitoring",
+        "Audio Monitoring: whether the monitoring device hears this source, and whether it still enters the program mix.",
+    ),
+    (
+        "Tracks",
+        "Tracks: which recordings include this source's sound: the Program mix and each ISO file's track.",
+    ),
+    (
+        "Follow scene",
+        "Follow scene: hear this source only while a scene places it. Audio Subtitles & Dubbing follows the scenes that show the audio source it listens to.",
+    ),
 ];
 const ROW: f32 = 46.;
 const PICKER: f32 = 3. * 28. + 2.;
 
-fn columns(width: f32, cells: [El; 9]) -> El {
-    // Name yields first, then the balance slider and the picker. At the
-    // minimum width the viewport scrolls instead of clipping controls.
-    let mut widths = [0., 104., 40., 44., 166., 106., 200., 148., 94.];
-    let space = width - 24. - 8. * 10.;
-    let spare = space - widths.iter().sum::<f32>();
-    let deficit = (90. - spare).max(0.);
-    widths[0] = spare.max(90.);
-    widths[4] -= deficit * 0.55;
-    widths[6] -= deficit * 0.45;
+fn columns(width: f32, cells: [El; 10]) -> El {
+    // All ten columns share the table width: fixed minimums keep every
+    // header and control readable, and any spare width goes to the columns
+    // that want it most (Name, Scenes, Balance, Monitoring, Tracks).
+    const MIN: [f32; 10] = [82., 72., 66., 32., 34., 84., 80., 92., 96., 66.];
+    const WANT: [f32; 10] = [150., 160., 104., 40., 44., 166., 106., 200., 148., 94.];
+    let space = (width - 24. - 9. * 10.).max(0.);
+    let min_sum: f32 = MIN.iter().sum();
+    let extra = (space - min_sum).max(0.);
+    let weight: f32 = WANT
+        .iter()
+        .zip(MIN)
+        .map(|(want, min)| (want - min).max(0.))
+        .sum();
+    let widths: Vec<f32> = WANT
+        .iter()
+        .zip(MIN)
+        .map(|(want, min)| {
+            let share = (want - min).max(0.) / weight.max(1.0);
+            min + extra * share
+        })
+        .collect();
     let mut line = row().w(width).px(12.).center_y().gap(10.).shrink_by(0.);
     for (cell, w) in cells.into_iter().zip(widths) {
-        line.push_child(cell.w(w));
+        line.push_child(cell.w(w).shrink_by(0.));
     }
     line
 }
 
-fn audio_row(s: &App, setup: &Setup, src: &Source, width: f32) -> El {
+fn collect_scene_sources(
+    setup: &Setup,
+    items: &[SceneItem],
+    sources: &mut HashSet<String>,
+    visited: &mut HashSet<String>,
+) {
+    for item in items {
+        if let Some(id) = item.source.as_deref() {
+            sources.insert(id.to_string());
+            if let Some(src) = setup.source(id)
+                && let SourceKind::Speech(speech) = &src.kind
+            {
+                sources.insert(speech.source.trim().to_string());
+            }
+        }
+        if let Some(scene) = item.scene.as_deref()
+            && visited.insert(scene.to_string())
+            && let Some(scene) = model::find_scene(setup, scene)
+        {
+            collect_scene_sources(setup, &scene.items, sources, visited);
+        }
+        collect_scene_sources(setup, &item.children, sources, visited);
+    }
+}
+
+/// The names of the setup scenes that attach src: a scene places it
+/// directly, or for Audio Subtitles & Dubbing a scene places the source it
+/// listens to.
+fn attached_scenes(setup: &Setup, src: &Source) -> Vec<String> {
+    let mut targets: Vec<String> = vec![src.id.clone()];
+    if let SourceKind::Speech(speech) = &src.kind {
+        let underlying = speech.source.trim();
+        if !underlying.is_empty() {
+            targets.push(underlying.to_string());
+        }
+    }
+    let mut out = Vec::new();
+    for scene in &setup.scenes {
+        let mut sources = HashSet::new();
+        let mut visited = HashSet::new();
+        visited.insert(scene.id.clone());
+        collect_scene_sources(setup, &scene.items, &mut sources, &mut visited);
+        if targets.iter().any(|target| sources.contains(target)) {
+            out.push(model::scene_name(scene).to_owned());
+        }
+    }
+    out
+}
+
+fn audio_row(s: &App, setup: &Setup, src: &Source, width: f32, attached: &str) -> El {
     let name = model::source_name(src);
     let balance = row()
         .center_y()
@@ -480,6 +574,19 @@ fn audio_row(s: &App, setup: &Setup, src: &Source, width: f32) -> El {
                 .child(kit::mono(Param::Balance.display(src.audio.balance))),
         );
     let open = s.arg == src.id;
+    let scenes_help = if attached.is_empty() {
+        "No scene places this source or, for Audio Subtitles & Dubbing, the source it listens to."
+            .to_string()
+    } else {
+        format!("Scenes: {attached}")
+    };
+    let scenes_cell = if attached.is_empty() {
+        kit::muted("Not in any scene")
+    } else {
+        kit::label(attached)
+    }
+    .truncate_fade()
+    .help(scenes_help);
     columns(
         width,
         [
@@ -489,6 +596,7 @@ fn audio_row(s: &App, setup: &Setup, src: &Source, width: f32) -> El {
                 .h(ROW - 2.)
                 .fill(kit::panel())
                 .sticky_left(0.),
+            scenes_cell,
             number(s, src, Param::Gain),
             check(src, false),
             check(src, true),
@@ -519,14 +627,14 @@ pub(super) fn sheet(s: &App) -> El {
     let table = (width - 42.).max(1004.);
     let header = columns(
         table,
-        HEAD.map(|title| {
+        HEAD.map(|(title, help)| {
             let mut cell = row().center_y();
             if matches!(title, "Mute" | "Mono") {
                 cell = cell.justify_center();
             } else if title == "Name" {
                 cell = cell.h(28.).fill(kit::chrome()).sticky_left(0.);
             }
-            cell.child(kit::muted(title).font(TextStyle::new(11., 500.)))
+            cell.child(kit::muted(title).font(TextStyle::new(11., 500.)).help(help))
         }),
     )
     .h(28.)
@@ -559,18 +667,22 @@ pub(super) fn sheet(s: &App) -> El {
                 iso_checked(setup, src),
             );
             let edits = (draft(s, id, Param::Gain), draft(s, id, Param::Offset));
+            let attached = attached_scenes(setup, src);
+            let attached_label = attached.join(", ");
             let version = (
                 model::source_name(src),
                 audio,
+                a.follow_scene,
                 routes,
                 edits,
                 open,
                 table.to_bits(),
+                attached_label.clone(),
             );
             // Rune also invalidates a memo when the kit's provided editor
             // changes (selection, focus or an active IME composition).
             body.push_child(rune::memo(format!("mixer:audio-row:{id}"), version, || {
-                audio_row(s, setup, src, table)
+                audio_row(s, setup, src, table, &attached_label)
             }));
         }
     }

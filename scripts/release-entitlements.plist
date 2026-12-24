@@ -12,5 +12,11 @@
          allow-jit alone does not cover that allocation strategy. -->
     <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
     <true/>
+    <!-- Native speech/matte/runtime libraries are loaded with dlopen from
+         Homebrew or the model cache (libwhisper/libggml, ONNX Runtime), which
+         are ad-hoc signed, so hardened runtime library validation must allow
+         them. Without this Whisper/ONNX Runtime fail to load in signed builds. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
 </dict>
 </plist>
