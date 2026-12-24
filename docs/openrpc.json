@@ -6389,6 +6389,17 @@
             "default": "whisper",
             "description": "Speech recognition engine: `whisper` (default) or `trelis`."
           },
+          "diarize": {
+            "default": false,
+            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\nroute dubs by speaker slot.",
+            "type": "boolean"
+          },
+          "diarizer_threshold": {
+            "default": 0.45,
+            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
+            "format": "float",
+            "type": "number"
+          },
           "replace_original": {
             "default": false,
             "description": "Replace (mute) the original dialogue in the program mix while the\ndub track plays.",
@@ -6407,6 +6418,24 @@
             ],
             "default": "en",
             "description": "Spoken language in this source's sound: `en` (default) or `id`."
+          },
+          "speaker": {
+            "description": "When diarizing, only synthesize this speaker slot (1-based);\nabsent synthesizes every speaker on this dub track.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "speaker_count": {
+            "default": 0,
+            "description": "Expected number of speakers for diarization (0 = automatic).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
           },
           "target_language": {
             "allOf": [
@@ -6455,6 +6484,17 @@
             "default": "whisper",
             "description": "Speech recognition engine: `whisper` (default) or `trelis`."
           },
+          "diarize": {
+            "default": false,
+            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\nroute dubs by speaker slot.",
+            "type": "boolean"
+          },
+          "diarizer_threshold": {
+            "default": 0.45,
+            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
+            "format": "float",
+            "type": "number"
+          },
           "replace_original": {
             "default": false,
             "description": "Replace (mute) the original dialogue in the program mix while the\ndub track plays.",
@@ -6473,6 +6513,24 @@
             ],
             "default": "en",
             "description": "Spoken language in this source's sound: `en` (default) or `id`."
+          },
+          "speaker": {
+            "description": "When diarizing, only synthesize this speaker slot (1-based);\nabsent synthesizes every speaker on this dub track.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "speaker_count": {
+            "default": 0,
+            "description": "Expected number of speakers for diarization (0 = automatic).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
           },
           "target_language": {
             "allOf": [
@@ -6515,7 +6573,10 @@
           "tts_engine",
           "voice",
           "separate_track",
-          "replace_original"
+          "replace_original",
+          "diarize",
+          "speaker_count",
+          "diarizer_threshold"
         ],
         "type": "object"
       },
@@ -26901,6 +26962,17 @@
             "default": "whisper",
             "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20\nlanguages including Indonesian, slower to load)."
           },
+          "diarize": {
+            "default": false,
+            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\npublish per-speaker caption keys (`caption.<source>.s<N>.<lang>`).",
+            "type": "boolean"
+          },
+          "diarizer_threshold": {
+            "default": 0.45,
+            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
+            "format": "float",
+            "type": "number"
+          },
           "embed_container": {
             "default": false,
             "description": "Embed subtitle cues in the recording container and stream where\nthe protocol or container supports a timed-text track.",
@@ -26919,6 +26991,14 @@
             ],
             "default": "en",
             "description": "Spoken language in this source's sound: `en` (default) or `id`."
+          },
+          "speaker_count": {
+            "default": 0,
+            "description": "Expected number of speakers for diarization (0 = automatic).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
           },
           "target_language": {
             "allOf": [
@@ -26976,6 +27056,17 @@
             "default": "whisper",
             "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20\nlanguages including Indonesian, slower to load)."
           },
+          "diarize": {
+            "default": false,
+            "description": "Identify speakers on a shared microphone with ECAPA embeddings and\npublish per-speaker caption keys (`caption.<source>.s<N>.<lang>`).",
+            "type": "boolean"
+          },
+          "diarizer_threshold": {
+            "default": 0.45,
+            "description": "Cosine similarity threshold for diarizer clustering (0 to 1);\n0.45 matches the shared-mic baseline.",
+            "format": "float",
+            "type": "number"
+          },
           "embed_container": {
             "default": false,
             "description": "Embed subtitle cues in the recording container and stream where\nthe protocol or container supports a timed-text track.",
@@ -26994,6 +27085,14 @@
             ],
             "default": "en",
             "description": "Spoken language in this source's sound: `en` (default) or `id`."
+          },
+          "speaker_count": {
+            "default": 0,
+            "description": "Expected number of speakers for diarization (0 = automatic).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
           },
           "target_language": {
             "allOf": [
@@ -27020,7 +27119,10 @@
           "source_language",
           "target_language",
           "embed_container",
-          "embed_file"
+          "embed_file",
+          "diarize",
+          "speaker_count",
+          "diarizer_threshold"
         ],
         "type": "object"
       },
@@ -27130,6 +27232,16 @@
             "default": "",
             "description": "The audio source whose `subtitles` audio filter provides the cues.",
             "type": "string"
+          },
+          "speaker": {
+            "description": "Speaker slot (1-based) for a diarized shared-microphone pipeline;\nabsent shows the mixed microphone key.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "weight": {
             "default": 400,
@@ -27267,6 +27379,16 @@
             "default": "",
             "description": "The audio source whose `subtitles` audio filter provides the cues.",
             "type": "string"
+          },
+          "speaker": {
+            "description": "Speaker slot (1-based) for a diarized shared-microphone pipeline;\nabsent shows the mixed microphone key.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "weight": {
             "default": 400,

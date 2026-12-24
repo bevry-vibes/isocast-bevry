@@ -1603,9 +1603,12 @@ Live captions from this source's sound: native speech recognition and optional t
 | Field | Type | Description |
 |---|---|---|
 | `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). Default `"whisper"`. |
+| `diarize` | boolean | Identify speakers on a shared microphone with ECAPA embeddings and publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`). Default `false`. |
+| `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
 | `embed_container` | boolean | Embed subtitle cues in the recording container and stream where the protocol or container supports a timed-text track. Default `false`. |
 | `embed_file` | boolean | Write a subtitle sidecar file (for example `.srt`) alongside each recording file. Default `false`. |
 | `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in this source's sound: `en` (default) or `id`. Default `"en"`. |
+| `speaker_count` | integer | Expected number of speakers for diarization (0 = automatic). Default `0`. Max 255. |
 | `target_language` | [SubtitlesTargetLanguage](#subtitlestargetlanguage) | Language the captions are translated into: `id` (default), `en`, or `none` to show only the original-language captions without a translator backend. Default `"id"`. |
 | `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence, slower but cleaner). Default `"opus"`. |
 
@@ -1649,9 +1652,13 @@ Speech recognition and synthesis that produce a native dub audio track from this
 | Field | Type | Description |
 |---|---|---|
 | `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default) or `trelis`. Default `"whisper"`. |
+| `diarize` | boolean | Identify speakers on a shared microphone with ECAPA embeddings and route dubs by speaker slot. Default `false`. |
+| `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
 | `replace_original` | boolean | Replace (mute) the original dialogue in the program mix while the dub track plays. Default `false`. |
 | `separate_track` | boolean | Mix the synthesized speech into a separate native dub audio track. Default `true`. |
 | `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in this source's sound: `en` (default) or `id`. Default `"en"`. |
+| `speaker` | integer (optional) | When diarizing, only synthesize this speaker slot (1-based); absent synthesizes every speaker on this dub track. Max 255. |
+| `speaker_count` | integer | Expected number of speakers for diarization (0 = automatic). Default `0`. Max 255. |
 | `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the dub speaks: `id` (default) or `en`. Default `"id"`. |
 | `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default) or `foundation`. Default `"opus"`. |
 | `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), or `siri` (optional macOS voice). Default `"arbo"`. |
@@ -1815,6 +1822,7 @@ Live caption textbox: shows one subtitle pipeline's active cue in a chosen langu
 | `shadow` | [TextShadow](#textshadow) (optional) | |
 | `size` | number | Font size in pixels. Default `72.0`. |
 | `source` | string | The audio source whose `subtitles` audio filter provides the cues. Default `""`. |
+| `speaker` | integer (optional) | Speaker slot (1-based) for a diarized shared-microphone pipeline; absent shows the mixed microphone key. Max 255. |
 | `weight` | integer | 100 (thin) to 900 (black); 400 is regular, 700 bold. Default `400`. Max 65535. |
 | `width` | integer (optional) | A fixed width in pixels; defaults to 960 for a subtitle textbox. Default `960`. |
 | `wrap_width` | integer (optional) | Wrap lines at this width in pixels; otherwise each line of the text is one line. |

@@ -4,15 +4,15 @@ Status: 2026-12-24. This fork adds the Speaker Stage effects and a native speech
 
 ## Protocol surface
 
-- `AudioFilterKind::Subtitles`: ASR/translation/language settings plus `embed_container` and `embed_file`.
-- `AudioFilterKind::Dubbing`: shared ASR/translation settings, TTS engine/voice, `separate_track`, and `replace_original`.
-- `SourceKind::Subtitles`: a styled live textbox referencing an audio source, subtitles filter id/key, and language; placement stays on scene items.
+- `AudioFilterKind::Subtitles`: ASR/translation/language settings plus `embed_container`, `embed_file`, and diarization (`diarize`, `speaker_count`, `diarizer_threshold`).
+- `AudioFilterKind::Dubbing`: shared ASR/translation settings, TTS engine/voice, `separate_track`, `replace_original`, diarization, and optional `speaker` slot routing.
+- `SourceKind::Subtitles`: a styled live textbox referencing an audio source, subtitles filter id/key, language, and optional `speaker` slot (data keys `caption.<source>.s<N>.<language>`); placement stays on scene items.
 - `SubtitleCue` / `SubtitleCueState` and `EngineInfo.speech` (`SpeechStatus`) report timed cues, model readiness, pipelines and warnings.
 - Offline speech methods: `speech_transcribe`, `speech_translate`, `speech_speak`, `speech_diarize`; paths are checked against folder roots for network callers.
 
 ## Engine boundaries
 
-- `crates/isocast-speech` is a provider crate with no socket service: model registry and SHA-256 cache, whisper.cpp FFI shim, ONNX Runtime dynamic shim, OPUS-MT Unigram decode, ArboTTS Rust G2P/synthesis, ECAPA ONNX embeddings with online cosine clustering, energy VAD, resampling and offline file helpers.
+- `crates/isocast-speech` loads whisper.cpp/ggml and ONNX Runtime with dlopen at runtime (no Homebrew dylib linked into the app binary) and is a provider crate with no socket service: model registry and SHA-256 cache, whisper.cpp FFI shim, ONNX Runtime dynamic shim, OPUS-MT Unigram decode, ArboTTS Rust G2P/synthesis, ECAPA ONNX embeddings with online cosine clustering, energy VAD, resampling and offline file helpers.
 - `crates/isocast-engine/src/speech.rs` taps source audio before the mix, runs bounded worker queues per source, publishes timed cues to `CueStore`, derives `caption.<source>.<language>` data keys, and schedules dub PCM into `dub.rs` buses/tracks.
 - `crates/isocast-engine/src/subtitles.rs` writes SRT sidecars and calls `isocast-mux::timed_text` to embed tx3g tracks after files finish.
 - `crates/isocast-engine/src/matte.rs` runs MODNet and PP-HumanSeg in-process through tract; no Python helper remains.
@@ -25,6 +25,6 @@ Provider types are plain Rust traits/structs in `isocast-speech`, so an upstream
 ## Known limits to document in an upstream PR
 
 - Container subtitle embedding covers finished MOV/MP4/M4V files by rewriting them with tx3g tracks; RTMP/FLV has no universal timed-text track, so live caption data keys and rendered subtitle sources are the fallback.
-- Live shared-microphone speaker routing into separate caption keys/dub buses is not wired yet; offline diarization and ECAPA embeddings are implemented and tested.
+- Live shared-microphone speaker routing uses ECAPA online clustering in the engine speech worker for per-speaker caption keys and per-speaker dub tracks; automatic active-speaker dimming (the retired sidecar toggle behavior) is not migrated.
 - M1 live latency, RSS, CPU and drop measurements for the native runtime and the MODNet cost after removing the helper are unmeasured; deterministic functional tests and small native measurements are recorded in `docs/options-and-hardware.md` and the plan companion.
 - CI stays disabled on the fork while billing is unresolved.
