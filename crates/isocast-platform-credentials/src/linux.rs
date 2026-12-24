@@ -935,7 +935,9 @@ mod tests {
         };
         let stale = make(&format!(".write-{dead}-0"), true);
         let fresh = make(&format!(".write-{dead}-1"), false);
-        let own = make(&format!(".write-{}-0", std::process::id()), true);
+        // Keep this fixture name away from write's process-wide serial counter,
+        // whose first set() in this test binary would also try serial 0.
+        let own = make(&format!(".write-{}-{}", std::process::id(), u64::MAX), true);
         let other = make(".write-notes", true);
         let secret = make(&key("service", "account").into_string().unwrap(), true);
         // A symlink with a temp name: neither it nor its target is touched.
