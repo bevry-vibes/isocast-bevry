@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 
-use isocast_protocol::MatteBackend;
+use isocast_protocol::BackgroundRemovalBackend;
 use parking_lot::Mutex;
 use tract_onnx::prelude::*;
 
@@ -78,17 +78,17 @@ pub struct MatteTracker {
     jobs: Option<SyncSender<(u64, Vec<u8>)>>,
     state: Arc<Mutex<MatteMask>>,
     capture: (usize, usize),
-    backend: MatteBackend,
+    backend: BackgroundRemovalBackend,
     /// Results older than this generation belong to a cut and are ignored.
     fresh_from: Arc<AtomicU64>,
 }
 
 impl MatteTracker {
     /// Start a worker for the requested open-weight matte backend.
-    pub fn spawn(temporal: f32, effective: MatteBackend) -> Self {
+    pub fn spawn(temporal: f32, effective: BackgroundRemovalBackend) -> Self {
         let capture = match effective {
-            MatteBackend::ModNet => (MODNET_WIDTH, MODNET_HEIGHT),
-            MatteBackend::PpHumanSeg => (MASK_SIZE, MASK_SIZE),
+            BackgroundRemovalBackend::ModNet => (MODNET_WIDTH, MODNET_HEIGHT),
+            BackgroundRemovalBackend::PpHumanSeg => (MASK_SIZE, MASK_SIZE),
         };
         let (tx, rx) = mpsc::sync_channel::<(u64, Vec<u8>)>(1);
         let state = Arc::new(Mutex::new(MatteMask {
@@ -102,8 +102,8 @@ impl MatteTracker {
             .name("matte-tracker".into())
             .spawn(move || {
                 let mut worker = match effective {
-                    MatteBackend::ModNet => Some(Worker::ModNet(ModNetWorker::new())),
-                    MatteBackend::PpHumanSeg => load_model()
+                    BackgroundRemovalBackend::ModNet => Some(Worker::ModNet(ModNetWorker::new())),
+                    BackgroundRemovalBackend::PpHumanSeg => load_model()
                         .ok()
                         .map(|model| Worker::Tract(Box::new(model))),
                 };
@@ -165,7 +165,7 @@ impl MatteTracker {
 
     /// Whether the capture is aspect-fit letterboxed (MODNet) or stretched.
     pub fn letterboxed(&self) -> bool {
-        self.backend == MatteBackend::ModNet
+        self.backend == BackgroundRemovalBackend::ModNet
     }
 
     /// Forget results from before a cut; the next capture generation is next_seq.
@@ -340,7 +340,7 @@ mod tests {
                 generation: 7,
             })),
             capture: (MASK_SIZE, MASK_SIZE),
-            backend: MatteBackend::PpHumanSeg,
+            backend: BackgroundRemovalBackend::PpHumanSeg,
             fresh_from: Arc::new(AtomicU64::new(1)),
         };
         assert!(tracker.latest(0).is_some());

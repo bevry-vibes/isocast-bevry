@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use isocast_protocol::{
-    ColorCorrection, Crop, CropPad, FaceCropMode, Filter, FilterKind, KeyAdjust, MaskMode, MaskRef,
-    MatteBackend, Scaling, Scene, Scroll,
+    BackgroundRemovalBackend, ColorCorrection, Crop, CropPad, FaceCropMode, Filter, FilterKind,
+    KeyAdjust, MaskMode, MaskRef, Scaling, Scene, Scroll,
 };
 use wgpu::util::DeviceExt;
 
@@ -62,6 +62,9 @@ struct SpectrumBands {
 // width, height.
 struct CropRect {
     rect: vec4<f32>,
+    // face.x is 1 while the filter chain has a detected face (trickled down
+    // from Face Crop or a self-detecting Face Avatar Fallback).
+    face: vec4<f32>,
 }
 @group(0) @binding(8) var<uniform> crop_rect: CropRect;
 // Live person alpha mask for the matte filter; red channel holds alpha.
@@ -319,7 +322,9 @@ fn luma_key(in: Varyings) -> @location(0) vec4<f32> {
 @fragment
 fn spectrum(in: Varyings) -> @location(0) vec4<f32> {
     let p = params.v;
-    let point = (in.uv - vec2<f32>(0.5)) * 2.0;
+    let aspect = max(p[5].x, 0.001);
+    let scale = vec2<f32>(max(aspect, 1.0), max(1.0 / aspect, 1.0));
+    let point = (in.uv - vec2<f32>(0.5)) * 2.0 * scale;
     let radius = length(point);
     let bars = max(p[0].x, 1.0);
     let inner = clamp(p[0].y, 0.05, 0.95);
@@ -350,6 +355,61 @@ fn spectrum(in: Varyings) -> @location(0) vec4<f32> {
     // face-cropped circle keeps its picture underneath.
     let base = textureSampleLevel(input, smp, in.uv, 0.0);
     return vec4<f32>(tint.rgb * alpha, alpha) + base * (1.0 - alpha);
+}
+
+// Circle & Spectrum: pixel-space aspect-correct circle crop plus optional
+// radial audio spectrum bars. v0: bars, radius, bar length, bar width;
+// v1: rotation turns, glow, spectrum on, unused; v2: low colour;
+// v3: high colour; v4.x: opacity.
+@fragment
+fn circle_spectrum(in: Varyings) -> @location(0) vec4<f32> {
+    let p = params.v;
+    let size = vec2<f32>(textureDimensions(input));
+    let half = max(min(size.x, size.y) * 0.5, 1.0);
+    let px = (in.uv - vec2<f32>(0.5)) * size / half;
+    let radius = length(px);
+    let circle = clamp(p[0].y, 0.05, 0.95);
+    let aa = max(fwidth(radius), 0.002);
+    let mask = 1.0 - smoothstep(circle - aa, circle + aa, radius);
+    let base = textureSampleLevel(input, smp, in.uv, 0.0);
+    let inside = base * mask;
+    let bars = max(p[0].x, 1.0);
+    let length_max = p[0].z * (1.0 - circle);
+    let width = clamp(p[0].w, 0.05, 1.0);
+    let turns = fract(atan2(px.y, px.x) * 0.15915494 + p[1].x + 0.5);
+    let slot = turns * bars;
+    let bar_index = i32(floor(slot)) % i32(bars);
+    let q = audio_spectrum.bands[bar_index >> 2];
+    let lane = bar_index & 3;
+    var level = q.x;
+    if (lane == 1) { level = q.y; }
+    if (lane == 2) { level = q.z; }
+    if (lane == 3) { level = q.w; }
+    let frac = fract(slot) - 0.5;
+    let aa_angle = max(fwidth(frac), 0.002);
+    let outer = circle + length_max * level;
+    let radial = smoothstep(circle - aa, circle + aa, radius)
+        * (1.0 - smoothstep(outer - aa, outer + aa, radius));
+    let angular = 1.0 - smoothstep(width * 0.5 - aa_angle, width * 0.5 + aa_angle, abs(frac));
+    let ring = 1.0 - smoothstep(0.0, aa * 1.5, abs(radius - circle));
+    let t = clamp((radius - circle) / max(length_max, 1e-4), 0.0, 1.0);
+    let tint = mix(p[2], p[3], t);
+    let alpha = select(0.0, clamp(radial * angular + ring * p[1].y, 0.0, 1.0) * p[4].x, p[1].z > 0.5);
+    let bars_px = vec4<f32>(tint.rgb * alpha, alpha);
+    return bars_px + inside * (1.0 - alpha);
+}
+
+// Face Avatar Fallback: pass the face-cropped picture while the chain's
+// trickled face flag is on; otherwise show the preset avatar image (binding
+// 4) fitted with the cover scale in v2.xy.
+@fragment
+fn face_avatar(in: Varyings) -> @location(0) vec4<f32> {
+    if (crop_rect.face.x > 0.5) {
+        return textureSampleLevel(input, smp, in.uv, 0.0);
+    }
+    let uv = (in.uv - vec2<f32>(0.5)) * params.v[2].xy + vec2<f32>(0.5);
+    let c = textureSampleLevel(mask, smp, uv, 0.0);
+    return premultiplied(c);
 }
 
 // Keep the person and remove the background using the live mask in
@@ -395,9 +455,14 @@ const PASSES: &[&str] = &[
     "gradient_mask",
     "source_mask",
     "spectrum",
+    "circle_spectrum",
     "face_crop",
+    "face_avatar",
     "matte",
 ];
+
+/// Face tracker ownership and face-state providers across a filter chain.
+type FaceChainPlan = (Vec<(usize, bool)>, HashMap<usize, Option<usize>>);
 
 /// The filter passes for targets of one format, and each source's
 /// canvases.
@@ -522,6 +587,10 @@ struct TrackerEntry {
     force_target: bool,
     /// The crop shown this frame, eased toward `target`.
     current: [f32; 4],
+    /// This tracker belongs to a Face Avatar Fallback filter.
+    avatar: bool,
+    /// Last frame the tracker reported a face, for the avatar hold time.
+    last_face: Option<Instant>,
 }
 
 struct PendingVision {
@@ -537,7 +606,7 @@ struct MatteEntry {
     tracker: MatteTracker,
     fps: u32,
     temporal: f32,
-    backend: MatteBackend,
+    backend: BackgroundRemovalBackend,
     pending: Option<PendingVision>,
     last_capture: Option<Instant>,
     mask: Option<wgpu::Texture>,
@@ -575,6 +644,9 @@ struct Pass {
     spectrum: Option<String>,
     /// Live normalized crop rectangle for `FilterKind::FaceCrop`.
     live_rect: [f32; 4],
+    /// Filter index whose face-found state this pass reads (trickled down
+    /// the chain from Face Crop or a self-detecting Face Avatar Fallback).
+    face: Option<usize>,
     /// Matte tracker key for `FilterKind::Matte`.
     matte: Option<usize>,
 }
@@ -608,6 +680,7 @@ impl SceneAssets {
         {
             let file = match &filter.kind {
                 FilterKind::ImageMask(mask) => File::Image(mask.path.clone()),
+                FilterKind::FaceAvatar(avatar) => File::Image(avatar.path.clone()),
                 FilterKind::ApplyLut(lut) => File::Table(lut.path.clone()),
                 _ => continue,
             };
@@ -1145,6 +1218,56 @@ impl Filters {
         entry.current
     }
 
+    /// Whether the face tracker at `index` currently has a face, held for
+    /// its hold time after the last sighting. This is the state trickled down
+    /// the ordered filter chain as `crop_rect.face.x`.
+    fn face_found(&mut self, id: &str, index: usize) -> bool {
+        let now = Instant::now();
+        let Some(entry) = self.trackers.get_mut(&(id.to_string(), index)) else {
+            return false;
+        };
+        let hold = Duration::from_millis(u64::from(entry.hold_ms));
+        let state = entry.tracker.state();
+        let fresh = state.bbox.is_some()
+            && state
+                .last_seen
+                .is_some_and(|seen| now.duration_since(seen) <= hold);
+        if fresh {
+            entry.last_face = Some(now);
+            return true;
+        }
+        entry
+            .last_face
+            .is_some_and(|seen| now.duration_since(seen) <= hold)
+    }
+
+    /// Which enabled filters own a detector and which provider each Face
+    /// Avatar Fallback reads.
+    fn face_chain_plan(filters: &[Filter]) -> FaceChainPlan {
+        let mut trackers = Vec::new();
+        let mut providers = HashMap::new();
+        let mut provider = None;
+        for (index, filter) in filters.iter().enumerate().filter(|(_, f)| f.enabled) {
+            match &filter.kind {
+                FilterKind::FaceCrop(_) => {
+                    provider = Some(index);
+                    trackers.push((index, false));
+                }
+                FilterKind::FaceAvatar(_) => {
+                    if let Some(existing) = provider {
+                        providers.insert(index, Some(existing));
+                    } else {
+                        provider = Some(index);
+                        trackers.push((index, true));
+                        providers.insert(index, Some(index));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (trackers, providers)
+    }
+
     fn prepare_face_trackers(
         &mut self,
         gpu: &Gpu,
@@ -1153,37 +1276,70 @@ impl Filters {
         frame: &GpuFrame,
         filters: &[Filter],
     ) {
+        // Face Crop always owns a YuNet tracker. Face Avatar Fallback reuses
+        // an earlier Face Crop/Fall/Fallback provider in the ordered chain;
+        // without a provider it runs its own detector and exposes face-found
+        // for later filters.
+        let (plan, _) = Self::face_chain_plan(filters);
         let mut active = Vec::new();
         for (index, filter) in filters
             .iter()
             .enumerate()
             .filter(|(_, filter)| filter.enabled)
         {
-            if let FilterKind::FaceCrop(settings) = &filter.kind {
-                active.push((
-                    index,
-                    settings.threshold,
-                    settings.detect_fps.max(1),
-                    settings.smoothing,
-                    settings.hold_ms,
-                    settings.face_fraction,
-                    settings.deadband,
-                    settings.mode,
-                ));
+            match &filter.kind {
+                FilterKind::FaceCrop(settings) => {
+                    active.push((
+                        index,
+                        settings.threshold,
+                        settings.detect_fps.max(1),
+                        settings.smoothing,
+                        settings.hold_ms,
+                        settings.face_fraction,
+                        settings.deadband,
+                        settings.mode,
+                        false,
+                    ));
+                }
+                FilterKind::FaceAvatar(settings) if plan.contains(&(index, true)) => {
+                    active.push((
+                        index,
+                        settings.threshold,
+                        settings.detect_fps.max(1),
+                        0.12,
+                        settings.hold_ms,
+                        0.62,
+                        0.03,
+                        FaceCropMode::default(),
+                        true,
+                    ));
+                }
+                _ => {}
             }
         }
         self.trackers.retain(|(source, index), entry| {
             source.as_str() != id
-                || active.iter().any(|(i, threshold, ..)| {
-                    i == index && (entry.threshold - *threshold).abs() < f32::EPSILON
+                || active.iter().any(|(i, threshold, .., avatar)| {
+                    i == index
+                        && entry.avatar == *avatar
+                        && (entry.threshold - *threshold).abs() < f32::EPSILON
                 })
         });
         if active.is_empty() {
             return;
         }
         let data = self.data.clone();
-        for (index, threshold, detect_fps, smoothing, hold_ms, face_fraction, deadband, mode) in
-            active
+        for (
+            index,
+            threshold,
+            detect_fps,
+            smoothing,
+            hold_ms,
+            face_fraction,
+            deadband,
+            mode,
+            avatar,
+        ) in active
         {
             let key = (id.to_string(), index);
             let entry = self.trackers.entry(key).or_insert_with(|| TrackerEntry {
@@ -1202,6 +1358,8 @@ impl Filters {
                 locked: false,
                 force_target: false,
                 current: [0.0, 0.0, 1.0, 1.0],
+                avatar,
+                last_face: None,
             });
             // Keep live settings changes effective without restarting the
             // detector. A changed face fraction or mode applies at once
@@ -1322,13 +1480,13 @@ impl Filters {
         frame: &GpuFrame,
         filters: &[Filter],
     ) -> Option<GpuFrame> {
-        let mut active: Vec<(usize, u32, f32, MatteBackend)> = Vec::new();
+        let mut active: Vec<(usize, u32, f32, BackgroundRemovalBackend)> = Vec::new();
         for (index, filter) in filters
             .iter()
             .enumerate()
             .filter(|(_, filter)| filter.enabled)
         {
-            if let FilterKind::Matte(settings) = &filter.kind {
+            if let FilterKind::BackgroundRemoval(settings) = &filter.kind {
                 active.push((
                     index,
                     settings.fps.max(1),
@@ -1579,6 +1737,10 @@ impl Filters {
         let data = self.data.clone();
         // The canvas a run of masks started from (for `combine`).
         let mut run: Option<usize> = None;
+        // Face-found producer for the ordered enabled filter chain, consumed
+        // and passed on by later Face Avatar Fallback and other filters.
+        let (_, face_plan) = Self::face_chain_plan(filters);
+        let mut face_provider: Option<usize> = None;
         for (index, filter) in filters
             .iter()
             .enumerate()
@@ -1610,6 +1772,7 @@ impl Filters {
                     }),
                     spectrum: None,
                     live_rect: [0.0, 0.0, 1.0, 1.0],
+                    face: None,
                     matte: None,
                 });
                 continue;
@@ -1619,8 +1782,15 @@ impl Filters {
             };
             if matches!(filter.kind, FilterKind::FaceCrop(_)) {
                 pass.live_rect = self.face_crop_rect(id, index, size);
+                face_provider = Some(index);
             }
-            if matches!(filter.kind, FilterKind::Matte(_)) {
+            if matches!(filter.kind, FilterKind::FaceAvatar(_)) {
+                // Reuse the earlier Face Crop/Fallback provider, or this
+                // filter's own tracker when none came before it.
+                face_provider = face_plan.get(&index).copied().flatten();
+            }
+            pass.face = face_provider;
+            if matches!(filter.kind, FilterKind::BackgroundRemoval(_)) {
                 pass.matte = Some(index);
             }
             if pass.delay.is_some() && self.delays.is_none() {
@@ -1885,9 +2055,15 @@ impl Filters {
             .iter()
             .flat_map(|v| v.to_ne_bytes())
             .collect();
+        let face_x = if pass.face.is_some_and(|index| self.face_found(id, index)) {
+            1.0f32
+        } else {
+            0.0f32
+        };
         let crop_uniform: Vec<u8> = pass
             .live_rect
             .iter()
+            .chain([face_x, 0.0, 0.0, 0.0].iter())
             .flat_map(|v| v.to_ne_bytes())
             .collect();
         let matte_generation = pass
@@ -2062,8 +2238,10 @@ pub(crate) fn moving(filters: &[Filter]) -> bool {
                 | FilterKind::RenderDelay(_)
                 | FilterKind::Shader(_)
                 | FilterKind::Spectrum(_)
+                | FilterKind::CircleSpectrum(_)
                 | FilterKind::FaceCrop(_)
-                | FilterKind::Matte(_) => true,
+                | FilterKind::FaceAvatar(_)
+                | FilterKind::BackgroundRemoval(_) => true,
                 FilterKind::ShapeMask(mask) => !mask.animations.is_empty(),
                 FilterKind::GradientMask(mask) => !mask.animations.is_empty(),
                 FilterKind::SourceMask(mask) => !mask.animations.is_empty(),
@@ -2185,6 +2363,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
                 matte: None,
             });
         }
@@ -2202,6 +2381,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
                 matte: None,
             });
         }
@@ -2220,6 +2400,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
                 matte: None,
             });
         }
@@ -2247,10 +2428,11 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
                 matte: None,
             });
         }
-        FilterKind::Matte(settings) => {
+        FilterKind::BackgroundRemoval(settings) => {
             let mut params = [[0.0; 4]; PARAMS];
             params[0][0] = settings.feather;
             params[0][1] = settings.threshold;
@@ -2265,6 +2447,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
                 matte: None,
             });
         }
@@ -2280,6 +2463,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
                 matte: None,
             });
         }
@@ -2295,6 +2479,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
             params[2] = settings.color_low.rgba().unwrap_or([0.43, 0.77, 1.0, 1.0]);
             params[3] = settings.color_high.rgba().unwrap_or([0.70, 0.53, 1.0, 1.0]);
             params[4][0] = settings.opacity;
+            params[5][0] = size.0 as f32 / size.1.max(1) as f32;
             return Some(Pass {
                 entry: "spectrum",
                 params,
@@ -2306,6 +2491,55 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 shader: None,
                 spectrum: Some(settings.audio_source.clone()),
                 live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
+                matte: None,
+            });
+        }
+        FilterKind::CircleSpectrum(settings) => {
+            let mut params = [[0.0; 4]; PARAMS];
+            params[0] = [
+                settings.bars as f32,
+                settings.radius,
+                settings.bar_length,
+                settings.bar_width,
+            ];
+            params[1] = [
+                settings.rotation / 360.0,
+                settings.glow,
+                if settings.spectrum { 1.0 } else { 0.0 },
+                0.0,
+            ];
+            params[2] = settings.color_low.rgba().unwrap_or([0.43, 0.77, 1.0, 1.0]);
+            params[3] = settings.color_high.rgba().unwrap_or([0.70, 0.53, 1.0, 1.0]);
+            params[4][0] = settings.opacity;
+            return Some(Pass {
+                entry: "circle_spectrum",
+                params,
+                size,
+                file: None,
+                delay: None,
+                mask: None,
+                base: 0,
+                shader: None,
+                spectrum: Some(settings.audio_source.clone()),
+                live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
+                matte: None,
+            });
+        }
+        FilterKind::FaceAvatar(settings) => {
+            return Some(Pass {
+                entry: "face_avatar",
+                params: [[0.0; 4]; PARAMS],
+                size,
+                file: Some(File::Image(settings.path.clone())),
+                delay: None,
+                mask: None,
+                base: 0,
+                shader: None,
+                spectrum: None,
+                live_rect: [0.0, 0.0, 1.0, 1.0],
+                face: None,
                 matte: None,
             });
         }
@@ -2322,6 +2556,7 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
         shader: None,
         spectrum: None,
         live_rect: [0.0, 0.0, 1.0, 1.0],
+        face: None,
         matte: None,
     })
 }
@@ -2512,6 +2747,7 @@ fn crop_pad(settings: &CropPad, (width, height): (u32, u32)) -> Pass {
         shader: None,
         spectrum: None,
         live_rect: [0.0, 0.0, 1.0, 1.0],
+        face: None,
         matte: None,
     }
 }
@@ -2551,6 +2787,7 @@ fn scaling(settings: &Scaling, (width, height): (u32, u32)) -> Option<Pass> {
         shader: None,
         spectrum: None,
         live_rect: [0.0, 0.0, 1.0, 1.0],
+        face: None,
         matte: None,
     })
 }
@@ -2586,6 +2823,7 @@ fn scroll(settings: &Scroll, (width, height): (u32, u32), seconds: f64) -> Pass 
         shader: None,
         spectrum: None,
         live_rect: [0.0, 0.0, 1.0, 1.0],
+        face: None,
         matte: None,
     }
 }
@@ -2871,6 +3109,15 @@ fn begin_vision_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spectrum_keeps_a_circular_shape_on_wide_and_tall_pictures() {
+        let kind = FilterKind::Spectrum(isocast_protocol::SpectrumFilter::default());
+        let wide = pass(&kind, (1920, 1080), &Clock::ZERO).unwrap();
+        assert!((wide.params[5][0] - 1920.0 / 1080.0).abs() < 1e-6);
+        let tall = pass(&kind, (1080, 1920), &Clock::ZERO).unwrap();
+        assert!((tall.params[5][0] - 1080.0 / 1920.0).abs() < 1e-6);
+    }
 
     #[test]
     fn focus_color_correction_applies_only_while_another_speaker_is_active() {
@@ -3236,5 +3483,35 @@ mod tests {
         assert!(close(turn(120.0, [1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]));
         assert!(close(turn(120.0, [0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]));
         assert!(close(turn(73.0, [0.4, 0.4, 0.4]), [0.4, 0.4, 0.4]));
+    }
+
+    #[test]
+    fn face_avatar_fallback_trickles_face_state_along_filter_chain() {
+        let filter = |kind: &str| -> Filter {
+            let value = if kind == "face_avatar" {
+                serde_json::json!({ "kind": kind, "path": "avatar.jpeg" })
+            } else {
+                serde_json::json!({ "kind": kind })
+            };
+            serde_json::from_value(value).unwrap()
+        };
+        let crop = filter("face_crop");
+        let avatar = filter("face_avatar");
+        let circle = filter("circle_spectrum");
+
+        let (trackers, providers) =
+            Filters::face_chain_plan(&[crop.clone(), avatar.clone(), circle.clone()]);
+        assert_eq!(trackers, vec![(0, false)]);
+        assert_eq!(providers.get(&1), Some(&Some(0)));
+
+        let (trackers, providers) = Filters::face_chain_plan(&[avatar.clone(), circle]);
+        assert_eq!(trackers, vec![(0, true)]);
+        assert_eq!(providers.get(&0), Some(&Some(0)));
+
+        let mut disabled = crop;
+        disabled.enabled = false;
+        let (trackers, providers) = Filters::face_chain_plan(&[disabled, avatar]);
+        assert_eq!(trackers, vec![(1, true)]);
+        assert_eq!(providers.get(&1), Some(&Some(1)));
     }
 }

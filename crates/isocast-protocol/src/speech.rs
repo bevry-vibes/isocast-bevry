@@ -19,12 +19,12 @@ pub enum SubtitleCueState {
     Final,
 }
 
-/// One timed caption cue for a source's subtitle pipeline in one language.
+/// One timed caption cue for a speech source's subtitle pipeline in one language.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SubtitleCue {
-    /// Audio source id whose `subtitles` audio filter produced the cue.
+    /// Speech source id whose subtitles pipeline produced the cue.
     pub source: String,
-    /// Filter id (or `subtitles` when unnamed) of the pipeline.
+    /// Pipeline kind label (`speech`).
     pub filter: String,
     /// Language of the cue text.
     pub language: SubtitlesLanguage,
@@ -96,9 +96,9 @@ pub struct SpeechModelStatus {
 /// Status of one source's subtitle or dubbing pipeline.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SpeechPipelineStatus {
-    /// Audio source id.
+    /// Underlying audio source id.
     pub source: String,
-    /// Filter id or kind of the pipeline.
+    /// Speech source id or pipeline label.
     pub filter: String,
     /// `subtitles` or `dubbing`.
     pub kind: String,
@@ -263,8 +263,8 @@ mod tests {
     #[test]
     fn a_cue_names_its_caption_key_and_active_window() {
         let cue = SubtitleCue {
-            source: "mic".into(),
-            filter: "subtitles".into(),
+            source: "speech".into(),
+            filter: "speech".into(),
             language: SubtitlesLanguage::Indonesian,
             speaker: None,
             start_ms: 100,
@@ -272,7 +272,7 @@ mod tests {
             text: "Halo".into(),
             state: SubtitleCueState::Final,
         };
-        assert_eq!(cue.data_key(), "caption.mic.id");
+        assert_eq!(cue.data_key(), "caption.speech.id");
         assert!(!cue.active_at(99));
         assert!(cue.active_at(100));
         assert!(cue.active_at(899));
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(cue.duration_ms(), 800);
     }
 
-    fn subtitle_setup(filter: &str, subtitles_source: &str) -> crate::Setup {
+    fn subtitle_setup(speech_settings: &str, subtitles_source: &str) -> crate::Setup {
         crate::Setup::from_toml(&format!(
             r##"
 version = 1
@@ -289,9 +289,11 @@ canvas = {{ width = 1280, height = 720, fps = 30 }}
 [[sources]]
 id = "mic"
 kind = "tone"
-[[sources.audio_filters]]
-kind = "subtitles"
-{filter}
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+{speech_settings}
 [[sources]]
 id = "captions"
 kind = "subtitles"
@@ -308,8 +310,7 @@ program = {{ enabled = false, encoder = {{ codec = "hevc" }} }}
     fn subtitles_source_renders_a_bound_text_source() {
         let source: crate::SubtitlesSource = toml::from_str(
             r##"
-source = "mic"
-filter = "subtitles"
+source = "speech"
 language = "id"
 size = 42.0
 background = "#112233cc"
@@ -317,9 +318,9 @@ background = "#112233cc"
             .trim_start(),
         )
         .unwrap();
-        assert_eq!(source.data_key(), "caption.mic.id");
+        assert_eq!(source.data_key(), "caption.speech.id");
         let text = source.text_source();
-        assert_eq!(text.data.as_deref(), Some("caption.mic.id"));
+        assert_eq!(text.data.as_deref(), Some("caption.speech.id"));
         assert_eq!(text.size, 42.0);
         assert_eq!(text.background.unwrap().0, "#112233cc");
         assert!(text.text.is_none());
@@ -328,18 +329,14 @@ background = "#112233cc"
     #[test]
     fn subtitles_sources_validate_their_pipeline_and_language() {
         let valid = subtitle_setup(
-            r#"target_language = "id""#,
-            r#"source = "mic"
-filter = "subtitles"
-language = "id""#,
+            "[sources.subtitles]\ntarget_language = \"id\"",
+            "source = \"speech\"\nlanguage = \"id\"",
         );
         assert!(valid.validate().is_empty(), "{:?}", valid.validate());
 
         let missing = subtitle_setup(
-            r#"target_language = "id""#,
-            r#"source = "missing"
-filter = "subtitles"
-language = "en""#,
+            "[sources.subtitles]\ntarget_language = \"id\"",
+            "source = \"missing\"\nlanguage = \"en\"",
         );
         let issues = missing.validate();
         assert!(
@@ -349,39 +346,34 @@ language = "en""#,
             "{issues:?}"
         );
 
-        let wrong_filter = subtitle_setup(
-            r#"target_language = "id""#,
-            r#"source = "mic"
-filter = "other"
-language = "en""#,
+        let wrong_kind = subtitle_setup(
+            "[sources.subtitles]\ntarget_language = \"id\"",
+            "source = \"mic\"\nlanguage = \"en\"",
         );
-        let issues = wrong_filter.validate();
+        let issues = wrong_kind.validate();
         assert!(
-            issues.iter().any(|i| i.path == "sources.captions.filter"
-                && i.message.contains("no subtitles audio filter called")),
+            issues.iter().any(|i| i.path == "sources.captions.source"
+                && i.message
+                    .contains("not an Audio Subtitles & Dubbing source")),
             "{issues:?}"
         );
 
-        let disabled = subtitle_setup(
-            r#"enabled = false
-target_language = "id""#,
-            r#"source = "mic"
-filter = "subtitles"
-language = "en""#,
+        let no_subtitles = subtitle_setup(
+            "[sources.dubbing]\ntarget_language = \"en\"",
+            "source = \"speech\"\nlanguage = \"en\"",
         );
-        let issues = disabled.validate();
+        let issues = no_subtitles.validate();
         assert!(
             issues
                 .iter()
-                .any(|i| i.path == "sources.captions.filter" && i.message.contains("disabled")),
+                .any(|i| i.path == "sources.captions.source"
+                    && i.message.contains("subtitles disabled")),
             "{issues:?}"
         );
 
         let unavailable = subtitle_setup(
-            r#"target_language = "none""#,
-            r#"source = "mic"
-filter = "subtitles"
-language = "id""#,
+            "[sources.subtitles]\ntarget_language = \"none\"",
+            "source = \"speech\"\nlanguage = \"id\"",
         );
         let issues = unavailable.validate();
         assert!(
@@ -391,7 +383,7 @@ language = "id""#,
     }
 
     #[test]
-    fn dubbing_round_trips_and_needs_an_output() {
+    fn speech_source_round_trips_and_needs_a_valid_target_and_output() {
         let setup = crate::Setup::from_toml(
             r#"
 version = 1
@@ -400,16 +392,22 @@ canvas = { width = 1280, height = 720, fps = 30 }
 [[sources]]
 id = "mic"
 kind = "tone"
-[[sources.audio_filters]]
-kind = "subtitles"
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+source_language = "id"
+
+[sources.subtitles]
+target_language = "en"
 embed_container = true
 embed_file = true
-[[sources.audio_filters]]
-id = "dub"
-kind = "dubbing"
+
+[sources.dubbing]
 target_language = "en"
 tts_engine = "say"
 voice = "Samantha"
+separate_track = true
 replace_original = true
 [recording]
 folder = "."
@@ -418,15 +416,17 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         )
         .unwrap();
         assert!(setup.validate().is_empty(), "{:?}", setup.validate());
-        let crate::AudioFilterKind::Subtitles(subtitles) = &setup.sources[0].audio_filters[0].kind
-        else {
-            panic!("subtitles filter");
+        let crate::SourceKind::Speech(speech) = &setup.sources[1].kind else {
+            panic!("speech source");
         };
+        let subtitles = speech.subtitles_settings().expect("subtitles settings");
         assert!(subtitles.embed_container && subtitles.embed_file);
-        let crate::AudioFilterKind::Dubbing(dubbing) = &setup.sources[0].audio_filters[1].kind
-        else {
-            panic!("dubbing filter");
-        };
+        assert_eq!(subtitles.source_language, SubtitlesLanguage::Indonesian);
+        assert_eq!(
+            subtitles.target_language,
+            crate::SubtitlesTargetLanguage::English
+        );
+        let dubbing = speech.dubbing_settings().expect("dubbing settings");
         assert_eq!(dubbing.target_language, SubtitlesLanguage::English);
         assert_eq!(dubbing.tts_engine, crate::DubbingTts::Say);
         assert_eq!(dubbing.voice, "Samantha");
@@ -443,9 +443,14 @@ canvas = { width = 1280, height = 720, fps = 30 }
 [[sources]]
 id = "mic"
 kind = "tone"
-[[sources.audio_filters]]
-kind = "dubbing"
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+[sources.dubbing]
 separate_track = false
+replace_original = false
+voice = ""
 [recording]
 folder = "."
 program = { enabled = false, encoder = { codec = "hevc" } }
@@ -456,7 +461,83 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         assert!(
             issues
                 .iter()
-                .any(|i| i.path.ends_with("audio_filters[0].replace_original")),
+                .any(|i| i.path.ends_with("sources.speech.dubbing.replace_original")),
+            "{issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with("sources.speech.dubbing.voice")),
+            "{issues:?}"
+        );
+
+        let no_output = crate::Setup::from_toml(
+            r#"
+version = 1
+name = "t"
+canvas = { width = 1280, height = 720, fps = 30 }
+[[sources]]
+id = "mic"
+kind = "tone"
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+[recording]
+folder = "."
+program = { enabled = false, encoder = { codec = "hevc" } }
+"#,
+        )
+        .unwrap();
+        let issues = no_output.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with("sources.speech.subtitles")),
+            "{issues:?}"
+        );
+
+        let bad_target = crate::Setup::from_toml(
+            r#"
+version = 1
+name = "t"
+canvas = { width = 1280, height = 720, fps = 30 }
+[[sources]]
+id = "mic"
+kind = "tone"
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+source_language = "en"
+
+[sources.subtitles]
+target_language = "id"
+
+[sources.dubbing]
+target_language = "id"
+
+[recording]
+folder = "."
+program = { enabled = false, encoder = { codec = "hevc" } }
+"#,
+        )
+        .unwrap();
+        assert!(
+            bad_target.validate().is_empty(),
+            "{:?}",
+            bad_target.validate()
+        );
+        let mut bad = bad_target.clone();
+        if let crate::SourceKind::Speech(speech) = &mut bad.sources[1].kind {
+            speech.source = "missing".into();
+        }
+        let issues = bad.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with("sources.speech.source")
+                    && i.message.contains("not a source")),
             "{issues:?}"
         );
     }
@@ -464,8 +545,8 @@ program = { enabled = false, encoder = { codec = "hevc" } }
     #[test]
     fn speaker_slots_select_caption_keys_and_validate() {
         let cue = SubtitleCue {
-            source: "mic".into(),
-            filter: "captions".into(),
+            source: "speech".into(),
+            filter: "speech".into(),
             language: SubtitlesLanguage::English,
             speaker: Some(2),
             start_ms: 0,
@@ -473,26 +554,24 @@ program = { enabled = false, encoder = { codec = "hevc" } }
             text: "Hello".into(),
             state: SubtitleCueState::Final,
         };
-        assert_eq!(cue.data_key(), "caption.mic.s2.en");
-        let source: crate::SubtitlesSource = toml::from_str(
-            "source = \"mic\"\nfilter = \"captions\"\nlanguage = \"en\"\nspeaker = 2",
-        )
-        .unwrap();
-        assert_eq!(source.data_key(), "caption.mic.s2.en");
+        assert_eq!(cue.data_key(), "caption.speech.s2.en");
+        let source: crate::SubtitlesSource =
+            toml::from_str("source = \"speech\"\nlanguage = \"en\"\nspeaker = 2").unwrap();
+        assert_eq!(source.data_key(), "caption.speech.s2.en");
         assert_eq!(
             source.text_source().data.as_deref(),
-            Some("caption.mic.s2.en")
+            Some("caption.speech.s2.en")
         );
 
         let valid = subtitle_setup(
-            "target_language = \"id\"\ndiarize = true\nspeaker_count = 2\ndiarizer_threshold = 0.45",
-            "source = \"mic\"\nfilter = \"subtitles\"\nlanguage = \"id\"\nspeaker = 2",
+            "diarize = true\nspeaker_count = 2\ndiarizer_threshold = 0.45\n[sources.subtitles]\ntarget_language = \"id\"",
+            "source = \"speech\"\nlanguage = \"id\"\nspeaker = 2",
         );
         assert!(valid.validate().is_empty(), "{:?}", valid.validate());
 
         let not_diarized = subtitle_setup(
-            "target_language = \"id\"",
-            "source = \"mic\"\nfilter = \"subtitles\"\nlanguage = \"id\"\nspeaker = 1",
+            "[sources.subtitles]\ntarget_language = \"id\"",
+            "source = \"speech\"\nlanguage = \"id\"\nspeaker = 1",
         );
         let issues = not_diarized.validate();
         assert!(
@@ -503,8 +582,8 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         );
 
         let too_high = subtitle_setup(
-            "target_language = \"id\"\ndiarize = true\nspeaker_count = 1",
-            "source = \"mic\"\nfilter = \"subtitles\"\nlanguage = \"id\"\nspeaker = 2",
+            "diarize = true\nspeaker_count = 1\n[sources.subtitles]\ntarget_language = \"id\"",
+            "source = \"speech\"\nlanguage = \"id\"\nspeaker = 2",
         );
         let issues = too_high.validate();
         assert!(
@@ -525,18 +604,22 @@ canvas = { width = 1280, height = 720, fps = 30 }
 [[sources]]
 id = "mic"
 kind = "tone"
-[[sources.audio_filters]]
+[[sources]]
 id = "dub-a"
-kind = "dubbing"
+kind = "speech"
+source = "mic"
 diarize = true
 speaker_count = 2
 diarizer_threshold = 0.45
+[sources.dubbing]
 speaker = 1
-[[sources.audio_filters]]
+[[sources]]
 id = "dub-b"
-kind = "dubbing"
+kind = "speech"
+source = "mic"
 diarize = true
 speaker_count = 2
+[sources.dubbing]
 speaker = 2
 [recording]
 folder = "."
@@ -554,16 +637,22 @@ canvas = { width = 1280, height = 720, fps = 30 }
 [[sources]]
 id = "mic"
 kind = "tone"
-[[sources.audio_filters]]
-kind = "dubbing"
+[[sources]]
+id = "dub-a"
+kind = "speech"
+source = "mic"
 diarize = false
-speaker = 1
 speaker_count = 1
 diarizer_threshold = 1.5
-[[sources.audio_filters]]
-kind = "dubbing"
+[sources.dubbing]
+speaker = 1
+[[sources]]
+id = "dub-b"
+kind = "speech"
+source = "mic"
 diarize = true
 speaker_count = 1
+[sources.dubbing]
 speaker = 2
 [recording]
 folder = "."
@@ -575,21 +664,144 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         assert!(
             issues
                 .iter()
-                .any(|i| i.path.ends_with("audio_filters[0].speaker")
+                .any(|i| i.path.ends_with("sources.dub-a.dubbing.speaker")
                     && i.message.contains("diarize")),
             "{issues:?}"
         );
         assert!(
             issues
                 .iter()
-                .any(|i| i.path.ends_with("audio_filters[0].diarizer_threshold")),
+                .any(|i| i.path.ends_with("sources.dub-a.diarizer_threshold")),
             "{issues:?}"
         );
         assert!(
             issues
                 .iter()
-                .any(|i| i.path.ends_with("audio_filters[1].speaker")
+                .any(|i| i.path.ends_with("sources.dub-b.dubbing.speaker")
                     && i.message.contains("exceeds")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn active_speaker_focus_requires_a_diarizing_speech_source() {
+        let setup = crate::Setup::from_toml(
+            r##"
+version = 1
+name = "t"
+canvas = { width = 1280, height = 720, fps = 30 }
+[[sources]]
+id = "mic"
+kind = "tone"
+[[sources]]
+id = "face"
+kind = "color"
+color = "#162033"
+filters = [{ id = "dim", kind = "color_correction", focus_speaker = 1, focus_source = "speech" }]
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+diarize = true
+speaker_count = 2
+[sources.subtitles]
+target_language = "en"
+[recording]
+folder = "."
+program = { enabled = false, encoder = { codec = "hevc" } }
+"##,
+        )
+        .unwrap();
+        assert!(setup.validate().is_empty(), "{:?}", setup.validate());
+
+        let mut wrong = setup.clone();
+        if let crate::SourceKind::Speech(speech) = &mut wrong.sources[2].kind {
+            speech.diarize = false;
+        }
+        let issues = wrong.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with("sources.face.filters[0].focus_source")),
+            "{issues:?}"
+        );
+
+        let mut wrong_target = setup;
+        if let crate::SourceKind::Speech(speech) = &mut wrong_target.sources[2].kind {
+            speech.subtitles = None;
+            speech.dubbing = None;
+        }
+        let issues = wrong_target.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with("sources.speech.subtitles")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn audio_spectrum_source_validates_audio_reference_and_layers() {
+        let setup = crate::Setup::from_toml(
+            r##"
+version = 1
+name = "t"
+canvas = { width = 1280, height = 720, fps = 30 }
+[[sources]]
+id = "mic"
+kind = "tone"
+[[sources]]
+id = "spectrum"
+kind = "audio_spectrum"
+audio_source = "mic"
+width = 800
+height = 800
+spectra = [
+  { style = "circular", bars = 64, inner_radius = 0.5, bar_length = 0.4, bar_width = 0.5, glow = 0.6, color_low = "#6cc5ff", color_high = "#b388ff", opacity = 0.9 },
+  { style = "mirrored", bars = 32, bar_length = 0.2 },
+]
+[recording]
+folder = "."
+program = { enabled = false, encoder = { codec = "hevc" } }
+"##,
+        )
+        .unwrap();
+        assert!(setup.validate().is_empty(), "{:?}", setup.validate());
+
+        let mut bad = setup.clone();
+        if let crate::SourceKind::AudioSpectrum(spectrum) = &mut bad.sources[1].kind {
+            spectrum.audio_source = "missing".into();
+            spectrum.spectra[0].bars = 4;
+            spectrum.spectra[0].opacity = 2.0;
+            spectrum.spectra[1].style = crate::AudioSpectrumStyle::Wave;
+        }
+        let issues = bad.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with(".audio_source") && i.message.contains("not a source")),
+            "{issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.path.ends_with(".spectra[0].bars")),
+            "{issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with(".spectra[0].opacity")),
+            "{issues:?}"
+        );
+        let mut program = setup;
+        if let crate::SourceKind::AudioSpectrum(spectrum) = &mut program.sources[1].kind {
+            spectrum.audio_source = "program".into();
+            spectrum.spectra.clear();
+        }
+        let issues = program.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path.ends_with(".spectra") && i.message.contains("at least one")),
             "{issues:?}"
         );
     }

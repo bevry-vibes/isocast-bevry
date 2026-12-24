@@ -640,8 +640,12 @@ color = "#000000"
 id = "mic"
 kind = "microphone"
 device = "default"
-[[sources.audio_filters]]
-kind = "subtitles"
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+[sources.subtitles]
+target_language = "id"
 [[scenes]]
 id = "main"
 items = [{ source = "bg", rect = { x = 0, y = 0, width = 1920, height = 1080 } }, { source = "mic", visible = true }]

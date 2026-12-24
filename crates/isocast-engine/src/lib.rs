@@ -7,6 +7,7 @@
 mod animate;
 mod audio_clock;
 mod audio_filter;
+mod audio_spectrum;
 pub mod capacity;
 mod chat;
 pub(crate) mod compiled;

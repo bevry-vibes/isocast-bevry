@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use isocast_protocol::{
-    AudioFilterKind, Dubbing, DubbingTts, Setup, SpeechPipelineStatus, SpeechStatus, SubtitleCue,
+    Dubbing, DubbingTts, Setup, SourceKind, SpeechPipelineStatus, SpeechStatus, SubtitleCue,
     SubtitleCueState, Subtitles, SubtitlesAsr, SubtitlesLanguage, SubtitlesTargetLanguage,
     SubtitlesTranslator,
 };
@@ -369,14 +369,16 @@ impl Drop for CueStore {
 /// One enabled subtitles pipeline on a source.
 #[derive(Clone, PartialEq)]
 struct SubtitlePipeline {
-    filter: String,
+    /// Audio Subtitles & Dubbing source id (caption key namespace).
+    pipeline: String,
     settings: Subtitles,
 }
 
 /// One enabled dubbing pipeline on a source.
 #[derive(Clone, PartialEq)]
 struct DubbingPipeline {
-    filter: String,
+    /// Audio Subtitles & Dubbing source id (dubbing track namespace).
+    pipeline: String,
     settings: Dubbing,
 }
 
@@ -397,79 +399,70 @@ struct WorkerConfig {
 }
 
 fn worker_configs(setup: &Setup) -> Vec<WorkerConfig> {
-    let mut out = Vec::new();
+    let mut grouped: BTreeMap<String, WorkerConfig> = BTreeMap::new();
     for source in &setup.sources {
-        if !source.kind.has_audio() {
+        let SourceKind::Speech(speech) = &source.kind else {
+            continue;
+        };
+        let subtitles = speech.subtitles_settings();
+        let dubbing = speech.dubbing_settings();
+        if subtitles.is_none() && dubbing.is_none() {
             continue;
         }
-        let mut subtitles = Vec::new();
-        let mut dubbing = Vec::new();
-        for filter in &source.audio_filters {
-            if !filter.enabled {
-                continue;
+        let config = grouped
+            .entry(speech.source.clone())
+            .or_insert_with(|| WorkerConfig {
+                source: speech.source.clone(),
+                subtitles: Vec::new(),
+                dubbing: Vec::new(),
+                diarization: None,
+            });
+        let mut merge = |diarize: bool, speaker_count: u8, threshold: f32| {
+            if !diarize {
+                return;
             }
-            match &filter.kind {
-                AudioFilterKind::Subtitles(settings) => subtitles.push(SubtitlePipeline {
-                    filter: filter.key().to_string(),
-                    settings: settings.clone(),
-                }),
-                AudioFilterKind::Dubbing(settings) => dubbing.push(DubbingPipeline {
-                    filter: filter.key().to_string(),
-                    settings: settings.clone(),
-                }),
-                _ => {}
+            let count = speaker_count as usize;
+            match &mut config.diarization {
+                Some(existing) => {
+                    if existing.max_speakers == 0 {
+                        existing.max_speakers = count;
+                    } else if count > 0 {
+                        existing.max_speakers = existing.max_speakers.max(count);
+                    }
+                }
+                None => {
+                    config.diarization = Some(DiarizationConfig {
+                        threshold,
+                        max_speakers: count,
+                    });
+                }
             }
+        };
+        if let Some(settings) = subtitles {
+            merge(
+                settings.diarize,
+                settings.speaker_count,
+                settings.diarizer_threshold,
+            );
+            config.subtitles.push(SubtitlePipeline {
+                pipeline: source.id.clone(),
+                settings,
+            });
         }
-        if !subtitles.is_empty() || !dubbing.is_empty() {
-            let mut diarization: Option<DiarizationConfig> = None;
-            let subtitles_diarization = subtitles.iter().map(|pipeline| {
-                (
-                    pipeline.settings.diarize,
-                    pipeline.settings.speaker_count,
-                    pipeline.settings.diarizer_threshold,
-                )
-            });
-            let dubbing_diarization = dubbing.iter().map(|pipeline| {
-                (
-                    pipeline.settings.diarize,
-                    pipeline.settings.speaker_count,
-                    pipeline.settings.diarizer_threshold,
-                )
-            });
-            for (diarize, speaker_count, threshold) in
-                subtitles_diarization.chain(dubbing_diarization)
-            {
-                if !diarize {
-                    continue;
-                }
-                let count = speaker_count as usize;
-                match &mut diarization {
-                    Some(config) => {
-                        if config.max_speakers == 0 {
-                            config.max_speakers = count;
-                        } else if count > 0 {
-                            config.max_speakers = config.max_speakers.max(count);
-                        }
-                    }
-                    None => {
-                        diarization = Some(DiarizationConfig {
-                            threshold,
-                            max_speakers: count,
-                        });
-                    }
-                }
-            }
-            out.push(WorkerConfig {
-                source: source.id.clone(),
-                subtitles,
-                dubbing,
-                diarization,
+        if let Some(settings) = dubbing {
+            merge(
+                settings.diarize,
+                settings.speaker_count,
+                settings.diarizer_threshold,
+            );
+            config.dubbing.push(DubbingPipeline {
+                pipeline: source.id.clone(),
+                settings,
             });
         }
     }
-    out
+    grouped.into_values().collect()
 }
-
 fn whisper_model_id(language: SubtitlesLanguage) -> &'static str {
     match language {
         SubtitlesLanguage::English => "whisper-small-en",
@@ -706,14 +699,10 @@ impl SpeechRuntime {
         let now = self.shared.epoch_ms(from);
         for config in removed {
             for pipeline in &config.subtitles {
-                self.shared
-                    .cues
-                    .clear_pipeline(&config.source, &pipeline.filter, now);
+                self.shared.cues.clear_source(&pipeline.pipeline, now);
             }
             for pipeline in &config.dubbing {
-                self.shared
-                    .cues
-                    .clear_pipeline(&config.source, &pipeline.filter, now);
+                self.shared.cues.clear_source(&pipeline.pipeline, now);
             }
         }
         self.shared.warnings.lock().clear();
@@ -722,7 +711,7 @@ impl SpeechRuntime {
                 if pipeline.settings.asr_engine == SubtitlesAsr::Trelis {
                     self.shared.warn(format!(
                         "speech: {} ({}): Trelis ASR is not included in this build; using native Whisper",
-                        config.source, pipeline.filter
+                        config.source, pipeline.pipeline
                     ));
                 }
                 let translates = target_language(pipeline.settings.target_language)
@@ -732,7 +721,7 @@ impl SpeechRuntime {
                 {
                     self.shared.warn(format!(
                         "speech: {} ({}): Apple Foundation Models translation is not included in this build; using native OPUS-MT",
-                        config.source, pipeline.filter
+                        config.source, pipeline.pipeline
                     ));
                 }
             }
@@ -740,7 +729,7 @@ impl SpeechRuntime {
                 if pipeline.settings.asr_engine == SubtitlesAsr::Trelis {
                     self.shared.warn(format!(
                         "speech: {} ({}): Trelis ASR is not included in this build; using native Whisper",
-                        config.source, pipeline.filter
+                        config.source, pipeline.pipeline
                     ));
                 }
                 let translates =
@@ -750,13 +739,13 @@ impl SpeechRuntime {
                 {
                     self.shared.warn(format!(
                         "speech: {} ({}): Apple Foundation Models translation is not included in this build; using native OPUS-MT",
-                        config.source, pipeline.filter
+                        config.source, pipeline.pipeline
                     ));
                 }
                 if pipeline.settings.tts_engine == DubbingTts::Siri {
                     self.shared.warn(format!(
                         "speech: {} ({}): Siri voice synthesis is not available; choose Arbo or macOS say",
-                        config.source, pipeline.filter
+                        config.source, pipeline.pipeline
                     ));
                 }
             }
@@ -823,7 +812,7 @@ impl SpeechRuntime {
                 }
                 statuses.push(SpeechPipelineStatus {
                     source: config.source.clone(),
-                    filter: pipeline.filter.clone(),
+                    filter: pipeline.pipeline.clone(),
                     kind: "subtitles".into(),
                     enabled: true,
                     models,
@@ -883,7 +872,7 @@ impl SpeechRuntime {
                 }
                 statuses.push(SpeechPipelineStatus {
                     source: config.source.clone(),
-                    filter: pipeline.filter.clone(),
+                    filter: pipeline.pipeline.clone(),
                     kind: "dubbing".into(),
                     enabled: true,
                     models,
@@ -1157,12 +1146,27 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                 if state == SubtitleCueState::Final
                     && let Some(slot) = speaker
                 {
-                    shared.cues.activate_speaker(
-                        &config.source,
-                        slot,
-                        end_at.saturating_add(hold),
-                        current_ms,
-                    );
+                    let until = end_at.saturating_add(hold);
+                    let mut diarizing: Vec<&str> = config
+                        .subtitles
+                        .iter()
+                        .filter(|pipeline| pipeline.settings.diarize)
+                        .map(|pipeline| pipeline.pipeline.as_str())
+                        .chain(
+                            config
+                                .dubbing
+                                .iter()
+                                .filter(|pipeline| pipeline.settings.diarize)
+                                .map(|pipeline| pipeline.pipeline.as_str()),
+                        )
+                        .collect();
+                    diarizing.sort();
+                    diarizing.dedup();
+                    for pipeline in diarizing {
+                        shared
+                            .cues
+                            .activate_speaker(pipeline, slot, until, current_ms);
+                    }
                 }
                 for pipeline in &config.subtitles {
                     if pipeline.settings.source_language != language {
@@ -1176,8 +1180,8 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                     for cue_speaker in cue_speakers {
                         shared.cues.publish(
                             SubtitleCue {
-                                source: config.source.clone(),
-                                filter: pipeline.filter.clone(),
+                                source: pipeline.pipeline.clone(),
+                                filter: "speech".into(),
                                 language,
                                 speaker: cue_speaker,
                                 start_ms: start,
@@ -1193,8 +1197,8 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                         {
                             shared.cues.publish(
                                 SubtitleCue {
-                                    source: config.source.clone(),
-                                    filter: pipeline.filter.clone(),
+                                    source: pipeline.pipeline.clone(),
+                                    filter: "speech".into(),
                                     language: target,
                                     speaker: cue_speaker,
                                     start_ms: start,
@@ -1226,7 +1230,7 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                                     Err(err) => {
                                         shared.warn(format!(
                                             "speech: {} ({}): {err}",
-                                            config.source, pipeline.filter
+                                            config.source, pipeline.pipeline
                                         ));
                                         continue;
                                     }
@@ -1243,7 +1247,7 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                                                 shared.dub.schedule(
                                                     &crate::dub::dub_track_id(
                                                         &config.source,
-                                                        &pipeline.filter,
+                                                        &pipeline.pipeline,
                                                     ),
                                                     start_sample,
                                                     audio.samples,
@@ -1252,13 +1256,13 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                                             Ok(_) => {}
                                             Err(err) => shared.warn(format!(
                                                 "speech: {} ({}): synthesis failed: {err:#}",
-                                                config.source, pipeline.filter
+                                                config.source, pipeline.pipeline
                                             )),
                                         }
                                     }
                                     Err(err) => shared.warn(format!(
                                         "speech: {} ({}): ArboTTS unavailable: {err:#}",
-                                        config.source, pipeline.filter
+                                        config.source, pipeline.pipeline
                                     )),
                                 }
                             }
@@ -1280,7 +1284,7 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                                         shared.dub.schedule(
                                             &crate::dub::dub_track_id(
                                                 &config.source,
-                                                &pipeline.filter,
+                                                &pipeline.pipeline,
                                             ),
                                             start_sample,
                                             samples,
@@ -1289,14 +1293,14 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                                     Ok(_) => {}
                                     Err(err) => shared.warn(format!(
                                         "speech: {} ({}): macOS say voice {voice:?} failed: {err:#}",
-                                        config.source, pipeline.filter
+                                        config.source, pipeline.pipeline
                                     )),
                                 }
                             }
                             DubbingTts::Siri => {
                                 shared.warn(format!(
                                     "speech: {} ({}): optional Siri voice adapter is not available",
-                                    config.source, pipeline.filter
+                                    config.source, pipeline.pipeline
                                 ));
                             }
                         }
@@ -1470,29 +1474,35 @@ canvas = { width = 640, height = 360, fps = 30 }
 [[sources]]
 id = "shared-mic"
 kind = "tone"
-[[sources.audio_filters]]
+[[sources]]
 id = "captions"
-kind = "subtitles"
+kind = "speech"
+source = "shared-mic"
 source_language = "id"
-target_language = "en"
 diarize = true
 speaker_count = 2
 diarizer_threshold = 0.4
-[[sources.audio_filters]]
+[sources.subtitles]
+target_language = "en"
+[[sources]]
 id = "dub-a"
-kind = "dubbing"
+kind = "speech"
+source = "shared-mic"
 source_language = "id"
-target_language = "en"
 diarize = true
 speaker_count = 2
+[sources.dubbing]
+target_language = "en"
 speaker = 1
-[[sources.audio_filters]]
+[[sources]]
 id = "dub-b"
-kind = "dubbing"
+kind = "speech"
+source = "shared-mic"
 source_language = "id"
-target_language = "en"
 diarize = true
 speaker_count = 2
+[sources.dubbing]
+target_language = "en"
 speaker = 2
 [recording]
 folder = "."

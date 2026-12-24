@@ -1508,6 +1508,8 @@ fn source_target_summary(kind: &SourceKind) -> Option<String> {
         SourceKind::Tone(t) => Some(format!("{}Hz", t.frequency)),
         SourceKind::Chat(c) => Some(c.channel.clone()),
         SourceKind::Subtitles(s) => Some(s.data_key()),
+        SourceKind::Speech(s) => Some(s.source.clone()),
+        SourceKind::AudioSpectrum(s) => Some(s.audio_source.clone()),
         SourceKind::SystemAudio(_) | SourceKind::Slideshow(_) => None,
     }
 }
@@ -3278,6 +3280,7 @@ mod tests {
             compositor: Default::default(),
             scenes: Default::default(),
             audio_filters: Vec::new(),
+            speech: None,
         });
         input.levels = vec![AudioLevel {
             source: "silent-mic".into(),
@@ -4150,6 +4153,7 @@ audio = ["beep"]
                 compositor: Default::default(),
                 scenes: Default::default(),
                 audio_filters: Vec::new(),
+                speech: None,
             }
         }
         fn levels(&self) -> Vec<AudioLevel> {

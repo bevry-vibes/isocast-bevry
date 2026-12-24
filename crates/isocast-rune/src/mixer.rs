@@ -583,7 +583,10 @@ pub fn dock(s: &App) -> El {
         for src in setup.sources.iter().filter(|src| src.kind.has_audio()) {
             has_audio = true;
             let id = &src.id;
-            if src.kind.has_video() && !shown.contains(id.as_str()) {
+            // Video sources only matter while shown; audio-only sources play
+            // in every scene unless Follow Scene scopes them to the scenes
+            // that show them.
+            if (src.kind.has_video() || src.audio.follow_scene) && !shown.contains(id.as_str()) {
                 continue;
             }
             available += 1;
@@ -616,6 +619,8 @@ pub fn dock(s: &App) -> El {
     if visible == 0 {
         let label = if available > 0 {
             "Every audio source is hidden"
+        } else if has_audio {
+            "No audio in this scene"
         } else {
             "No audio sources"
         };

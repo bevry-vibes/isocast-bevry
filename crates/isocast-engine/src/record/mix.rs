@@ -1404,19 +1404,10 @@ impl<F: Clone> Mixer<F> {
                 .map(|frame| (frame[0] + frame[1]) * 0.5);
             self.program_analyzer.push(mono, store, "program");
         }
+        // Dub speech enters the mix as its Audio Subtitles & Dubbing source
+        // audio input; this separate map feeds recording and stream dub tracks.
         let dub_tracks = if let Some(dubs) = &dubs_bus {
-            let tracks = dubs.process(at, count);
-            for samples in tracks.values() {
-                for (dst, src) in mixed.iter_mut().zip(samples.iter()) {
-                    *dst += *src;
-                }
-                if let Some(vod) = &mut vod {
-                    for (dst, src) in vod.iter_mut().zip(samples.iter()) {
-                        *dst += *src;
-                    }
-                }
-            }
-            tracks
+            dubs.process(at, count)
         } else {
             BTreeMap::new()
         };
@@ -2478,7 +2469,7 @@ mod tests {
     }
 
     #[test]
-    fn native_dub_tracks_mix_into_program_replace_source_and_emit_a_separate_track() {
+    fn native_dub_tracks_feed_speech_source_replace_original_and_emit_separate_track() {
         use crate::dub::{DubBus, DubTrackSpec};
         use isocast_protocol::DubbingTts;
 
@@ -2487,7 +2478,7 @@ mod tests {
             index: 1,
             id: "dub:mic:dub".into(),
             source: "mic".into(),
-            filter: "dub".into(),
+            pipeline: "dub".into(),
             source_language: "en".into(),
             target_language: "en".into(),
             tts_engine: DubbingTts::Arbo,
@@ -2497,8 +2488,12 @@ mod tests {
         };
         bus.sync_tracks(vec![spec.clone()]);
         bus.schedule("dub:mic:dub", 0, vec![0.5; 480]);
-        let mut mix = mixer(vec![("mic".into(), 1, AudioSettings::default())]);
+        let mut mix = mixer(vec![
+            ("mic".into(), 1, AudioSettings::default()),
+            ("speech".into(), 1, AudioSettings::default()),
+        ]);
         mix.inputs[0].push(&[0.25; 480], 0);
+        mix.inputs[1].push(&[0.5; 480], 0);
         mix.set_dubs(bus.clone());
         let (live, _, dubs) = mix.mix_tracks(0, 480, false);
         assert!(
@@ -2513,8 +2508,12 @@ mod tests {
         spec.replace_original = false;
         bus.sync_tracks(vec![spec]);
         bus.schedule("dub:mic:dub", 0, vec![0.5; 480]);
-        let mut mix = mixer(vec![("mic".into(), 1, AudioSettings::default())]);
+        let mut mix = mixer(vec![
+            ("mic".into(), 1, AudioSettings::default()),
+            ("speech".into(), 1, AudioSettings::default()),
+        ]);
         mix.inputs[0].push(&[0.25; 480], 0);
+        mix.inputs[1].push(&[0.5; 480], 0);
         mix.set_dubs(bus);
         let (live, _, _) = mix.mix_tracks(0, 480, false);
         assert!(

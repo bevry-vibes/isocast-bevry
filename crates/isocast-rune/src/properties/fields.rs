@@ -1,5 +1,5 @@
 //! Rune controls over the same protocol schema as the other desktop client.
-use isocast_protocol::{Codec, Color, hello::EngineOs};
+use isocast_protocol::{Codec, Color, SourceKind, hello::EngineOs};
 use rune::{El, FileDialogOptions, Tx, col, el, row};
 use serde_json::{Value, json};
 
@@ -285,6 +285,11 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
         return false;
     }
     if s.properties.tab == Tab::Properties {
+        if obj["kind"].as_str() == Some("speech")
+            && matches!(key, "speaker_count" | "diarizer_threshold")
+        {
+            return obj["diarize"].as_bool().unwrap_or(false);
+        }
         return !devices::handled(s, key);
     }
     match (obj["kind"].as_str().unwrap_or_default(), key) {
@@ -295,11 +300,11 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
             None | Some("rectangle" | "polygon" | "star")
         ),
         ("crop_pad", "left" | "top" | "right" | "bottom") => obj["area"].is_null(),
-        ("subtitles" | "dubbing", "speaker_count" | "diarizer_threshold") => {
-            obj["diarize"].as_bool().unwrap_or(false)
-        }
-        ("dubbing", "speaker") => obj["diarize"].as_bool().unwrap_or(false),
-        ("subtitles", "speaker") if obj.get("source").is_none() => false,
+        (
+            "circle_spectrum",
+            "audio_source" | "bars" | "bar_length" | "bar_width" | "rotation" | "glow"
+            | "color_low" | "color_high" | "opacity",
+        ) => obj["spectrum"].as_bool() != Some(false),
         (_, "animations") => false,
         _ => true,
     }
@@ -330,62 +335,114 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
         format!("{} ({})", f.label, f.unit)
     };
     let kind = obj["kind"].as_str().unwrap_or_default();
+    if s.properties.tab == Tab::Properties && kind == "audio_spectrum" && path == "spectra" {
+        return body.child(line("Spectra", spectrum_options(s, "spectra")));
+    }
     let control = if s.properties.tab == Tab::Properties
-        && kind == "subtitles"
-        && matches!(path, "source" | "filter")
+        && kind == "audio_spectrum"
+        && path == "audio_source"
     {
+        let mut options: Options = vec![(json!("program"), "Program mix".into())];
+        if let Some(setup) = s.session.setup.as_deref() {
+            for src in setup
+                .sources
+                .iter()
+                .filter(|src| src.kind.has_audio() && src.id != s.arg)
+            {
+                options.push((
+                    json!(src.id),
+                    format!(
+                        "{} · {}",
+                        model::source_name(src),
+                        model::kind_info(src.kind.label()).label
+                    ),
+                ));
+            }
+        }
+        choice(s, path, "Audio source", v, options, move |s, value| {
+            write(&mut s.properties, &dest, value)
+        })
+    } else if s.properties.tab == Tab::Properties && kind == "speech" && path == "source" {
+        let mut options: Options = Vec::new();
+        if let Some(setup) = s.session.setup.as_deref() {
+            for src in setup.sources.iter().filter(|src| {
+                src.kind.has_audio()
+                    && !matches!(src.kind, SourceKind::Speech(_))
+                    && src.id != s.arg
+            }) {
+                options.push((
+                    json!(src.id),
+                    format!(
+                        "{} · {}",
+                        model::source_name(src),
+                        model::kind_info(src.kind.label()).label
+                    ),
+                ));
+            }
+        }
+        choice(s, path, "Audio source", v, options, move |s, value| {
+            write(&mut s.properties, &dest, value)
+        })
+    } else if (kind == "circle_spectrum" || kind == "spectrum") && path == "audio_source" {
+        let mut options: Options = vec![(json!("program"), "Program mix".into())];
+        if let Some(setup) = s.session.setup.as_deref() {
+            for src in setup.sources.iter().filter(|src| src.kind.has_audio()) {
+                options.push((
+                    json!(src.id),
+                    format!(
+                        "{} · {}",
+                        model::source_name(src),
+                        model::kind_info(src.kind.label()).label
+                    ),
+                ));
+            }
+        }
+        choice(s, path, "Audio source", v, options, move |s, value| {
+            write(&mut s.properties, &dest, value)
+        })
+    } else if s.properties.tab == Tab::Properties && kind == "subtitles" && path == "source" {
         let setup = s.session.setup.as_deref();
         let mut options: Options = Vec::new();
         if let Some(setup) = setup {
-            if path == "source" {
-                for src in &setup.sources {
-                    if src.audio_filters.iter().any(|filter| {
-                        matches!(filter.kind, isocast_protocol::AudioFilterKind::Subtitles(_))
-                    }) {
-                        options.push((json!(src.id), model::source_name(src).to_owned()));
-                    }
-                }
-            } else if let Some(selected) = obj["source"].as_str().and_then(|id| setup.source(id)) {
-                for filter in &selected.audio_filters {
-                    if let isocast_protocol::AudioFilterKind::Subtitles(subtitles) = &filter.kind {
-                        let target = match subtitles.target_language {
-                            isocast_protocol::SubtitlesTargetLanguage::None => "none",
-                            isocast_protocol::SubtitlesTargetLanguage::English => "en",
-                            isocast_protocol::SubtitlesTargetLanguage::Indonesian => "id",
-                        };
-                        options.push((
-                            json!(filter.key()),
-                            format!(
-                                "{} · {} → {target}{}",
-                                filter.key(),
-                                subtitles.source_language.code(),
-                                if filter.enabled { "" } else { " (disabled)" }
-                            ),
-                        ));
-                    }
-                }
+            for src in &setup.sources {
+                let SourceKind::Speech(speech) = &src.kind else {
+                    continue;
+                };
+                let Some(settings) = speech.subtitles_settings() else {
+                    continue;
+                };
+                let target = match settings.target_language {
+                    isocast_protocol::SubtitlesTargetLanguage::None => "none",
+                    isocast_protocol::SubtitlesTargetLanguage::English => "en",
+                    isocast_protocol::SubtitlesTargetLanguage::Indonesian => "id",
+                };
+                options.push((
+                    json!(src.id),
+                    format!(
+                        "{} · {} → {target}",
+                        model::source_name(src),
+                        settings.source_language.code()
+                    ),
+                ));
             }
         }
-        let label = if path == "source" {
-            "Subtitle pipeline source"
-        } else {
-            "Subtitle pipeline filter"
-        };
-        choice(s, path, label, v, options, move |s, value| {
-            write(&mut s.properties, &dest, value)
-        })
+        choice(
+            s,
+            path,
+            "Subtitle pipeline source",
+            v,
+            options,
+            move |s, value| write(&mut s.properties, &dest, value),
+        )
     } else if s.properties.tab == Tab::Properties && kind == "subtitles" && path == "speaker" {
         let mut max = 2u8;
         if let Some(setup) = s.session.setup.as_deref()
             && let Some(source) = obj["source"].as_str().and_then(|id| setup.source(id))
-            && let Some(filter) = source
-                .audio_filters
-                .iter()
-                .find(|filter| Some(filter.key()) == obj["filter"].as_str().or(Some("subtitles")))
-            && let isocast_protocol::AudioFilterKind::Subtitles(settings) = &filter.kind
-            && settings.speaker_count > 0
+            && let SourceKind::Speech(speech) = &source.kind
+            && speech.subtitles.is_some()
+            && speech.speaker_count > 0
         {
-            max = settings.speaker_count.clamp(1, 32);
+            max = speech.speaker_count.clamp(1, 32);
         }
         let mut options: Options = vec![(Value::Null, "Any speaker".into())];
         for slot in 1..=max {
@@ -508,6 +565,12 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                 body = body.child(line("", toggle).help(&f.description));
                 if on {
                     for child in inner {
+                        if path == "dubbing"
+                            && child.name == "speaker"
+                            && !s.properties.source["diarize"].as_bool().unwrap_or(false)
+                        {
+                            continue;
+                        }
                         let name = format!("{path}.{}", child.name);
                         body = field(s, body, raw, child, &name);
                     }
@@ -598,9 +661,12 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             }
         }
     };
-    let disabled_translator = kind == "subtitles"
+    let disabled_translator = (kind == "subtitles"
         && f.name == "translator_backend"
-        && obj["target_language"].as_str() == Some("none");
+        && obj["target_language"].as_str() == Some("none"))
+        || (kind == "speech"
+            && path == "translator_backend"
+            && obj["subtitles"]["target_language"].as_str() == Some("none"));
     let control = if disabled_translator {
         control.disabled(true).opacity(0.45).inert()
     } else {
@@ -665,6 +731,263 @@ pub(super) fn color(
                 Ok(())
             },
         ))
+}
+
+fn spectrum_set(s: &mut App, dest: &str, i: usize, name: &str, value: Value) {
+    if let Some(list) = s.properties.source[dest].as_array_mut()
+        && let Some(Value::Object(option)) = list.get_mut(i)
+    {
+        if value.is_null() {
+            option.remove(name);
+        } else {
+            option.insert(name.to_owned(), value);
+        }
+    }
+}
+
+fn spectrum_number(
+    s: &App,
+    dest: &str,
+    i: usize,
+    name: &str,
+    label: &str,
+    default: Value,
+    integer: bool,
+) -> El {
+    let raw = s.properties.source[dest]
+        .get(i)
+        .and_then(|option| option.get(name))
+        .cloned()
+        .unwrap_or(default);
+    let text = text(&raw);
+    let dest = dest.to_owned();
+    let name = name.to_owned();
+    let label = label.to_owned();
+    let error_label = label.clone();
+    let field = input(
+        s,
+        &format!("spectra[{i}].{name}"),
+        &label,
+        &text,
+        "Auto",
+        move |s, raw| {
+            let raw = raw.trim();
+            let value = if integer {
+                raw.parse::<i64>().ok().map(|v| json!(v))
+            } else {
+                raw.parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| json!(v))
+            }
+            .ok_or_else(|| {
+                format!(
+                    "{error_label}: enter a {}.",
+                    if integer { "whole number" } else { "number" }
+                )
+            })?;
+            spectrum_set(s, &dest, i, &name, value);
+            Ok(())
+        },
+    );
+    line(&label, row().child(field))
+}
+
+fn spectrum_options(s: &App, dest: &str) -> El {
+    let options = s.properties.source[dest]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut view = col().w_full().gap(8.);
+    for (i, option) in options.iter().enumerate() {
+        let style = option["style"].as_str().unwrap_or("bars").to_owned();
+        let styles: Options = vec![
+            (json!("bars"), "Bars".into()),
+            (json!("mirrored"), "Mirrored bars".into()),
+            (json!("horizontal"), "Horizontal bars".into()),
+            (json!("wave"), "Wave".into()),
+            (json!("circular"), "Circular".into()),
+        ];
+        let picker = choice(
+            s,
+            &format!("spectra[{i}].style"),
+            "Style",
+            &json!(style),
+            styles,
+            {
+                let dest = dest.to_owned();
+                move |s, value| spectrum_set(s, &dest, i, "style", value)
+            },
+        );
+        let mut header = row()
+            .w_full()
+            .center_y()
+            .gap(4.)
+            .child(kit::label(format!("Spectrum {}", i + 1)).grow(1.));
+        if i > 0 {
+            header = header.child(kit::icon(
+                format!("properties/spectra/{i}/up"),
+                "chevron-up",
+                "Move spectrum layer up",
+                {
+                    let dest = dest.to_owned();
+                    move |s: &mut App| {
+                        if let Some(list) = s.properties.source[dest.as_str()].as_array_mut()
+                            && i < list.len()
+                        {
+                            list.swap(i, i - 1);
+                        }
+                    }
+                },
+            ));
+        }
+        if i + 1 < options.len() {
+            header = header.child(kit::icon(
+                format!("properties/spectra/{i}/down"),
+                "chevron-down",
+                "Move spectrum layer down",
+                {
+                    let dest = dest.to_owned();
+                    move |s: &mut App| {
+                        if let Some(list) = s.properties.source[dest.as_str()].as_array_mut()
+                            && i + 1 < list.len()
+                        {
+                            list.swap(i, i + 1);
+                        }
+                    }
+                },
+            ));
+        }
+        header = header.child(kit::icon(
+            format!("properties/spectra/{i}/remove"),
+            "minus",
+            "Remove spectrum layer",
+            {
+                let dest = dest.to_owned();
+                move |s: &mut App| {
+                    if let Some(list) = s.properties.source[dest.as_str()].as_array_mut()
+                        && i < list.len()
+                    {
+                        list.remove(i);
+                    }
+                }
+            },
+        ));
+        let circular = style == "circular";
+        let mut card = col()
+            .w_full()
+            .gap(5.)
+            .padding(8.)
+            .fill(kit::inset())
+            .radius(6.)
+            .child(header)
+            .child(line("Style", picker))
+            .child(spectrum_number(s, dest, i, "bars", "Bars", json!(48), true))
+            .child(spectrum_number(
+                s,
+                dest,
+                i,
+                "bar_width",
+                "Bar width",
+                json!(0.58),
+                false,
+            ))
+            .child(spectrum_number(
+                s,
+                dest,
+                i,
+                "bar_length",
+                "Bar length",
+                json!(0.75),
+                false,
+            ));
+        if circular {
+            card = card
+                .child(spectrum_number(
+                    s,
+                    dest,
+                    i,
+                    "inner_radius",
+                    "Inner radius",
+                    json!(0.55),
+                    false,
+                ))
+                .child(spectrum_number(
+                    s,
+                    dest,
+                    i,
+                    "rotation",
+                    "Rotation",
+                    json!(0.0),
+                    false,
+                ))
+                .child(spectrum_number(
+                    s,
+                    dest,
+                    i,
+                    "glow",
+                    "Glow",
+                    json!(0.5),
+                    false,
+                ));
+        }
+        let low = option["color_low"].as_str().unwrap_or("#6cc5ff").to_owned();
+        let high = option["color_high"]
+            .as_str()
+            .unwrap_or("#b388ff")
+            .to_owned();
+        let low_control = color(
+            s,
+            &format!("spectra[{i}].color_low"),
+            "Low colour",
+            &low,
+            false,
+            {
+                let dest = dest.to_owned();
+                move |s, value| spectrum_set(s, &dest, i, "color_low", value)
+            },
+        );
+        let high_control = color(
+            s,
+            &format!("spectra[{i}].color_high"),
+            "High colour",
+            &high,
+            false,
+            {
+                let dest = dest.to_owned();
+                move |s, value| spectrum_set(s, &dest, i, "color_high", value)
+            },
+        );
+        card = card
+            .child(line("Low colour", low_control))
+            .child(line("High colour", high_control))
+            .child(spectrum_number(
+                s,
+                dest,
+                i,
+                "opacity",
+                "Opacity",
+                json!(1.0),
+                false,
+            ));
+        view = view.child(card);
+    }
+    if options.is_empty() {
+        view = view.child(kit::muted("No spectrum layers yet."));
+    }
+    view.child(kit::button(
+        "properties/spectra/add",
+        "Add spectrum layer",
+        move |s| {
+            let dest = &mut s.properties.source;
+            if !dest["spectra"].is_array() {
+                dest["spectra"] = json!([]);
+            }
+            if let Some(list) = dest["spectra"].as_array_mut() {
+                list.push(json!({ "style": "bars" }));
+            }
+        },
+    ))
 }
 
 fn files(s: &App, v: &Value, path: &str) -> El {

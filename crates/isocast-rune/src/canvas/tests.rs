@@ -311,6 +311,13 @@ fn filters_goes_on_to_the_picture() {
     desk.settle();
     desk.click("properties/tab/Filters");
     desk.click("properties/filters/round/toggle");
+    assert!(
+        desk.calls.iter().any(|(_, name, params)| name == "apply"
+            && params["patch"]["sources"][0]["id"] == json!("camera")
+            && params["patch"]["sources"][0]["filters"][0]["enabled"] == json!(false)),
+        "eye toggle patches the live preview at once: {:?}",
+        desk.calls
+    );
     desk.hides("Edit on Picture");
     desk.click("properties/filters/round/toggle");
     // What is changed there is applied first.

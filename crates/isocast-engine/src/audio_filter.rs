@@ -264,12 +264,6 @@ enum Processor {
     Dynamics(Dynamics),
     Limiter(Limiter),
     Equalizer(Equalizer),
-    /// Passes the sound through; the engine speech runtime taps it for
-    /// captions.
-    Subtitles,
-    /// Passes the sound through; the engine speech runtime taps it for
-    /// synthesized dubbing.
-    Dubbing,
     /// A plugin's filter: a WebAssembly component or isolated effect.
     Plugin(Box<PluginFilter>),
 }
@@ -290,8 +284,6 @@ impl Processor {
             | AudioFilterKind::UpwardCompressor(_) => Self::Dynamics(Dynamics::default()),
             AudioFilterKind::Limiter(_) => Self::Limiter(Limiter::default()),
             AudioFilterKind::Equalizer(_) => Self::Equalizer(Equalizer::new(channels)),
-            AudioFilterKind::Subtitles(_) => Self::Subtitles,
-            AudioFilterKind::Dubbing(_) => Self::Dubbing,
         };
         processor.set(kind);
         processor
@@ -358,8 +350,6 @@ impl Processor {
                 equalizer.gains = [settings.low_db, settings.mid_db, settings.high_db]
                     .map(|db| f64::from(amplitude(db)));
             }
-            (Self::Subtitles, AudioFilterKind::Subtitles(_)) => {}
-            (Self::Dubbing, AudioFilterKind::Dubbing(_)) => {}
             (Self::Plugin(filter), AudioFilterKind::Plugin(plugin)) => filter.set(plugin),
             _ => {}
         }
@@ -392,7 +382,6 @@ impl Processor {
             Self::Dynamics(dynamics) => dynamics.process(samples, channels, key),
             Self::Limiter(limiter) => limiter.process(samples, channels),
             Self::Equalizer(equalizer) => equalizer.process(samples, channels),
-            Self::Subtitles | Self::Dubbing => {}
             Self::Plugin(filter) => filter.process(samples, key.flatten()),
         }
     }

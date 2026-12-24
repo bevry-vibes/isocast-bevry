@@ -50,6 +50,8 @@ pub const KINDS: &[KindInfo] = &[
     kind("media", "Media Source", "media"),
     kind("text", "Text", "text"),
     kind("subtitles", "Subtitles", "subtitles"),
+    kind("speech", "Audio Subtitles & Dubbing", "subtitles"),
+    kind("audio_spectrum", "Audio Spectrum", "speaker"),
     kind("browser", "Browser", "browser"),
     kind("chat", "Chat", "chat"),
     kind("color", "Color Source", "color"),

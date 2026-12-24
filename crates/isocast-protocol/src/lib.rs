@@ -2463,6 +2463,9 @@ impl Setup {
                     FilterKind::ApplyLut(lut) => {
                         f(format!("{at}.filters[{i}].path"), &mut lut.path)
                     }
+                    FilterKind::FaceAvatar(avatar) => {
+                        f(format!("{at}.filters[{i}].path"), &mut avatar.path)
+                    }
                     FilterKind::Shader(shader) => {
                         f(format!("{at}.filters[{i}].file"), &mut shader.file)
                     }
@@ -3204,16 +3207,83 @@ impl Setup {
         for (i, source) in self.sources.iter().enumerate() {
             audio_filter::check_chain(&format!("sources[{i}]"), source, &audio, &mut issues);
         }
+        for (i, source) in self.sources.iter().enumerate() {
+            let SourceKind::Speech(speech) = &source.kind else {
+                continue;
+            };
+            let path = format!("sources[{i}]");
+            if speech.source.trim().is_empty() {
+                continue;
+            }
+            match self.source(&speech.source) {
+                None => issues.add(
+                    format!("{path}.source"),
+                    format!(
+                        "{:?} is not a source in this setup; select an existing audio source to subtitle and dub",
+                        speech.source
+                    ),
+                ),
+                Some(target) if target.id == source.id => issues.add(
+                    format!("{path}.source"),
+                    "an Audio Subtitles & Dubbing source cannot subtitle its own sound",
+                ),
+                Some(target) if matches!(target.kind, SourceKind::Speech(_)) => issues.add(
+                    format!("{path}.source"),
+                    format!(
+                        "{:?} is an Audio Subtitles & Dubbing source; select an audio capture or media source",
+                        target.id
+                    ),
+                ),
+                Some(target) if !target.kind.has_audio() => issues.add(
+                    format!("{path}.source"),
+                    format!(
+                        "{:?} is a {} source with no sound; select an audio source",
+                        target.id,
+                        target.kind.label()
+                    ),
+                ),
+                Some(_) => {}
+            }
+        }
+        for (i, source) in self.sources.iter().enumerate() {
+            let SourceKind::AudioSpectrum(spectrum) = &source.kind else {
+                continue;
+            };
+            let path = format!("sources[{i}]");
+            let target = spectrum.audio_source.trim();
+            if target.is_empty() || target == "program" {
+                continue;
+            }
+            match self.source(target) {
+                None => issues.add(
+                    format!("{path}.audio_source"),
+                    format!(
+                        "{:?} is not a source in this setup; select an existing audio source or program",
+                        spectrum.audio_source
+                    ),
+                ),
+                Some(other) if other.id == source.id => issues.add(
+                    format!("{path}.audio_source"),
+                    "an Audio Spectrum source cannot visualize its own picture",
+                ),
+                Some(other) if !other.kind.has_audio() => issues.add(
+                    format!("{path}.audio_source"),
+                    format!(
+                        "{:?} is a {} source with no sound; select an audio source or program",
+                        other.id,
+                        other.kind.label()
+                    ),
+                ),
+                Some(_) => {}
+            }
+        }
         let diarizing: Vec<&str> = self
             .sources
             .iter()
-            .filter(|source| {
-                source
-                    .audio_filters
-                    .iter()
-                    .any(|filter| filter.enabled && filter.kind.diarizes())
+            .filter_map(|source| match &source.kind {
+                SourceKind::Speech(speech) if speech.diarizes() => Some(source.id.as_str()),
+                _ => None,
             })
-            .map(|source| source.id.as_str())
             .collect();
         for (i, source) in self.sources.iter().enumerate() {
             for (j, filter) in source.filters.iter().enumerate() {
@@ -3232,17 +3302,17 @@ impl Setup {
                     Some(id) if diarizing.contains(&id) => {}
                     Some(id) if self.source(id).is_none() => issues.add(
                         format!("{path}.focus_source"),
-                        format!("source {id:?} does not exist; choose a source with diarization enabled"),
+                        format!("source {id:?} does not exist; choose an Audio Subtitles & Dubbing source with diarization enabled"),
                     ),
                     Some(id) => issues.add(
                         format!("{path}.focus_source"),
                         format!(
-                            "source {id:?} has no enabled diarized subtitles or dubbing audio filter; set diarize = true on one or choose another source"
+                            "source {id:?} has no enabled diarization; select an Audio Subtitles & Dubbing source with diarize = true or choose another source"
                         ),
                     ),
                     None if diarizing.is_empty() => issues.add(
                         format!("{path}.focus_speaker"),
-                        "active-speaker focus needs a source with diarization enabled (diarize = true on a subtitles or dubbing audio filter); none found",
+                        "active-speaker focus needs an Audio Subtitles & Dubbing source with diarize = true; none found",
                     ),
                     None => issues.add(
                         format!("{path}.focus_source"),
@@ -3263,74 +3333,33 @@ impl Setup {
                 issues.add(
                     format!("{path}.source"),
                     format!(
-                        "{:?} is not a source in this setup; select an audio source with an enabled subtitles audio filter",
+                        "{:?} is not a source in this setup; select an Audio Subtitles & Dubbing source with subtitles enabled",
                         subtitles_source.source
                     ),
                 );
                 continue;
             };
-            if !pipeline.kind.has_audio() {
+            let SourceKind::Speech(speech) = &pipeline.kind else {
                 issues.add(
                     format!("{path}.source"),
                     format!(
-                        "{:?} is a {} source with no sound; select an audio source with an enabled subtitles audio filter",
+                        "{:?} is a {} source, not an Audio Subtitles & Dubbing source; select one with subtitles enabled",
                         pipeline.id,
                         pipeline.kind.label()
                     ),
                 );
                 continue;
-            }
-            let Some(filter) = pipeline
-                .audio_filters
-                .iter()
-                .find(|filter| filter.key() == subtitles_source.filter)
-            else {
-                let keys: Vec<&str> = pipeline
-                    .audio_filters
-                    .iter()
-                    .filter(|filter| matches!(filter.kind, AudioFilterKind::Subtitles(_)))
-                    .map(|filter| filter.key())
-                    .collect();
-                issues.add(
-                    format!("{path}.filter"),
-                    if keys.is_empty() {
-                        format!(
-                            "source {:?} has no subtitles audio filter; add one or choose another pipeline",
-                            pipeline.id
-                        )
-                    } else {
-                        format!(
-                            "source {:?} has no subtitles audio filter called {:?}; available: {}",
-                            pipeline.id,
-                            subtitles_source.filter,
-                            keys.join(", ")
-                        )
-                    },
-                );
-                continue;
             };
-            let AudioFilterKind::Subtitles(subtitles) = &filter.kind else {
+            let Some(subtitles) = speech.subtitles_settings() else {
                 issues.add(
-                    format!("{path}.filter"),
+                    format!("{path}.source"),
                     format!(
-                        "filter {:?} on source {:?} is a {} audio filter, not a subtitles audio filter",
-                        subtitles_source.filter,
-                        pipeline.id,
-                        filter.kind.label()
-                    ),
-                );
-                continue;
-            };
-            if !filter.enabled {
-                issues.add(
-                    format!("{path}.filter"),
-                    format!(
-                        "the subtitles audio filter {:?} on source {:?} is disabled; enable it to show captions",
-                        filter.key(),
+                        "Audio Subtitles & Dubbing source {:?} has subtitles disabled; enable Subtitles or choose another pipeline",
                         pipeline.id
                     ),
                 );
-            }
+                continue;
+            };
             let language = subtitles_source.language;
             let produced = language == subtitles.source_language
                 || match subtitles.target_language {
@@ -3360,7 +3389,7 @@ impl Setup {
                 if !subtitles.diarize {
                     issues.add(
                         format!("{path}.speaker"),
-                        "enable diarize on the subtitles audio filter to show a speaker slot",
+                        "enable diarize on the Audio Subtitles & Dubbing source to show a speaker slot",
                     );
                 }
                 if speaker == 0 {

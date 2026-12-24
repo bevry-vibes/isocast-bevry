@@ -13,8 +13,9 @@ files = ["../../samples/speaker-sample-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "matte", kind = "matte", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
-  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "background-removal", kind = "background_removal", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
+  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
 ]
 
 [[sources]]
@@ -24,8 +25,9 @@ files = ["../../samples/genesis-reading-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "matte", kind = "matte", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
-  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "background-removal", kind = "background_removal", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
+  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
 ]
 
 [[sources]]
@@ -37,32 +39,33 @@ height = 1080
 
 [[sources]]
 id = "ring-stage"
-kind = "color"
-color = "#00000000"
+kind = "audio_spectrum"
+audio_source = "speaker"
 width = 1400
 height = 1400
-filters = [
-  { id = "spectrum", kind = "spectrum", audio_source = "speaker", bars = 64, inner_radius = 0.62, bar_length = 0.34, bar_width = 0.55, glow = 0.6, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.9 },
+spectra = [
+  { style = "circular", bars = 64, inner_radius = 0.62, bar_length = 0.34, bar_width = 0.55, glow = 0.6, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.9 },
 ]
 
 [[sources]]
 id = "ring-reading"
-kind = "color"
-color = "#00000000"
+kind = "audio_spectrum"
+audio_source = "reading"
 width = 1400
 height = 1400
-filters = [
-  { id = "spectrum", kind = "spectrum", audio_source = "reading", bars = 64, inner_radius = 0.62, bar_length = 0.34, bar_width = 0.55, glow = 0.6, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.9 },
+spectra = [
+  { style = "circular", bars = 64, inner_radius = 0.62, bar_length = 0.34, bar_width = 0.55, glow = 0.6, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.9 },
 ]
 
 [[sources]]
 id = "ring-avatar"
-kind = "color"
-color = "#00000000"
+kind = "audio_spectrum"
+audio_source = "reading"
 width = 800
 height = 800
-filters = [
-  { id = "spectrum", kind = "spectrum", audio_source = "reading", bars = 64, inner_radius = 0.5, bar_length = 0.44, bar_width = 0.55, glow = 0.7, color_low = "#6cc5ff", color_high = "#b388ff" },
+spectra = [
+  { style = "circular", bars = 64, inner_radius = 0.5, bar_length = 0.44, bar_width = 0.55, glow = 0.7, color_low = "#6cc5ff", color_high = "#b388ff" },
+  { style = "mirrored", bars = 32, bar_width = 0.45, bar_length = 0.18, opacity = 0.55, color_low = "#6cc5ff", color_high = "#ff8ad8" },
 ]
 
 [[sources]]
@@ -77,7 +80,6 @@ items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
   { source = "ring-stage", rect = { x = 260, y = -160, width = 1400, height = 1400 } },
   { source = "speaker", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
-  { id = "avatar-fallback", source = "avatar", visible = false, rect = { x = 650, y = 230, width = 620, height = 620 } },
   { id = "caption-en", rect = { x = 260, y = 900, width = 1400, height = 64 }, content = { kind = "text", data = "caption.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
   { id = "caption-id", rect = { x = 260, y = 974, width = 1400, height = 64 }, content = { kind = "text", data = "caption.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
 ]
@@ -89,7 +91,6 @@ items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
   { source = "ring-reading", rect = { x = 260, y = -160, width = 1400, height = 1400 } },
   { source = "reading", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
-  { id = "avatar-fallback", source = "avatar", visible = false, rect = { x = 650, y = 230, width = 620, height = 620 } },
   { id = "caption-en", rect = { x = 260, y = 900, width = 1400, height = 64 }, content = { kind = "text", data = "caption.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
   { id = "caption-id", rect = { x = 260, y = 974, width = 1400, height = 64 }, content = { kind = "text", data = "caption.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
 ]

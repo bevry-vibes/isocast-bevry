@@ -3036,6 +3036,15 @@ fn needed_sources(setup: &Setup) -> Vec<String> {
             .filter(|s| s.kind.has_audio() && s.audio.monitor != Monitoring::Off)
             .map(|s| s.id.as_str()),
     );
+    // Audio Subtitles & Dubbing and Audio Spectrum sources need the audio
+    // they listen to open.
+    ids.extend(setup.sources.iter().filter_map(|s| match &s.kind {
+        SourceKind::Speech(speech) => Some(speech.source.as_str()),
+        SourceKind::AudioSpectrum(spectrum) if spectrum.audio_source != "program" => {
+            Some(spectrum.audio_source.as_str())
+        }
+        _ => None,
+    }));
     // What sources' masks show runs while they do (#115).
     let mut masks = setup.mask_needs(&ids);
     for extra in &extras {
@@ -3423,6 +3432,8 @@ fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
                         inner.control.data(),
                         budget,
                         Some(inner.device_claims.clone()),
+                        Some(&inner.dub),
+                        Some(&inner.spectrum),
                     )
                 })
                 .map_err(anyhow::Error::msg)

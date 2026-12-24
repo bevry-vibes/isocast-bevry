@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use isocast_protocol::{AudioFilterKind, Dubbing, DubbingTts, Setup};
+use isocast_protocol::{DubbingTts, Setup, SourceKind};
 use parking_lot::Mutex;
 
 /// One block of stereo PCM per native dub track, keyed by track index.
@@ -18,7 +18,8 @@ pub struct DubTrackSpec {
     /// Stable route/manifest id, such as dub:mic:dub.
     pub id: String,
     pub source: String,
-    pub filter: String,
+    /// Speech source id (Audio Subtitles & Dubbing source) owning this track.
+    pub pipeline: String,
     pub source_language: String,
     pub target_language: String,
     pub tts_engine: DubbingTts,
@@ -27,36 +28,32 @@ pub struct DubTrackSpec {
     pub replace_original: bool,
 }
 
-pub fn dub_track_id(source: &str, filter: &str) -> String {
-    format!("dub:{source}:{filter}")
+pub fn dub_track_id(source: &str, pipeline: &str) -> String {
+    format!("dub:{source}:{pipeline}")
 }
 
 /// The native dub tracks a setup asks for, in stable order.
 pub fn dubbing_tracks(setup: &Setup) -> Vec<DubTrackSpec> {
     let mut out = Vec::new();
     for source in &setup.sources {
-        if !source.kind.has_audio() {
+        let SourceKind::Speech(speech) = &source.kind else {
             continue;
-        }
-        for filter in &source.audio_filters {
-            if !filter.enabled {
-                continue;
-            }
-            if let AudioFilterKind::Dubbing(settings) = &filter.kind {
-                out.push(DubTrackSpec {
-                    index: out.len() + 1,
-                    id: dub_track_id(&source.id, filter.key()),
-                    source: source.id.clone(),
-                    filter: filter.key().to_string(),
-                    source_language: settings.source_language.code().to_string(),
-                    target_language: settings.target_language.code().to_string(),
-                    tts_engine: settings.tts_engine,
-                    voice: settings.voice.clone(),
-                    separate_track: settings.separate_track,
-                    replace_original: settings.replace_original,
-                });
-            }
-        }
+        };
+        let Some(settings) = speech.dubbing_settings() else {
+            continue;
+        };
+        out.push(DubTrackSpec {
+            index: out.len() + 1,
+            id: dub_track_id(&speech.source, &source.id),
+            source: speech.source.clone(),
+            pipeline: source.id.clone(),
+            source_language: settings.source_language.code().to_string(),
+            target_language: settings.target_language.code().to_string(),
+            tts_engine: settings.tts_engine,
+            voice: settings.voice.clone(),
+            separate_track: settings.separate_track,
+            replace_original: settings.replace_original,
+        });
     }
     out
 }
@@ -67,16 +64,58 @@ struct Chunk {
     samples: Vec<f32>,
 }
 
-#[derive(Default)]
 struct TrackQueue {
     chunks: Vec<Chunk>,
     end: i64,
+    /// Newest sample both readers (mixer and the speech source audio feed)
+    /// have passed; old chunks stay a little longer so either can lag.
+    frontier: i64,
+}
+
+impl Default for TrackQueue {
+    fn default() -> Self {
+        Self {
+            chunks: Vec::new(),
+            end: 0,
+            frontier: i64::MIN,
+        }
+    }
 }
 
 struct State {
     tracks: Vec<DubTrackSpec>,
     queues: HashMap<String, TrackQueue>,
     revision: u64,
+}
+
+/// Mix one track's scheduled chunks into a stereo block and drop chunks
+/// well past both readers.
+fn render_queue(queue: &mut TrackQueue, at: i64, count: usize) -> Vec<f32> {
+    let mut buffer = vec![0.0f32; count * 2];
+    for chunk in &queue.chunks {
+        let chunk_end = chunk.start + chunk.samples.len() as i64;
+        let from = at.max(chunk.start);
+        let until = (at + count as i64).min(chunk_end);
+        if from >= until {
+            continue;
+        }
+        for t in from..until {
+            let sample = chunk.samples[(t - chunk.start) as usize];
+            let i = (t - at) as usize;
+            buffer[i * 2] += sample;
+            buffer[i * 2 + 1] += sample;
+        }
+    }
+    let block_end = at + count as i64;
+    queue.end = queue.end.max(block_end);
+    queue.frontier = queue.frontier.max(block_end);
+    let keep_after = queue
+        .frontier
+        .saturating_sub(10 * crate::SAMPLE_RATE as i64);
+    queue
+        .chunks
+        .retain(|chunk| chunk.start + chunk.samples.len() as i64 > keep_after);
+    buffer
 }
 
 /// The engine's dub buses. Scheduling is lock-protected and allocation-free
@@ -140,8 +179,7 @@ impl DubBus {
     }
 
     /// Produce one block of stereo dub audio per track, keyed by track
-    /// number. Callers add these to the program/vod mix and send the
-    /// separate buffers to dub recording routes.
+    /// number, for separate recording and streaming tracks.
     pub fn process(&self, at: i64, count: usize) -> DubMix {
         let mut out = BTreeMap::new();
         let mut state = self.state.lock();
@@ -150,62 +188,31 @@ impl DubBus {
         }
         let tracks = state.tracks.clone();
         for track in tracks {
-            let Some(queue) = state.queues.get_mut(&track.id) else {
-                out.insert(track.index, Arc::from(vec![0.0f32; count * 2]));
-                continue;
+            let buffer = match state.queues.get_mut(&track.id) {
+                Some(queue) => render_queue(queue, at, count),
+                None => vec![0.0f32; count * 2],
             };
-            let mut buffer = vec![0.0f32; count * 2];
-            let mut any = false;
-            for chunk in &queue.chunks {
-                let chunk_end = chunk.start + chunk.samples.len() as i64;
-                let from = at.max(chunk.start);
-                let until = (at + count as i64).min(chunk_end);
-                if from >= until {
-                    continue;
-                }
-                any = true;
-                for t in from..until {
-                    let sample = chunk.samples[(t - chunk.start) as usize];
-                    let i = (t - at) as usize;
-                    buffer[i * 2] += sample;
-                    buffer[i * 2 + 1] += sample;
-                }
-            }
-            let block_end = at + count as i64;
-            queue
-                .chunks
-                .retain(|chunk| chunk.start + chunk.samples.len() as i64 > block_end);
-            if queue.chunks.is_empty() {
-                queue.end = queue.end.max(block_end);
-            }
-            let _ = any;
             out.insert(track.index, Arc::from(buffer));
         }
         out
     }
 
+    /// Render one track's stereo block for the Audio Subtitles & Dubbing
+    /// source audio feed. Non-destructive: the mixer also reads the track.
+    pub fn render(&self, track_id: &str, at: i64, count: usize) -> Arc<[f32]> {
+        let mut state = self.state.lock();
+        if !state.tracks.iter().any(|track| track.id == track_id) {
+            return Arc::from(vec![0.0f32; count * 2]);
+        }
+        match state.queues.get_mut(track_id) {
+            Some(queue) => Arc::from(render_queue(queue, at, count)),
+            None => Arc::from(vec![0.0f32; count * 2]),
+        }
+    }
+
     pub fn revision(&self) -> u64 {
         self.state.lock().revision
     }
-}
-
-/// Extract the dubbing filter settings for status/UI from a setup.
-pub fn dubbing_filters(setup: &Setup) -> Vec<(String, String, Dubbing)> {
-    let mut out = Vec::new();
-    for source in &setup.sources {
-        for filter in &source.audio_filters {
-            if filter.enabled
-                && let AudioFilterKind::Dubbing(settings) = &filter.kind
-            {
-                out.push((
-                    source.id.clone(),
-                    filter.key().to_string(),
-                    settings.clone(),
-                ));
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -217,7 +224,7 @@ mod tests {
             index: 1,
             id: "dub:mic:dub".into(),
             source: "mic".into(),
-            filter: "dub".into(),
+            pipeline: "dub".into(),
             source_language: "en".into(),
             target_language: "en".into(),
             tts_engine: DubbingTts::Arbo,
@@ -228,16 +235,22 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_speech_mixes_into_program_and_separate_track() {
+    fn scheduled_speech_mixes_into_source_feed_and_separate_track() {
         let bus = DubBus::new();
         bus.sync_tracks(vec![track()]);
         bus.schedule("dub:mic:dub", 480, vec![0.25; 240]);
+        let feed = bus.render("dub:mic:dub", 480, 480);
+        assert_eq!(feed[0], 0.25);
+        assert_eq!(feed[2], 0.25);
+        assert_eq!(feed[480], 0.0);
         let out = bus.process(480, 480);
         let sep = out.get(&1).expect("separate track");
         assert_eq!(sep[0], 0.25);
         assert_eq!(sep[2], 0.25);
         assert_eq!(sep[480], 0.0);
         // Next block is silence and no stale samples return.
+        let feed = bus.render("dub:mic:dub", 960, 480);
+        assert!(feed.iter().all(|s| *s == 0.0));
         let out = bus.process(960, 480);
         assert!(out[&1].iter().all(|s| *s == 0.0));
     }

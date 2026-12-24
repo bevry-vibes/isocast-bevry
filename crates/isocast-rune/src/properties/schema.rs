@@ -63,6 +63,19 @@ fn word(w: &str) -> &str {
     }
 }
 
+/// Human name for a filter kind: fork effects get their product names,
+/// other filters fall back to humanized kind ids.
+pub fn filter_label(kind: &str) -> String {
+    match kind {
+        "background_removal" | "matte" => "Background Removal".into(),
+        "face_crop" => "Face Crop".into(),
+        "face_avatar" | "face_avatar_fallback" => "Face Avatar Fallback".into(),
+        "circle_spectrum" => "Circle & Spectrum".into(),
+        "spectrum" => "Spectrum (legacy)".into(),
+        _ => humanize(kind),
+    }
+}
+
 /// "line_height" → "Line height", "fps" → "Frame rate".
 pub fn humanize(name: &str) -> String {
     let text = name.split('_').map(word).collect::<Vec<_>>().join(" ");

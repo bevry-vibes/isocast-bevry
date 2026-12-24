@@ -128,6 +128,8 @@ fn is_choice(kind: &str) -> bool {
             | "application"
             | "application_audio"
             | "subtitles"
+            | "speech"
+            | "audio_spectrum"
     ) && !portal(kind)
 }
 
@@ -181,33 +183,65 @@ fn choices(s: &App, kind: &str) -> Vec<Choice> {
             })
             .collect();
     }
+    if kind == "audio_spectrum" {
+        let mut options = vec![(
+            "Program mix".to_string(),
+            json!({"audio_source": "program"}),
+        )];
+        for src in setup.sources.iter().filter(|src| src.kind.has_audio()) {
+            options.push((
+                format!(
+                    "{} · {}",
+                    model::source_name(src),
+                    model::kind_info(src.kind.label()).label
+                ),
+                json!({"audio_source": src.id}),
+            ));
+        }
+        return options;
+    }
+    if kind == "speech" {
+        return setup
+            .sources
+            .iter()
+            .filter(|src| src.kind.has_audio() && !matches!(src.kind, SourceKind::Speech(_)))
+            .map(|src| {
+                (
+                    format!(
+                        "{} · {}",
+                        model::source_name(src),
+                        model::kind_info(src.kind.label()).label
+                    ),
+                    json!({"source": src.id}),
+                )
+            })
+            .collect();
+    }
     if kind == "subtitles" {
         let mut pipelines = Vec::new();
         for src in &setup.sources {
-            for filter in &src.audio_filters {
-                let isocast_protocol::AudioFilterKind::Subtitles(subtitles) = &filter.kind else {
-                    continue;
-                };
-                let state = if filter.enabled { "" } else { " (disabled)" };
-                let target = match subtitles.target_language {
-                    isocast_protocol::SubtitlesTargetLanguage::None => "none",
-                    isocast_protocol::SubtitlesTargetLanguage::English => "en",
-                    isocast_protocol::SubtitlesTargetLanguage::Indonesian => "id",
-                };
-                pipelines.push((
-                    format!(
-                        "{} · {} · {} → {target}{state}",
-                        model::source_name(src),
-                        filter.key(),
-                        subtitles.source_language.code()
-                    ),
-                    json!({
-                        "source": src.id,
-                        "filter": filter.key(),
-                        "language": subtitles.source_language.code()
-                    }),
-                ));
-            }
+            let SourceKind::Speech(speech) = &src.kind else {
+                continue;
+            };
+            let Some(settings) = speech.subtitles_settings() else {
+                continue;
+            };
+            let target = match settings.target_language {
+                isocast_protocol::SubtitlesTargetLanguage::None => "none",
+                isocast_protocol::SubtitlesTargetLanguage::English => "en",
+                isocast_protocol::SubtitlesTargetLanguage::Indonesian => "id",
+            };
+            pipelines.push((
+                format!(
+                    "{} · {} → {target}",
+                    model::source_name(src),
+                    settings.source_language.code()
+                ),
+                json!({
+                    "source": src.id,
+                    "language": settings.source_language.code()
+                }),
+            ));
         }
         return pipelines;
     }
@@ -322,7 +356,9 @@ fn picked<'a>(draft: &Draft, options: &'a [Choice]) -> Option<&'a Value> {
         return options.iter().find(|(_, v)| v == pick).map(|(_, v)| v);
     }
     match draft.kind {
-        "camera" | "display" | "microphone" | "subtitles" => options.first().map(|(_, v)| v),
+        "camera" | "display" | "microphone" | "subtitles" | "speech" | "audio_spectrum" => {
+            options.first().map(|(_, v)| v)
+        }
         _ => None,
     }
 }
@@ -334,11 +370,12 @@ fn choose_input(s: &App) -> El {
     let pick = picked(draft, &options);
     let label = match kind {
         "existing" => "Source",
+        "speech" | "audio_spectrum" => "Audio source",
         "scene" => "Scene",
         "display" => "Display",
         "window" => "Window",
         "application" | "application_audio" => "Application",
-        "subtitles" => "Subtitles audio filter",
+        "subtitles" => "Audio Subtitles & Dubbing source",
         _ => "Device",
     };
     let mut heading = row()
@@ -380,8 +417,11 @@ fn choose_input(s: &App) -> El {
         let empty = match kind {
             "existing" => "No video sources yet.",
             "scene" => "No other scene can be nested here.",
+            "speech" | "audio_spectrum" => {
+                "No audio sources yet. Add a microphone, media or other sound source first."
+            }
             "subtitles" => {
-                "No subtitle pipelines yet. Add a Subtitles audio filter to an audio source first."
+                "No caption pipelines yet. Add Audio Subtitles & Dubbing and enable Subtitles first."
             }
             _ if s.session.devices.is_none() => "Looking for devices…",
             "camera" => "No cameras available.",
@@ -543,7 +583,7 @@ fn files(s: &App) -> El {
 fn video(kind: &str) -> bool {
     !matches!(
         kind,
-        "application_audio" | "system_audio" | "microphone" | "tone"
+        "application_audio" | "system_audio" | "microphone" | "speech" | "tone"
     )
 }
 
@@ -638,7 +678,15 @@ fn settings(s: &App) -> Result<Value, &'static str> {
             {
                 json!({"app":input})
             } else if kind == "subtitles" && options.is_empty() {
-                return Err("Add a Subtitles audio filter to an audio source first.");
+                return Err("Add Audio Subtitles & Dubbing and enable Subtitles first.");
+            } else if kind == "speech" {
+                let source = picked(d, &options)
+                    .and_then(|value| value.get("source"))
+                    .cloned()
+                    .ok_or("Choose an audio source from the list.")?;
+                json!({"source": source, "subtitles": {}, "dubbing": {}})
+            } else if kind == "audio_spectrum" && options.is_empty() {
+                return Err("Add an audio source first.");
             } else {
                 picked(d, &options)
                     .cloned()
@@ -709,6 +757,7 @@ fn native_size(s: &App, source: &Source) -> Option<(u32, u32)> {
         SourceKind::Slideshow(v) => v.width.zip(v.height),
         SourceKind::Text(v) => v.width.zip(v.height),
         SourceKind::Subtitles(v) => v.style.width.zip(v.style.height),
+        SourceKind::AudioSpectrum(v) => v.width.zip(v.height),
         SourceKind::Color(v) => {
             let main = &s.session.setup.as_ref()?.canvas;
             Some(v.width.zip(v.height).unwrap_or((main.width, main.height)))

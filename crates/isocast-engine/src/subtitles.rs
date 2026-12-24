@@ -7,59 +7,58 @@ use std::path::{Path, PathBuf};
 use isocast_mux::timed_text::{TimedTextTrack, embed_timed_text_tracks};
 use isocast_protocol::manifest::{Pause, SessionManifest};
 use isocast_protocol::{
-    AudioFilterKind, Setup, SubtitleCue, SubtitleCueState, SubtitlesLanguage,
-    SubtitlesTargetLanguage,
+    Setup, SourceKind, SubtitleCue, SubtitleCueState, SubtitlesLanguage, SubtitlesTargetLanguage,
 };
 
 use crate::speech::CueStore;
 
 #[derive(Clone)]
 struct Pipeline {
+    /// Underlying audio source, matched to its ISO file.
     source: String,
-    filter: String,
+    /// Audio Subtitles & Dubbing source id, matched to cue.source.
+    pipeline: String,
     languages: Vec<SubtitlesLanguage>,
     embed_file: bool,
     embed_container: bool,
 }
 
 impl Pipeline {
-    fn covers(&self, source: &str, filter: &str, language: SubtitlesLanguage) -> bool {
-        self.source == source && self.filter == filter && self.languages.contains(&language)
+    fn covers(&self, source: &str, language: SubtitlesLanguage) -> bool {
+        self.pipeline == source && self.languages.contains(&language)
     }
 }
 
 fn pipelines(setup: &Setup) -> Vec<Pipeline> {
     let mut out = Vec::new();
     for source in &setup.sources {
-        for filter in &source.audio_filters {
-            if !filter.enabled {
-                continue;
-            }
-            let AudioFilterKind::Subtitles(settings) = &filter.kind else {
-                continue;
-            };
-            if !settings.embed_file && !settings.embed_container {
-                continue;
-            }
-            let mut languages = vec![settings.source_language];
-            let target = match settings.target_language {
-                SubtitlesTargetLanguage::None => None,
-                SubtitlesTargetLanguage::English => Some(SubtitlesLanguage::English),
-                SubtitlesTargetLanguage::Indonesian => Some(SubtitlesLanguage::Indonesian),
-            };
-            if let Some(target) = target
-                && !languages.contains(&target)
-            {
-                languages.push(target);
-            }
-            out.push(Pipeline {
-                source: source.id.clone(),
-                filter: filter.key().to_string(),
-                languages,
-                embed_file: settings.embed_file,
-                embed_container: settings.embed_container,
-            });
+        let SourceKind::Speech(speech) = &source.kind else {
+            continue;
+        };
+        let Some(settings) = speech.subtitles_settings() else {
+            continue;
+        };
+        if !settings.embed_file && !settings.embed_container {
+            continue;
         }
+        let mut languages = vec![settings.source_language];
+        let target = match settings.target_language {
+            SubtitlesTargetLanguage::None => None,
+            SubtitlesTargetLanguage::English => Some(SubtitlesLanguage::English),
+            SubtitlesTargetLanguage::Indonesian => Some(SubtitlesLanguage::Indonesian),
+        };
+        if let Some(target) = target
+            && !languages.contains(&target)
+        {
+            languages.push(target);
+        }
+        out.push(Pipeline {
+            source: speech.source.clone(),
+            pipeline: source.id.clone(),
+            languages,
+            embed_file: settings.embed_file,
+            embed_container: settings.embed_container,
+        });
     }
     out
 }
@@ -161,7 +160,7 @@ fn cues_for_language(
         }
         if !matching
             .iter()
-            .any(|pipeline| pipeline.covers(&cue.source, &cue.filter, language))
+            .any(|pipeline| pipeline.covers(&cue.source, language))
         {
             continue;
         }
@@ -362,10 +361,13 @@ fps = 30
 id = "mic"
 kind = "media"
 files = ["missing.wav"]
-[[sources.audio_filters]]
-id = "captions"
-kind = "subtitles"
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
 source_language = "en"
+
+[sources.subtitles]
 target_language = "id"
 embed_file = false
 embed_container = false
@@ -380,8 +382,9 @@ encoder = { codec = "h264", quality = 70 }
 "##,
         )
         .unwrap();
-        let filter = &mut setup.sources[0].audio_filters[0];
-        if let AudioFilterKind::Subtitles(settings) = &mut filter.kind {
+        if let isocast_protocol::SourceKind::Speech(speech) = &mut setup.sources[1].kind
+            && let Some(settings) = &mut speech.subtitles
+        {
             settings.target_language = match target {
                 "none" => SubtitlesTargetLanguage::None,
                 "en" => SubtitlesTargetLanguage::English,
@@ -437,8 +440,8 @@ encoder = { codec = "h264", quality = 70 }
 
     fn cue(start_ms: u64, end_ms: u64, language: SubtitlesLanguage, text: &str) -> SubtitleCue {
         SubtitleCue {
-            source: "mic".into(),
-            filter: "captions".into(),
+            source: "speech".into(),
+            filter: "speech".into(),
             language,
             speaker: None,
             start_ms,

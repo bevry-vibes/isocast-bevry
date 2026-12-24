@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use isocast_protocol::platform_text as wording;
 use isocast_protocol::{
-    CameraSource, ChatSource, MediaSource, Setup, SlideshowSource, Source, SourceKind,
-    TestPatternSource, TextSource, ToneSource,
+    AudioSpectrumSource, CameraSource, ChatSource, MediaSource, Setup, SlideshowSource, Source,
+    SourceKind, SpeechSource, TestPatternSource, TextSource, ToneSource,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -25,6 +25,7 @@ use crate::data::DataStore;
 use crate::device_match::{self, DeviceClaim, DeviceClaims};
 use crate::picture::{self, Picture};
 use crate::record::{StingerAudio, expand_home};
+use crate::spectrum::SpectrumStore;
 use crate::synthetic::{TestPattern, Tone};
 use crate::zoom::{Pointer, PointerReading, PointerSample, SourceZoom};
 use crate::{
@@ -1123,9 +1124,12 @@ pub(crate) fn open<P: Platform>(
     data: &Arc<DataStore>,
     budget: SourceOpenBudget,
 ) -> Result<Opened<P>> {
-    open_with_claims(platform, setup, id, timeline, data, budget, None)
+    open_with_claims(
+        platform, setup, id, timeline, data, budget, None, None, None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_with_claims<P: Platform>(
     platform: &P,
     setup: &Setup,
@@ -1134,6 +1138,8 @@ pub(crate) fn open_with_claims<P: Platform>(
     data: &Arc<DataStore>,
     budget: SourceOpenBudget,
     claims: Option<Arc<Mutex<DeviceClaims>>>,
+    dub: Option<&Arc<crate::dub::DubBus>>,
+    spectrum: Option<&Arc<SpectrumStore>>,
 ) -> Result<Opened<P>> {
     let kind = setup.source(id).map(|s| &s.kind);
     let permission = kind.and_then(|kind| platform.source_permission(kind));
@@ -1161,12 +1167,14 @@ pub(crate) fn open_with_claims<P: Platform>(
             device: false,
         },
     };
-    let (platform, setup, id, timeline, data) = (
+    let (platform, setup, id, timeline, data, dub, spectrum) = (
         platform.clone(),
         setup.clone(),
         id.to_string(),
         timeline.clone(),
         data.clone(),
+        dub.cloned(),
+        spectrum.cloned(),
     );
     let (key, began) = (format!("source {id:?}"), std::time::Instant::now());
     let timeout = budget.timeout;
@@ -1174,7 +1182,7 @@ pub(crate) fn open_with_claims<P: Platform>(
         isocast_diagnostics::diagnostic!("info"; "{key}: {notice} (up to {} s)", timeout.as_secs());
     }
     let opened = bounded_open(slot, help, timeout, move || {
-        open_native(&platform, &setup, &id, &timeline, &data, claims.as_ref())
+        open_native(&platform, &setup, &id, &timeline, &data, dub.as_ref(), spectrum.as_ref(), claims.as_ref())
     })
     .and_then(|opened| {
         if let Some(detail) = budget.wait_for_picture {
@@ -1234,12 +1242,15 @@ fn an_open_without_a_picture_does_not_restart_its_deadline() {
     assert!(await_open_picture(&slot, began, budget, detail).is_ok());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_native<P: Platform>(
     platform: &P,
     setup: &Setup,
     id: &str,
     timeline: &Arc<Timeline>,
     data: &Arc<DataStore>,
+    dub: Option<&Arc<crate::dub::DubBus>>,
+    spectrum: Option<&Arc<SpectrumStore>>,
     claims: Option<&Arc<Mutex<DeviceClaims>>>,
 ) -> Result<Opened<P>> {
     let Some(source) = setup.source(id) else {
@@ -1544,6 +1555,19 @@ fn open_native<P: Platform>(
             })
         }
         SourceKind::Chat(settings) => chat_page(platform, settings, timeline, setup.canvas.fps),
+        SourceKind::Speech(settings) => match dub {
+            Some(dub) => speech_generator(platform, id, settings, dub, timeline),
+            None => Ok(Opened {
+                video: None,
+                audio: None,
+                warning: None,
+                _running: Running::Still,
+            }),
+        },
+        SourceKind::AudioSpectrum(settings) => {
+            let store = spectrum.cloned().unwrap_or_else(SpectrumStore::new);
+            audio_spectrum_generator(platform, setup, id, settings, timeline, &store)
+        }
     }
 }
 
@@ -2221,6 +2245,129 @@ fn tone_generator<P: Platform>(
             _generator: generator,
         },
     }
+}
+
+/// An Audio Subtitles & Dubbing source's sound: the synthesized dub track
+/// the speech worker schedules into the shared dub bus, delivered as a
+/// normal audio feed so the Audio Mixer and program mix handle it like any
+/// other source.
+fn speech_generator<P: Platform>(
+    platform: &P,
+    id: &str,
+    settings: &SpeechSource,
+    dub: &Arc<crate::dub::DubBus>,
+    timeline: &Arc<Timeline>,
+) -> Result<Opened<P>> {
+    let feed = Arc::new(AudioFeed::default());
+    feed.started.store(true, Ordering::SeqCst);
+    let (tx, chunks) = sync_channel::<(Arc<[f32]>, Time)>(AUDIO_QUEUE);
+    let track = crate::dub::dub_track_id(&settings.source, id);
+    let mut clock = timeline
+        .clocks
+        .start(format!("source:{id}:audio"), Duration::from_millis(10));
+    let generator = Generator::spawn({
+        let platform = platform.clone();
+        let timeline = timeline.clone();
+        let dub = dub.clone();
+        move |stop| {
+            platform.audio_thread();
+            let Some(start) = timeline.wait(stop) else {
+                return;
+            };
+            for n in 0.. {
+                let first = n * AUDIO_CHUNK;
+                if !sleep_until(
+                    &platform,
+                    &mut clock,
+                    start.add_ticks(first + AUDIO_CHUNK, SAMPLE_RATE),
+                    stop,
+                ) {
+                    return;
+                }
+                let samples = dub.render(&track, first as i64, AUDIO_CHUNK as usize);
+                let pts = start.add_ticks(first, SAMPLE_RATE);
+                let _ = tx.try_send((samples, pts));
+            }
+        }
+    });
+    Ok(Opened {
+        video: None,
+        audio: Some(Audio {
+            feed,
+            chunks,
+            channels: 2,
+        }),
+        warning: None,
+        _running: Running::Generator {
+            _generator: generator,
+        },
+    })
+}
+
+/// An Audio Spectrum source: render the configured spectrum layers from the
+/// live mixer FFT bands into transparent BGRA frames at the canvas rate.
+fn audio_spectrum_generator<P: Platform>(
+    platform: &P,
+    setup: &Setup,
+    id: &str,
+    settings: &AudioSpectrumSource,
+    timeline: &Arc<Timeline>,
+    store: &Arc<SpectrumStore>,
+) -> Result<Opened<P>> {
+    let width = settings
+        .width
+        .unwrap_or(setup.canvas.width)
+        .clamp(1, isocast_protocol::MAX_PICTURE_DIMENSION);
+    let height = settings
+        .height
+        .unwrap_or(setup.canvas.height)
+        .clamp(1, isocast_protocol::MAX_PICTURE_DIMENSION);
+    let fps = setup.canvas.fps.max(1);
+    let mut pool = platform.frame_pool(width, height)?;
+    let slot = Arc::new(FrameSlot::new(timeline.clone()));
+    let mut clock = timeline
+        .clocks
+        .start(format!("source:{id}:video"), Duration::from_secs(1) / fps);
+    let settings = settings.clone();
+    let store = store.clone();
+    let generator = Generator::spawn({
+        let (platform, slot, timeline) = (platform.clone(), slot.clone(), timeline.clone());
+        move |stop| {
+            let Some(start) = timeline.wait(stop) else {
+                return;
+            };
+            let interval = Duration::from_secs(1) / fps;
+            let mut at = start;
+            loop {
+                if !sleep_until(&platform, &mut clock, at, stop) {
+                    return;
+                }
+                let bands = store.get(&settings.audio_source);
+                let drawn = pool.draw(&mut |pixels, stride| {
+                    crate::audio_spectrum::draw(&settings, &bands, width, height, pixels, stride);
+                });
+                match drawn {
+                    Ok(Some(frame)) => slot.push(frame, at),
+                    Ok(None) => {}
+                    Err(_) => return,
+                }
+                at = at + interval;
+            }
+        }
+    });
+    Ok(Opened {
+        video: Some(Video {
+            slot,
+            width,
+            height,
+            fps,
+        }),
+        audio: None,
+        warning: None,
+        _running: Running::Generator {
+            _generator: generator,
+        },
+    })
 }
 
 /// A picture that never changes: one frame, kept in the slot and repeated

@@ -860,13 +860,9 @@ impl CaptionStyle {
 /// caption is active. Placement and transform belong to its scene item(s).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SubtitlesSource {
-    /// The audio source whose `subtitles` audio filter provides the cues.
+    /// The Audio Subtitles & Dubbing source whose subtitles provide the cues.
     #[serde(default)]
     pub source: String,
-    /// The filter id (or `subtitles` when unnamed) of that source's
-    /// subtitle pipeline.
-    #[serde(default = "subtitles_filter")]
-    pub filter: String,
     /// Which caption language this textbox shows.
     #[serde(default)]
     pub language: crate::SubtitlesLanguage,
@@ -879,15 +875,10 @@ pub struct SubtitlesSource {
     pub style: CaptionStyle,
 }
 
-fn subtitles_filter() -> String {
-    "subtitles".into()
-}
-
 impl Default for SubtitlesSource {
     fn default() -> Self {
         Self {
             source: String::new(),
-            filter: subtitles_filter(),
             language: crate::SubtitlesLanguage::English,
             speaker: None,
             style: CaptionStyle::default(),
@@ -925,13 +916,7 @@ impl Kind for SubtitlesSource {
         if self.source.trim().is_empty() {
             issues.add(
                 format!("{path}.source"),
-                "select an audio source with a subtitles audio filter",
-            );
-        }
-        if self.filter.trim().is_empty() {
-            issues.add(
-                format!("{path}.filter"),
-                "give the subtitles audio filter's id (default: subtitles)",
+                "select an Audio Subtitles & Dubbing source with subtitles enabled",
             );
         }
         if self.speaker == Some(0) {
@@ -940,6 +925,262 @@ impl Kind for SubtitlesSource {
         self.style
             .as_text(Some(String::new()), None)
             .check_with_previous(path, issues, true, None);
+    }
+}
+
+/// Audio Subtitles & Dubbing: captions and dubbing for an existing audio
+/// source, sharing recognition, translation and diarization. It appears in
+/// the Audio Mixer and is selectable by a `subtitles` textbox source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpeechSource {
+    /// Existing audio source whose sound is captioned and dubbed.
+    pub source: String,
+    /// Speech recognition engine: `whisper` (default; local open-weight
+    /// Whisper) or `trelis` (Trelis streaming-transcription-1, 20 languages
+    /// including Indonesian, slower to load).
+    #[serde(default)]
+    pub asr_engine: crate::SubtitlesAsr,
+    /// Translation engine: `opus` (default; local OPUS-MT) or
+    /// `foundation` (Apple Foundation Models, macOS 26+ with Apple
+    /// Intelligence, slower but cleaner).
+    #[serde(default)]
+    pub translator_backend: crate::SubtitlesTranslator,
+    /// Spoken language in the audio source: `en` (default) or `id`.
+    #[serde(default)]
+    pub source_language: crate::SubtitlesLanguage,
+    /// Identify speakers on a shared microphone with ECAPA embeddings and
+    /// publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`).
+    #[serde(default)]
+    pub diarize: bool,
+    /// Expected number of speakers for diarization (0 = automatic).
+    #[serde(default)]
+    pub speaker_count: u8,
+    /// Cosine similarity threshold for diarizer clustering (0 to 1);
+    /// 0.45 matches the shared-mic baseline.
+    #[serde(default = "speech_diarizer_threshold")]
+    pub diarizer_threshold: f32,
+    /// Enable live captions, timed cues and subtitle embedding/sidecars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitles: Option<SubtitlesOptions>,
+    /// Enable synthesized dubbing into the native dub bus and track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dubbing: Option<DubbingOptions>,
+}
+
+fn speech_diarizer_threshold() -> f32 {
+    0.45
+}
+
+impl Default for SpeechSource {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            asr_engine: crate::SubtitlesAsr::default(),
+            translator_backend: crate::SubtitlesTranslator::default(),
+            source_language: crate::SubtitlesLanguage::default(),
+            diarize: false,
+            speaker_count: 0,
+            diarizer_threshold: speech_diarizer_threshold(),
+            subtitles: None,
+            dubbing: None,
+        }
+    }
+}
+
+/// Caption output settings of an Audio Subtitles & Dubbing source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SubtitlesOptions {
+    /// Language the captions are translated into: `id` (default), `en`, or
+    /// `none` to show only the original-language captions without a
+    /// translator backend.
+    #[serde(default = "speech_subtitles_target")]
+    pub target_language: crate::SubtitlesTargetLanguage,
+    /// Embed subtitle cues in the recording container and stream where the
+    /// protocol or container supports a timed-text track.
+    #[serde(default)]
+    pub embed_container: bool,
+    /// Write a subtitle sidecar file (for example `.srt`) alongside each
+    /// recording file.
+    #[serde(default)]
+    pub embed_file: bool,
+}
+
+fn speech_subtitles_target() -> crate::SubtitlesTargetLanguage {
+    crate::SubtitlesTargetLanguage::Indonesian
+}
+
+impl Default for SubtitlesOptions {
+    fn default() -> Self {
+        Self {
+            target_language: speech_subtitles_target(),
+            embed_container: false,
+            embed_file: false,
+        }
+    }
+}
+
+/// Dubbing output settings of an Audio Subtitles & Dubbing source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DubbingOptions {
+    /// Language the dub speaks: `id` (default) or `en`.
+    #[serde(default = "speech_dubbing_target")]
+    pub target_language: crate::SubtitlesLanguage,
+    /// Speech synthesis engine: `arbo` (default; local open-weight
+    /// ArboTTS), `say` (optional macOS voice), or `siri` (optional macOS
+    /// voice).
+    #[serde(default)]
+    pub tts_engine: crate::DubbingTts,
+    /// Voice name for the selected synthesis engine, such as `nina` or
+    /// `omar` for ArboTTS.
+    #[serde(default = "speech_dubbing_voice")]
+    pub voice: String,
+    /// Mix the synthesized speech into a separate native dub audio track.
+    #[serde(default = "yes")]
+    pub separate_track: bool,
+    /// Replace (mute) the original dialogue in the program mix while the
+    /// dub track plays.
+    #[serde(default)]
+    pub replace_original: bool,
+    /// When diarizing, only synthesize this speaker slot (1-based); absent
+    /// synthesizes every speaker on this dub track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<u8>,
+}
+
+fn speech_dubbing_target() -> crate::SubtitlesLanguage {
+    crate::SubtitlesLanguage::Indonesian
+}
+
+fn speech_dubbing_voice() -> String {
+    "nina".into()
+}
+
+impl Default for DubbingOptions {
+    fn default() -> Self {
+        Self {
+            target_language: speech_dubbing_target(),
+            tts_engine: crate::DubbingTts::Arbo,
+            voice: speech_dubbing_voice(),
+            separate_track: true,
+            replace_original: false,
+            speaker: None,
+        }
+    }
+}
+
+impl SpeechSource {
+    /// Whether this pipeline runs diarization for at least one output.
+    pub fn diarizes(&self) -> bool {
+        self.diarize && (self.subtitles.is_some() || self.dubbing.is_some())
+    }
+
+    /// Convert the shared pipeline and caption options to the speech
+    /// engine's subtitle settings.
+    pub fn subtitles_settings(&self) -> Option<crate::Subtitles> {
+        let output = self.subtitles.as_ref()?;
+        Some(crate::Subtitles {
+            asr_engine: self.asr_engine,
+            translator_backend: self.translator_backend,
+            source_language: self.source_language,
+            target_language: output.target_language,
+            embed_container: output.embed_container,
+            embed_file: output.embed_file,
+            diarize: self.diarize,
+            speaker_count: self.speaker_count,
+            diarizer_threshold: self.diarizer_threshold,
+        })
+    }
+
+    /// Convert the shared pipeline and dubbing options to the speech
+    /// engine's dubbing settings.
+    pub fn dubbing_settings(&self) -> Option<crate::Dubbing> {
+        let output = self.dubbing.as_ref()?;
+        Some(crate::Dubbing {
+            asr_engine: self.asr_engine,
+            translator_backend: self.translator_backend,
+            source_language: self.source_language,
+            target_language: output.target_language,
+            tts_engine: output.tts_engine,
+            voice: output.voice.clone(),
+            separate_track: output.separate_track,
+            replace_original: output.replace_original,
+            diarize: self.diarize,
+            speaker_count: self.speaker_count,
+            diarizer_threshold: self.diarizer_threshold,
+            speaker: output.speaker,
+        })
+    }
+}
+
+impl Kind for SpeechSource {
+    const AUDIO: bool = true;
+
+    fn check(&self, path: &str, issues: &mut Issues) {
+        if self.source.trim().is_empty() {
+            issues.add(
+                format!("{path}.source"),
+                "select an existing audio source to subtitle and dub",
+            );
+        }
+        if self.speaker_count > 32 {
+            issues.add(
+                format!("{path}.speaker_count"),
+                "speaker_count must be between 0 and 32",
+            );
+        }
+        if !self.diarizer_threshold.is_finite() || !(0.0..=1.0).contains(&self.diarizer_threshold) {
+            issues.add(
+                format!("{path}.diarizer_threshold"),
+                "threshold must be between 0 and 1",
+            );
+        }
+        if self.subtitles.is_none() && self.dubbing.is_none() {
+            issues.add(
+                format!("{path}.subtitles"),
+                "enable Subtitles, Dubbing, or both; otherwise this source has no output",
+            );
+        }
+        if let Some(dubbing) = &self.dubbing {
+            let dubbing_path = format!("{path}.dubbing");
+            if dubbing.voice.trim().is_empty() {
+                issues.add(format!("{dubbing_path}.voice"), "give a voice name");
+            }
+            if dubbing.voice.chars().count() > 64 {
+                issues.add(
+                    format!("{dubbing_path}.voice"),
+                    "voice names are at most 64 characters",
+                );
+            }
+            if !dubbing.separate_track && !dubbing.replace_original {
+                issues.add(
+                    format!("{dubbing_path}.replace_original"),
+                    "turn on separate_track, replace_original, or both; otherwise dubbing has no output",
+                );
+            }
+            if let Some(speaker) = dubbing.speaker {
+                if speaker == 0 {
+                    issues.add(
+                        format!("{dubbing_path}.speaker"),
+                        "speaker slots start at 1",
+                    );
+                }
+                if !self.diarize {
+                    issues.add(
+                        format!("{dubbing_path}.speaker"),
+                        "turn on diarize to route a dub to one speaker",
+                    );
+                }
+                if self.speaker_count > 0 && speaker > self.speaker_count {
+                    issues.add(
+                        format!("{dubbing_path}.speaker"),
+                        format!(
+                            "speaker {speaker} exceeds speaker_count {}",
+                            self.speaker_count
+                        ),
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -1353,6 +1594,205 @@ fn tone_frequency() -> u32 {
     1000
 }
 
+/// How one Audio Spectrum layer draws the live bands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioSpectrumStyle {
+    /// Vertical bars rising from the bottom edge.
+    #[default]
+    Bars,
+    /// Vertical bars mirrored above and below the centre line.
+    Mirrored,
+    /// Horizontal bars growing from the left edge, one row per band.
+    Horizontal,
+    /// A smooth waveform-like line across the width.
+    Wave,
+    /// Radial bars around a circular ring.
+    Circular,
+}
+
+/// One spectrum layer drawn by an Audio Spectrum source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioSpectrumOption {
+    /// How the bands are drawn: bars (bottom-up columns), mirrored (around the centre), horizontal (left-to-right rows), wave (smooth line), or circular (radial ring).
+    #[serde(default)]
+    pub style: AudioSpectrumStyle,
+    /// Number of bars/bands, 8 to 128.
+    #[serde(default = "audio_spectrum_bars")]
+    pub bars: u32,
+    /// Bar width or wave thickness as a fraction of its slot, 0.05 to 1.0.
+    #[serde(default = "audio_spectrum_width")]
+    pub bar_width: f32,
+    /// Longest bar/layer extent as a fraction of the usable height or radius, 0.0 to 1.0.
+    #[serde(default = "audio_spectrum_length")]
+    pub bar_length: f32,
+    /// Radius of the inner hole for circular style, as a fraction of half the smaller side, 0.05 to 0.95.
+    #[serde(default = "audio_spectrum_inner")]
+    pub inner_radius: f32,
+    /// Rotation of the first bar for circular style, in degrees clockwise.
+    #[serde(default)]
+    pub rotation: f32,
+    /// Brightness of the inner ring glow for circular style, 0.0 to 1.0.
+    #[serde(default = "audio_spectrum_glow")]
+    pub glow: f32,
+    /// Colour at the base or inner edge.
+    #[serde(default = "audio_spectrum_low")]
+    pub color_low: Color,
+    /// Colour at the tips or far edge.
+    #[serde(default = "audio_spectrum_high")]
+    pub color_high: Color,
+    /// Overall opacity, 0.0 to 1.0.
+    #[serde(default = "audio_spectrum_opacity")]
+    pub opacity: f32,
+}
+
+fn audio_spectrum_source() -> String {
+    "program".into()
+}
+fn audio_spectrum_bars() -> u32 {
+    48
+}
+fn audio_spectrum_width() -> f32 {
+    0.58
+}
+fn audio_spectrum_length() -> f32 {
+    0.75
+}
+fn audio_spectrum_inner() -> f32 {
+    0.55
+}
+fn audio_spectrum_glow() -> f32 {
+    0.5
+}
+fn audio_spectrum_low() -> Color {
+    Color("#6cc5ff".into())
+}
+fn audio_spectrum_high() -> Color {
+    Color("#b388ff".into())
+}
+fn audio_spectrum_opacity() -> f32 {
+    1.0
+}
+
+impl Default for AudioSpectrumOption {
+    fn default() -> Self {
+        Self {
+            style: AudioSpectrumStyle::Bars,
+            bars: audio_spectrum_bars(),
+            bar_width: audio_spectrum_width(),
+            bar_length: audio_spectrum_length(),
+            inner_radius: audio_spectrum_inner(),
+            rotation: 0.0,
+            glow: audio_spectrum_glow(),
+            color_low: audio_spectrum_low(),
+            color_high: audio_spectrum_high(),
+            opacity: audio_spectrum_opacity(),
+        }
+    }
+}
+
+impl AudioSpectrumOption {
+    fn check(&self, path: &str, issues: &mut Issues) {
+        if !(8..=128).contains(&self.bars) {
+            issues.add(
+                format!("{path}.bars"),
+                format!("bars must be between 8 and 128, got {}", self.bars),
+            );
+        }
+        for (field, value, min, max) in [
+            ("bar_width", self.bar_width, 0.05, 1.0),
+            ("bar_length", self.bar_length, 0.0, 1.0),
+            ("inner_radius", self.inner_radius, 0.05, 0.95),
+            ("rotation", self.rotation, -3600.0, 3600.0),
+            ("glow", self.glow, 0.0, 1.0),
+            ("opacity", self.opacity, 0.0, 1.0),
+        ] {
+            if !value.is_finite() || value < min || value > max {
+                issues.add(
+                    format!("{path}.{field}"),
+                    format!("{field} must be between {min} and {max}, got {value}"),
+                );
+            }
+        }
+        for (field, value) in [
+            ("color_low", &self.color_low),
+            ("color_high", &self.color_high),
+        ] {
+            if value.rgba().is_none() {
+                issues.add(
+                    format!("{path}.{field}"),
+                    format!(
+                        "{:?} is not a colour; use #rgb, #rrggbb or #rrggbbaa",
+                        value.0
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn audio_spectrum_options() -> Vec<AudioSpectrumOption> {
+    vec![AudioSpectrumOption::default()]
+}
+
+/// A live audio spectrum visualizer source. It selects an audio source (or
+/// "program") and draws an array of spectrum layers on a transparent picture,
+/// for example bars, a mirrored equalizer, a wave, or a circular ring.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioSpectrumSource {
+    /// Source id whose audio drives the visualizer, or "program" for the program mix.
+    #[serde(default = "audio_spectrum_source")]
+    pub audio_source: String,
+    /// Size in pixels; the canvas size if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Spectrum layers to draw, in order.
+    #[serde(default = "audio_spectrum_options")]
+    pub spectra: Vec<AudioSpectrumOption>,
+}
+
+impl Default for AudioSpectrumSource {
+    fn default() -> Self {
+        Self {
+            audio_source: audio_spectrum_source(),
+            width: None,
+            height: None,
+            spectra: audio_spectrum_options(),
+        }
+    }
+}
+
+impl Kind for AudioSpectrumSource {
+    const VIDEO: bool = true;
+
+    fn check(&self, path: &str, issues: &mut Issues) {
+        if self.audio_source.trim().is_empty() {
+            issues.add(
+                format!("{path}.audio_source"),
+                "give an audio source id, or 'program' for the program mix",
+            );
+        }
+        check_size(path, self.width, self.height, issues);
+        if self.spectra.is_empty() {
+            issues.add(
+                format!("{path}.spectra"),
+                "give at least one spectrum layer, like { style = 'bars' }",
+            );
+        }
+        if self.spectra.len() > 16 {
+            issues.add(
+                format!("{path}.spectra"),
+                format!("at most 16 spectrum layers, got {}", self.spectra.len()),
+            );
+        }
+        for (i, option) in self.spectra.iter().enumerate() {
+            option.check(&format!("{path}.spectra[{i}]"), issues);
+        }
+    }
+}
+
 macro_rules! source_kinds {
     ($($name:literal => $variant:ident($settings:ident),)*) => {
         /// What a source records, by `kind`.
@@ -1457,6 +1897,8 @@ source_kinds! {
     "slideshow" => Slideshow(SlideshowSource),
     "text" => Text(TextSource),
     "subtitles" => Subtitles(SubtitlesSource),
+    "speech" => Speech(SpeechSource),
+    "audio_spectrum" => AudioSpectrum(AudioSpectrumSource),
     "media" => Media(MediaSource),
     "browser" => Browser(BrowserSource),
     "chat" => Chat(ChatSource),

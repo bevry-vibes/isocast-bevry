@@ -29,7 +29,13 @@ fn key(f: &Value) -> &str {
 }
 
 fn name(f: &Value) -> String {
-    schema::humanize(&key(f).replace('-', "_"))
+    let kind = f["kind"].as_str().unwrap_or_default();
+    let default_id = kind.replace('_', "-");
+    match f["id"].as_str() {
+        None => schema::filter_label(kind),
+        Some(id) if id == kind || id == default_id => schema::filter_label(kind),
+        Some(id) => schema::humanize(&id.replace('-', "_")),
+    }
 }
 
 fn chain(value: &Value) -> &[Value] {
@@ -215,6 +221,53 @@ pub(super) fn defaults(p: &mut State) {
     }
 }
 
+/// Toggle one filter's enabled state and show it in the live preview at
+/// once: the preview reads the engine's setup, so the change is applied live
+/// as well as kept in the draft and its baseline.
+fn set_enabled(s: &mut App, list: &'static str, id: &str, on: bool) {
+    let Some(filter) = s.properties.source[list]
+        .as_array_mut()
+        .and_then(|items| items.iter_mut().find(|f| key(f) == id))
+    else {
+        return;
+    };
+    filter["enabled"] = json!(on);
+    let filter_patch = filter
+        .get("id")
+        .and_then(Value::as_str)
+        .map(|id| json!({ "id": id, "enabled": on }));
+    let patch = if let Some(one) = filter_patch {
+        json!({ "sources": [{"id": s.arg, (list): [one]}] })
+    } else {
+        let Some(original) = s.properties.original[list].as_array_mut() else {
+            return;
+        };
+        let Some(original_filter) = original.iter_mut().find(|f| key(f) == id) else {
+            return;
+        };
+        original_filter["enabled"] = json!(on);
+        json!({ "sources": [{"id": s.arg, (list): original.clone()}] })
+    };
+    if s.connected() {
+        if let Some(original_filter) = s.properties.original[list]
+            .as_array_mut()
+            .and_then(|items| items.iter_mut().find(|f| key(f) == id))
+        {
+            original_filter["enabled"] = json!(on);
+        }
+        s.edit(patch);
+    }
+}
+
+fn toggle_selected(s: &mut App, list: &'static str) {
+    let Some(sel) = &s.properties.filter else {
+        return;
+    };
+    let id = sel.key.clone();
+    let on = find(&s.properties, list, &id).is_some_and(|f| f["enabled"] != false);
+    set_enabled(s, list, &id, !on);
+}
+
 fn list_view(s: &App, list: &'static str, allowed: bool) -> El {
     let p = &s.properties;
     let items = chain(&p.source[list]);
@@ -296,13 +349,7 @@ fn list_view(s: &App, list: &'static str, allowed: bool) -> El {
                     } else {
                         "Enable filter"
                     },
-                    move |s| {
-                        if let Some(filters) = s.properties.source[list].as_array_mut()
-                            && let Some(item) = filters.iter_mut().find(|f| key(f) == id)
-                        {
-                            item["enabled"] = json!(!on);
-                        }
-                    },
+                    move |s| set_enabled(s, list, &id, !on),
                 )),
         );
     }
@@ -310,7 +357,15 @@ fn list_view(s: &App, list: &'static str, allowed: bool) -> El {
         let key = format!("add-{list}");
         let options = schema::kinds_of(def(list))
             .into_iter()
-            .map(|kind| (json!(kind), schema::humanize(&kind)))
+            .filter(|kind| list != VIDEO || kind != "spectrum")
+            .map(|kind| {
+                let label = if list == VIDEO {
+                    schema::filter_label(&kind)
+                } else {
+                    schema::humanize(&kind)
+                };
+                (json!(kind), label)
+            })
             .collect();
         view = view.child(col().padding(6.).child(choice(
             s,
@@ -430,11 +485,7 @@ pub(super) fn editor(s: &App) -> El {
                 "properties/filter/enabled",
                 "Enabled",
                 f["enabled"] != false,
-                |s| {
-                    if let Some(f) = selected_mut(&mut s.properties) {
-                        f["enabled"] = json!(f["enabled"] == false);
-                    }
-                },
+                move |s| toggle_selected(s, list),
             ));
         detail = fields::append(s, detail, f, &sel.fields);
     } else {

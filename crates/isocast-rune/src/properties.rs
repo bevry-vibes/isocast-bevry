@@ -111,7 +111,7 @@ impl State {
                                     // Not something to show again in passing.
                                     | ("display", hidden::FIELD)
                                     | ("text", "text" | "file" | "data" | "countdown_seconds")
-                                    | ("subtitles", "source" | "filter" | "language")
+                                    | ("subtitles", "source" | "language")
                                     | ("browser", "url" | "file")
                             )
                         {

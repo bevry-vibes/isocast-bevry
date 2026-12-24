@@ -14,9 +14,10 @@ loop = true
 restart_on_activate = false
 audio = { muted = true }
 filters = [
-  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
-  { id = "dim", kind = "color_correction", brightness = -0.18, saturation = -0.55, opacity = 0.72, focus_speaker = 1, focus_source = "shared-mic" },
+  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
+  { id = "circle-spectrum", kind = "circle_spectrum", audio_source = "shared-mic", radius = 0.74, spectrum = true, bars = 64, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.95 },
+  { id = "dim", kind = "color_correction", brightness = -0.18, saturation = -0.55, opacity = 0.72, focus_speaker = 1, focus_source = "shared-mic-captions" },
 ]
 
 [[sources]]
@@ -27,9 +28,10 @@ loop = true
 restart_on_activate = false
 audio = { muted = true }
 filters = [
-  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
-  { id = "dim", kind = "color_correction", brightness = -0.18, saturation = -0.55, opacity = 0.72, focus_speaker = 1, focus_source = "shared-mic" },
+  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
+  { id = "circle-spectrum", kind = "circle_spectrum", audio_source = "shared-mic", radius = 0.74, spectrum = true, bars = 64, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#8ef5c5", color_high = "#ffcf6c", opacity = 0.95 },
+  { id = "dim", kind = "color_correction", brightness = -0.18, saturation = -0.55, opacity = 0.72, focus_speaker = 2, focus_source = "shared-mic-captions" },
 ]
 
 [[sources]]
@@ -39,41 +41,43 @@ files = ["../../samples/shared-mic-conversation.wav"]
 loop = true
 restart_on_activate = false
 
-[[sources.audio_filters]]
-id = "captions"
-kind = "subtitles"
+[[sources]]
+id = "shared-mic-captions"
+name = "Shared Mic Captions & Dubbing"
+kind = "speech"
+source = "shared-mic"
 source_language = "id"
-target_language = "en"
-embed_container = true
-embed_file = true
 diarize = true
 speaker_count = 2
 diarizer_threshold = 0.45
 
-[[sources.audio_filters]]
-id = "dub-a"
-kind = "dubbing"
-source_language = "id"
+[sources.subtitles]
+target_language = "en"
+embed_container = true
+embed_file = true
+
+[sources.dubbing]
 target_language = "en"
 voice = "nina"
 separate_track = true
 replace_original = false
+speaker = 1
+
+[[sources]]
+id = "shared-mic-dub-b"
+name = "Shared Mic Dubbing B"
+kind = "speech"
+source = "shared-mic"
+source_language = "id"
 diarize = true
 speaker_count = 2
 diarizer_threshold = 0.45
-speaker = 1
 
-[[sources.audio_filters]]
-id = "dub-b"
-kind = "dubbing"
-source_language = "id"
+[sources.dubbing]
 target_language = "en"
 voice = "omar"
 separate_track = true
 replace_original = false
-diarize = true
-speaker_count = 2
-diarizer_threshold = 0.45
 speaker = 2
 
 [[sources]]
@@ -84,40 +88,9 @@ width = 1920
 height = 1080
 
 [[sources]]
-id = "ring-a"
-kind = "color"
-color = "#00000000"
-width = 600
-height = 600
-filters = [
-  { id = "spectrum", kind = "spectrum", audio_source = "shared-mic", bars = 64, inner_radius = 0.74, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.95 },
-  { id = "dim", kind = "color_correction", brightness = -0.18, saturation = -0.55, opacity = 0.72, focus_speaker = 2, focus_source = "shared-mic" },
-]
-
-[[sources]]
-id = "ring-b"
-kind = "color"
-color = "#00000000"
-width = 600
-height = 600
-filters = [
-  { id = "spectrum", kind = "spectrum", audio_source = "shared-mic", bars = 64, inner_radius = 0.74, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#8ef5c5", color_high = "#ffcf6c", opacity = 0.95 },
-  { id = "dim", kind = "color_correction", brightness = -0.18, saturation = -0.55, opacity = 0.72, focus_speaker = 2, focus_source = "shared-mic" },
-]
-
-[[sources]]
-id = "avatar"
-kind = "image"
-path = "../../samples/avatar.jpeg"
-filters = [
-  { id = "avatar-circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
-]
-
-[[sources]]
 id = "caption-a-id"
 kind = "subtitles"
-source = "shared-mic"
-filter = "captions"
+source = "shared-mic-captions"
 language = "id"
 speaker = 1
 size = 30.0
@@ -130,8 +103,7 @@ height = 64
 [[sources]]
 id = "caption-a-en"
 kind = "subtitles"
-source = "shared-mic"
-filter = "captions"
+source = "shared-mic-captions"
 language = "en"
 speaker = 1
 size = 30.0
@@ -144,8 +116,7 @@ height = 64
 [[sources]]
 id = "caption-b-id"
 kind = "subtitles"
-source = "shared-mic"
-filter = "captions"
+source = "shared-mic-captions"
 language = "id"
 speaker = 2
 size = 30.0
@@ -158,8 +129,7 @@ height = 64
 [[sources]]
 id = "caption-b-en"
 kind = "subtitles"
-source = "shared-mic"
-filter = "captions"
+source = "shared-mic-captions"
 language = "en"
 speaker = 2
 size = 30.0
@@ -174,12 +144,8 @@ id = "multi"
 name = "Shared Microphone Speaker Stage"
 items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
-  { id = "ring-a", source = "ring-a", rect = { x = 180, y = 40, width = 600, height = 600 } },
-  { id = "speaker-circle-a", source = "speaker-a", rect = { x = 260, y = 120, width = 440, height = 440 }, fit = "cover" },
-  { id = "avatar-fallback-a", source = "avatar", visible = false, rect = { x = 260, y = 120, width = 440, height = 440 }, fit = "cover" },
-  { id = "ring-b", source = "ring-b", rect = { x = 1140, y = 40, width = 600, height = 600 } },
-  { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
-  { id = "avatar-fallback-b", source = "avatar", visible = false, rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
+  { id = "speaker-circle-a", source = "speaker-a", rect = { x = 180, y = 40, width = 600, height = 600 }, fit = "cover" },
+  { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1140, y = 40, width = 600, height = 600 }, fit = "cover" },
   { id = "caption-a-id-item", source = "caption-a-id", rect = { x = 100, y = 800, width = 800, height = 64 }, fit = "scale_down" },
   { id = "caption-a-en-item", source = "caption-a-en", rect = { x = 100, y = 876, width = 800, height = 64 }, fit = "scale_down" },
   { id = "caption-b-id-item", source = "caption-b-id", rect = { x = 1020, y = 800, width = 800, height = 64 }, fit = "scale_down" },
@@ -192,7 +158,7 @@ folder = "~/Movies/Isocast"
 [recording.program]
 filename = "{date} {time} shared-mic"
 encoder = { codec = "h264", quality = 70 }
-audio = ["shared-mic"]
+audio = ["shared-mic", "shared-mic-captions", "shared-mic-dub-b"]
 
 [recording.iso]
 enabled = false

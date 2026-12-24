@@ -13,27 +13,11 @@ files = ["../../samples/speaker-sample-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
+  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
+  { id = "circle-spectrum", kind = "circle_spectrum", audio_source = "speaker-a", radius = 0.74, spectrum = true, bars = 64, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.95 },
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
-
-[[sources.audio_filters]]
-id = "captions"
-kind = "subtitles"
-source_language = "en"
-target_language = "id"
-embed_container = true
-embed_file = true
-
-[[sources.audio_filters]]
-id = "dub"
-kind = "dubbing"
-source_language = "en"
-target_language = "id"
-voice = "nina"
-separate_track = true
-replace_original = false
 
 [[sources]]
 id = "speaker-b"
@@ -42,23 +26,43 @@ files = ["../../samples/genesis-reading-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
+  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
+  { id = "circle-spectrum", kind = "circle_spectrum", audio_source = "speaker-b", radius = 0.74, spectrum = true, bars = 64, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#8ef5c5", color_high = "#ffcf6c", opacity = 0.95 },
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
-[[sources.audio_filters]]
-id = "captions"
-kind = "subtitles"
+[[sources]]
+id = "speech-a"
+name = "Speaker A Subtitles & Dubbing"
+kind = "speech"
+source = "speaker-a"
 source_language = "en"
+
+[sources.subtitles]
 target_language = "id"
 embed_container = true
 embed_file = true
 
-[[sources.audio_filters]]
-id = "dub"
-kind = "dubbing"
+[sources.dubbing]
+target_language = "id"
+voice = "nina"
+separate_track = true
+replace_original = false
+
+[[sources]]
+id = "speech-b"
+name = "Speaker B Subtitles & Dubbing"
+kind = "speech"
+source = "speaker-b"
 source_language = "en"
+
+[sources.subtitles]
+target_language = "id"
+embed_container = true
+embed_file = true
+
+[sources.dubbing]
 target_language = "id"
 voice = "omar"
 separate_track = true
@@ -72,8 +76,8 @@ loop = true
 restart_on_activate = false
 audio = { muted = true }
 filters = [
-  { id = "matte", kind = "matte", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
-  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "background-removal", kind = "background_removal", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
+  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
@@ -85,8 +89,8 @@ loop = true
 restart_on_activate = false
 audio = { muted = true }
 filters = [
-  { id = "matte", kind = "matte", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
-  { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
+  { id = "background-removal", kind = "background_removal", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
+  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
@@ -98,40 +102,9 @@ width = 1920
 height = 1080
 
 [[sources]]
-id = "ring-a"
-kind = "color"
-color = "#00000000"
-width = 600
-height = 600
-filters = [
-  { id = "spectrum", kind = "spectrum", audio_source = "speaker-a", bars = 64, inner_radius = 0.74, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.95 },
-  { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
-]
-
-[[sources]]
-id = "ring-b"
-kind = "color"
-color = "#00000000"
-width = 600
-height = 600
-filters = [
-  { id = "spectrum", kind = "spectrum", audio_source = "speaker-b", bars = 64, inner_radius = 0.74, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#8ef5c5", color_high = "#ffcf6c", opacity = 0.95 },
-  { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
-]
-
-[[sources]]
-id = "avatar"
-kind = "image"
-path = "../../samples/avatar.jpeg"
-filters = [
-  { id = "avatar-circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
-]
-
-[[sources]]
 id = "caption-a-en"
 kind = "subtitles"
-source = "speaker-a"
-filter = "captions"
+source = "speech-a"
 language = "en"
 size = 30.0
 align = "center"
@@ -143,8 +116,7 @@ height = 64
 [[sources]]
 id = "caption-a-id"
 kind = "subtitles"
-source = "speaker-a"
-filter = "captions"
+source = "speech-a"
 language = "id"
 size = 30.0
 align = "center"
@@ -156,8 +128,7 @@ height = 64
 [[sources]]
 id = "caption-b-en"
 kind = "subtitles"
-source = "speaker-b"
-filter = "captions"
+source = "speech-b"
 language = "en"
 size = 30.0
 align = "center"
@@ -169,8 +140,7 @@ height = 64
 [[sources]]
 id = "caption-b-id"
 kind = "subtitles"
-source = "speaker-b"
-filter = "captions"
+source = "speech-b"
 language = "id"
 size = 30.0
 align = "center"
@@ -184,12 +154,8 @@ id = "multi"
 name = "Multi Speaker Floating Stage"
 items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
-  { id = "ring-a", source = "ring-a", rect = { x = 180, y = 40, width = 600, height = 600 } },
-  { id = "speaker-circle-a", source = "speaker-a", rect = { x = 260, y = 120, width = 440, height = 440 }, fit = "cover" },
-  { id = "avatar-fallback-a", source = "avatar", visible = false, rect = { x = 260, y = 120, width = 440, height = 440 }, fit = "cover" },
-  { id = "ring-b", source = "ring-b", rect = { x = 1140, y = 40, width = 600, height = 600 } },
-  { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
-  { id = "avatar-fallback-b", source = "avatar", visible = false, rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
+  { id = "speaker-circle-a", source = "speaker-a", rect = { x = 180, y = 40, width = 600, height = 600 }, fit = "cover" },
+  { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1140, y = 40, width = 600, height = 600 }, fit = "cover" },
   { id = "caption-a-en-item", source = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, fit = "scale_down" },
   { id = "caption-a-id-item", source = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, fit = "scale_down" },
   { id = "caption-b-en-item", source = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, fit = "scale_down" },
@@ -215,7 +181,7 @@ folder = "~/Movies/Isocast"
 [recording.program]
 filename = "{date} {time} multi"
 encoder = { codec = "h264", quality = 70 }
-audio = ["speaker-a", "speaker-b"]
+audio = ["speaker-a", "speech-a", "speaker-b", "speech-b"]
 
 [recording.iso]
 enabled = true

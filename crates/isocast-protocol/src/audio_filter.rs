@@ -606,15 +606,6 @@ macro_rules! audio_filter_kinds {
                 }
             }
 
-            /// Whether this filter runs live speaker diarization.
-            pub fn diarizes(&self) -> bool {
-                match self {
-                    Self::Subtitles(settings) => settings.diarize,
-                    Self::Dubbing(settings) => settings.diarize,
-                    _ => false,
-                }
-            }
-
             /// The kind's own fields, as setups write them (none known for
             /// a plugin's).
             pub fn fields(&self) -> &'static [String] {
@@ -629,10 +620,9 @@ macro_rules! audio_filter_kinds {
     };
 }
 
-/// Live captions from this source's sound: native speech recognition and
-/// optional translation publish timed cues and live text to the program's
-/// `caption.<source>.en` and `caption.<source>.id` data keys. The audio
-/// itself passes through unchanged.
+/// Caption output settings of an Audio Subtitles & Dubbing source: native
+/// speech recognition and optional translation publish timed cues and live
+/// text under `caption.<speech-source>.<language>` data keys.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Subtitles {
     /// Speech recognition engine: `whisper` (default; local open-weight
@@ -673,9 +663,9 @@ pub struct Subtitles {
     pub diarizer_threshold: f32,
 }
 
-/// Speech recognition and synthesis that produce a native dub audio track
-/// from this source's sound. Shares cached recognition and translation
-/// with a `subtitles` filter on the same source and language.
+/// Dubbing output settings of an Audio Subtitles & Dubbing source: speech
+/// recognition and synthesis produce a native dub audio track. Shares
+/// recognition and translation with the source's subtitles output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Dubbing {
     /// Speech recognition engine: `whisper` (default) or `trelis`.
@@ -723,7 +713,7 @@ pub struct Dubbing {
     pub speaker: Option<u8>,
 }
 
-/// Speech synthesis engine for the `dubbing` audio filter.
+/// Speech synthesis engine for a speech source dubbing output.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DubbingTts {
@@ -736,7 +726,7 @@ pub enum DubbingTts {
     Siri,
 }
 
-/// Speech-to-text engine for the `subtitles` audio filter.
+/// Speech-to-text engine for a speech source.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitlesAsr {
@@ -747,7 +737,7 @@ pub enum SubtitlesAsr {
     Trelis,
 }
 
-/// Translation engine for the `subtitles` audio filter.
+/// Translation engine for a speech source.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitlesTranslator {
@@ -758,7 +748,7 @@ pub enum SubtitlesTranslator {
     Foundation,
 }
 
-/// Spoken or caption language for the `subtitles` audio filter.
+/// Spoken or caption language for a speech source.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitlesLanguage {
@@ -769,8 +759,7 @@ pub enum SubtitlesLanguage {
     Indonesian,
 }
 
-/// Target language for the subtitles audio filter; none disables
-/// translation and the translator backend.
+/// Language captions are translated into for a speech source subtitles output; none disables translation and the translator backend.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitlesTargetLanguage {
@@ -918,13 +907,10 @@ audio_filter_kinds! {
     "expander" => Expander(Expander),
     "upward_compressor" => UpwardCompressor(UpwardCompressor),
     "equalizer" => Equalizer(Equalizer),
-    "subtitles" => Subtitles(Subtitles),
-    "dubbing" => Dubbing(Dubbing),
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioFilterKind, SubtitlesTargetLanguage};
     use crate::Setup;
 
     #[test]
@@ -962,34 +948,5 @@ mod tests {
         assert!(sidechain.ends_with("valid: voice"), "{sidechain}");
         assert!(at("sources.music.audio_filters[1].ratio").is_some());
         assert_eq!(found.len(), 3, "{found:?}");
-    }
-
-    #[test]
-    fn subtitles_target_none_round_trips() {
-        let setup: Setup = toml::from_str(
-            r#"
-            version = 1
-            name = "t"
-            canvas = { width = 16, height = 16, fps = 30 }
-            [[sources]]
-            id = "mic"
-            kind = "microphone"
-            [[sources.audio_filters]]
-            kind = "subtitles"
-            target_language = "none"
-            [recording]
-            folder = "."
-            program = { enabled = false, encoder = { codec = "hevc" } }
-            "#,
-        )
-        .unwrap();
-        let AudioFilterKind::Subtitles(subtitles) = &setup.sources[0].audio_filters[0].kind else {
-            panic!("subtitles filter");
-        };
-        assert_eq!(subtitles.target_language, SubtitlesTargetLanguage::None);
-        assert_eq!(
-            serde_json::to_value(subtitles).unwrap()["target_language"],
-            serde_json::json!("none")
-        );
     }
 }
