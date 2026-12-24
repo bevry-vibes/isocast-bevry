@@ -7,6 +7,7 @@
 //! receives cues and PCM directly.
 
 pub mod asr;
+pub mod diarize;
 pub mod ort;
 pub mod registry;
 pub mod translate;
@@ -14,6 +15,7 @@ pub mod tts;
 pub mod vad;
 
 pub use asr::{Transcript, TranscriptSegment, WhisperAsr, clean_transcript, whisper_available};
+pub use diarize::{MissingEmbedder, OnlineDiarizer, SpeakerEmbedder};
 pub use registry::{ModelKind, ModelRegistry, ModelSpec, default_cache_root};
 pub use translate::{Direction, OpusMt, translate_text};
 pub use tts::{ArboTts, ArboVoice, TtsAudio};

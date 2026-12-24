@@ -20,6 +20,7 @@ isocast-client = { path = "../isocast-client" }
 isocast-discovery = { path = "../isocast-discovery" }
 isocast-engine = { path = "../isocast-engine" }
 isocast-protocol = { path = "../isocast-protocol" }
+isocast-speech = { path = "../isocast-speech" }
 libc = "0.2"
 rmcp = { version = "3.5.1", default-features = false, features = ["server", "macros", "transport-io"] }
 rquickjs = { version = "0.15.0", default-features = false, features = ["std", "futures"] }

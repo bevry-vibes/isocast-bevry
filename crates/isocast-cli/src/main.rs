@@ -48,6 +48,7 @@ mod roots;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod shared_frames;
 mod show;
+mod speech;
 mod template;
 mod virtual_camera;
 mod websocket;
@@ -906,6 +907,12 @@ enum Command {
         canvas: CanvasId,
         #[arg(long)]
         json: bool,
+    },
+    /// Native speech operations (transcribe, translate, speak) using the
+    /// in-process open-weight models; no Python or sidecar process.
+    Speech {
+        #[command(subcommand)]
+        command: speech::Command,
     },
     /// Stream the live program audio mix, or one source's audio before the
     /// mix, as raw interleaved 48 kHz stereo f32 little-endian PCM (no WAV
@@ -2193,6 +2200,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }),
             (false, target) => frames(target, output, width, fps, profile, seconds, json),
         },
+        Command::Speech { command } => speech::run(command),
         Command::Listen {
             target,
             output,
