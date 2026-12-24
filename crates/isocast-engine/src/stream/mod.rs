@@ -23,7 +23,7 @@ pub(crate) mod queue;
 mod rtmp;
 pub mod speed;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
@@ -252,6 +252,21 @@ pub(crate) fn warm_vertical<P: Platform>(
     out
 }
 
+/// A separate native dub track carried as an Enhanced RTMP audio track.
+#[derive(Debug, Clone)]
+pub(crate) struct StreamDubTrack {
+    /// DubBus track key used by Packet::Audio and DubBus::process.
+    pub bus_index: usize,
+    /// Enhanced RTMP track ID, after the live track 0 and any reserved
+    /// Twitch VOD track 1.
+    pub wire_id: u8,
+    /// Stable track id such as dub:shared-mic:dub-a.
+    pub id: String,
+    /// Target language code (en or id), written as ISO 639-2 in metadata.
+    pub language: String,
+    pub voice: String,
+}
+
 /// A connection's audio layout is fixed at connect. Source routing is
 /// live, so a reserved track follows the live mix if all marks are removed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -303,14 +318,74 @@ impl Vod {
     }
 }
 
-/// One per connection, so reconnects repeat both sequence headers.
+/// One per connection, so reconnects repeat the sequence headers.
 struct AudioPublisher {
     last: Option<(u64, Time)>,
     vod: Vod,
+    /// Separate dub tracks accepted by this connection.
+    dubs: Vec<DubPublish>,
     sent_config: bool,
 }
 
+#[derive(Debug, Clone)]
+struct DubPublish {
+    track: StreamDubTrack,
+    failed: bool,
+    /// Consecutive encoded frames without this track; startup on a shared
+    /// encoder can briefly deliver frames made before it joined.
+    missing: u8,
+}
+
 impl AudioPublisher {
+    fn connection(vod_reserved: bool, support: Option<bool>, dubs: &[StreamDubTrack]) -> Self {
+        let dubs = if support == Some(false) {
+            Vec::new()
+        } else {
+            dubs.iter()
+                .cloned()
+                .map(|track| DubPublish {
+                    track,
+                    failed: false,
+                    missing: 0,
+                })
+                .collect()
+        };
+        Self {
+            last: None,
+            vod: Vod::connection(vod_reserved, support),
+            dubs,
+            sent_config: false,
+        }
+    }
+
+    fn active_dubs(&self) -> u32 {
+        self.dubs.iter().filter(|dub| !dub.failed).count() as u32
+    }
+
+    fn track_metadata(&self) -> Vec<flv::TrackMetadata> {
+        let mut tracks = Vec::new();
+        if self.vod.sends() {
+            tracks.push(flv::TrackMetadata {
+                id: 1,
+                language: None,
+                name: None,
+                voice: None,
+            });
+        }
+        for dub in &self.dubs {
+            if dub.failed {
+                continue;
+            }
+            tracks.push(flv::TrackMetadata {
+                id: dub.track.wire_id,
+                language: Some(dub.track.language.clone()),
+                name: Some(dub.track.id.clone()),
+                voice: Some(dub.track.voice.clone()),
+            });
+        }
+        tracks
+    }
+
     /// Check each write independently: the gate can close during either
     /// header, or between the live and archive payloads.
     fn send_current(
@@ -321,6 +396,7 @@ impl AudioPublisher {
     ) -> Result<u64> {
         let configured = self.sent_config;
         let previous_vod = self.vod;
+        let previous_failed: Vec<bool> = self.dubs.iter().map(|dub| dub.failed).collect();
         let mut stale = false;
         let mut last = self.last;
         let mut write = |at, body: &[u8]| -> Result<()> {
@@ -351,12 +427,21 @@ impl AudioPublisher {
                 write(next, &flv::vod_aac(false, SILENCE))?;
                 padding += SILENCE.len() as u64;
             }
+            for dub in &self.dubs {
+                if !dub.failed {
+                    write(next, &flv::enhanced_aac(dub.track.wire_id, false, SILENCE))?;
+                    padding += SILENCE.len() as u64;
+                }
+            }
         }
         let bytes = self.send(media, |body| write(media.ts, body))?;
         self.last = last;
         if stale {
             self.sent_config = configured;
             self.vod = previous_vod;
+            for (dub, failed) in self.dubs.iter_mut().zip(previous_failed) {
+                dub.failed = failed;
+            }
             return Ok(0);
         }
         Ok(bytes + padding)
@@ -367,19 +452,69 @@ impl AudioPublisher {
             self.vod = Vod::EncodeFailed;
         }
         let archive = media.vod.as_deref().filter(|_| self.vod.sends());
+        for dub in &mut self.dubs {
+            if dub.failed {
+                continue;
+            }
+            if media
+                .dubs
+                .iter()
+                .any(|(index, _)| *index == dub.track.bus_index)
+            {
+                dub.missing = 0;
+            } else {
+                dub.missing = dub.missing.saturating_add(1);
+                if dub.missing >= 10 {
+                    dub.failed = true;
+                    isocast_diagnostics::diagnostic!(
+                        "warn";
+                        "separate dub AAC track {} is missing from the encoder; skipping it",
+                        dub.track.id
+                    );
+                }
+            }
+        }
         if !self.sent_config {
             let config = flv::audio_specific_config(SAMPLE_RATE, CHANNELS);
             send(&flv::aac_sequence_header(&config, CHANNELS))?;
             if archive.is_some() {
                 send(&flv::vod_aac(true, &config)).inspect_err(|_| self.vod = Vod::SendFailed)?;
             }
+            for dub in &mut self.dubs {
+                if dub.failed {
+                    continue;
+                }
+                if let Err(err) = send(&flv::enhanced_aac(dub.track.wire_id, true, &config)) {
+                    dub.failed = true;
+                    return Err(err);
+                }
+            }
             self.sent_config = true;
         }
         send(&flv::aac_frame(&media.data, CHANNELS))?;
+        let mut total = media.data.len() as u64;
         if let Some(frame) = archive {
             send(&flv::vod_aac(false, frame)).inspect_err(|_| self.vod = Vod::SendFailed)?;
+            total += frame.len() as u64;
         }
-        Ok((media.data.len() + archive.map_or(0, <[u8]>::len)) as u64)
+        for dub in &mut self.dubs {
+            if dub.failed {
+                continue;
+            }
+            let Some((_, frame)) = media
+                .dubs
+                .iter()
+                .find(|(index, _)| *index == dub.track.bus_index)
+            else {
+                continue;
+            };
+            if let Err(err) = send(&flv::enhanced_aac(dub.track.wire_id, false, frame)) {
+                dub.failed = true;
+                return Err(err);
+            }
+            total += frame.len() as u64;
+        }
+        Ok(total)
     }
 }
 
@@ -393,6 +528,36 @@ pub type OnMediaBase = Box<dyn Fn(Time) + Send + Sync>;
 /// should retry instead of failing immediately.
 pub type PeerActive = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Snapshot the separate dub tracks a stream connection will carry.
+///
+/// Twitch reserves Enhanced RTMP track ID 1 for its VOD archive, so dub
+/// tracks start at 2 there even before an exclusion is configured; other
+/// destinations start at 1.
+fn stream_dub_tracks(
+    setup: &isocast_protocol::Setup,
+    reserve_vod_track: bool,
+) -> Result<Vec<StreamDubTrack>> {
+    let start_id: u16 = if reserve_vod_track { 2 } else { 1 };
+    let mut out = Vec::new();
+    for (next_id, track) in (start_id..).zip(
+        crate::dub::dubbing_tracks(setup)
+            .into_iter()
+            .filter(|track| track.separate_track),
+    ) {
+        let wire_id = u8::try_from(next_id).map_err(|_| {
+            anyhow::anyhow!("too many separate dubbing tracks for Enhanced RTMP audio tracks")
+        })?;
+        out.push(StreamDubTrack {
+            bus_index: track.index,
+            wire_id,
+            id: track.id,
+            language: track.target_language,
+            voice: track.voice,
+        });
+    }
+    Ok(out)
+}
+
 /// A running stream. Dropping it stops it.
 pub struct Stream {
     shared: Arc<Shared>,
@@ -402,6 +567,8 @@ pub struct Stream {
 struct Shared {
     control: Arc<SessionControl>,
     vod_reserved: bool,
+    /// Separate dub tracks snapshotted for this stream's connection layout.
+    dub_tracks: Vec<StreamDubTrack>,
     /// Per AAC track. Status totals the tracks this destination sends.
     audio_kbps: u32,
     stop: AtomicBool,
@@ -441,7 +608,7 @@ struct Shared {
 impl Shared {
     /// The send thread owns the connection state. A settings change can
     /// make an existing warning relevant again without changing the wire.
-    fn update_vod(&self, vod: Vod, requested: bool) {
+    fn update_vod(&self, vod: Vod, dubs_sent: u32, requested: bool) {
         let mut status = self.status.lock();
         if !status.is_active() {
             return;
@@ -451,11 +618,15 @@ impl Shared {
         } else {
             None
         };
-        if status.vod_track == vod.sends() && status.vod_warning.as_deref() == warning {
+        let target_audio_kbps = self.audio_kbps * (1 + u32::from(vod.sends()) + dubs_sent);
+        if status.vod_track == vod.sends()
+            && status.vod_warning.as_deref() == warning
+            && status.target_audio_kbps == target_audio_kbps
+        {
             return;
         }
         status.vod_track = vod.sends();
-        status.target_audio_kbps = self.audio_kbps * if vod.sends() { 2 } else { 1 };
+        status.target_audio_kbps = target_audio_kbps;
         status.vod_warning = warning.map(str::to_owned);
         if status.state == StreamState::Live {
             self.snapshot(&mut status);
@@ -780,9 +951,13 @@ pub fn start_canvas_with_peers<P: Platform>(
     status.state = StreamState::Connecting;
     (status.width, status.height, status.fps) = (spec.width, spec.height, spec.fps);
     status.since = Some(now());
+    let vod_reserved =
+        settings.service == StreamService::Twitch && engine.setup().wants_vod_audio();
+    let dub_tracks = stream_dub_tracks(&engine.setup(), settings.service == StreamService::Twitch)?;
     let shared = Arc::new(Shared {
         control: engine.control().clone(),
-        vod_reserved: settings.service == StreamService::Twitch && engine.setup().wants_vod_audio(),
+        vod_reserved,
+        dub_tracks,
         audio_kbps: settings.audio_bitrate_kbps,
         stop: AtomicBool::new(false),
         queue: Mutex::new(SendQueue::covered_by(engine.control().cover().clone())),
@@ -855,6 +1030,10 @@ impl Sink for Shared {
         self.vod_reserved
     }
 
+    fn wants_dubs(&self) -> bool {
+        !self.dub_tracks.is_empty()
+    }
+
     fn missed(&self, frames: u64) {
         self.queue.lock().dropped(frames);
     }
@@ -886,14 +1065,16 @@ impl Sink for Shared {
     }
 }
 
-/// Both AAC encoders get the same gap fill and overlap trim. Pair their
-/// frames before interleaving: a send queue can only admit, discard or
-/// rebase them together. Replay and single-track outputs use only `data`.
+/// All AAC encoders of one program track get the same gap fill and overlap
+/// trim. Pair their frames before interleaving: a send queue can only admit,
+/// discard or rebase them together.
 struct AudioTrack<E> {
     live: E,
-    /// None while no subscriber needs it. Latch an error rather than
-    /// repeatedly creating an encoder on the realtime thread.
+    /// Twitch VOD track, created only when a subscriber needs it. Latch an
+    /// error rather than repeatedly creating an encoder on the realtime thread.
     vod: Option<Result<E, ()>>,
+    /// Separate dub track encoders, keyed by DubBus track index.
+    dubs: BTreeMap<usize, Result<E, ()>>,
     start: Option<Time>,
     fed: i64,
     frames: i64,
@@ -908,6 +1089,7 @@ impl<E: AudioEncoder> AudioTrack<E> {
         Self {
             live,
             vod: None,
+            dubs: BTreeMap::new(),
             start: None,
             fed: 0,
             frames: 0,
@@ -916,10 +1098,10 @@ impl<E: AudioEncoder> AudioTrack<E> {
         }
     }
 
-    /// A Twitch subscriber can join an encoder already serving replay or
-    /// another destination. Prime just the outstanding PCM and a few AAC
-    /// frames of history with silence. The next keyframe gate discards
-    /// this pre-roll, and no prior live audio enters the archive.
+    /// A subscriber can join an encoder already serving replay or another
+    /// destination. Prime just the outstanding PCM and a few AAC frames of
+    /// history with silence. The next keyframe gate discards this pre-roll,
+    /// and no prior live audio enters the extra track.
     fn join(&self, mut encoder: E) -> Result<E> {
         anyhow::ensure!(encoder.delay() == self.live.delay(), "different AAC delays");
         let discard = self.frames.min(4);
@@ -936,13 +1118,15 @@ impl<E: AudioEncoder> AudioTrack<E> {
         Ok(encoder)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add(
         &mut self,
         mut samples: &[f32],
         mut vod: Option<&[f32]>,
+        dubs: Option<&Arc<crate::dub::DubMix>>,
         pts: Time,
         cover: u64,
-        create: impl FnOnce() -> Result<E>,
+        create: impl Fn() -> Result<E>,
         order: &mut Interleaver,
     ) -> Result<()> {
         if self.cover != cover {
@@ -956,6 +1140,26 @@ impl<E: AudioEncoder> AudioTrack<E> {
                 isocast_diagnostics::diagnostic!("warn"; "could not start Twitch VOD AAC: {err:#}");
             }));
         }
+        if let Some(tracks) = dubs {
+            self.dubs.retain(|index, _| tracks.contains_key(index));
+            let wanted: Vec<usize> = tracks.keys().copied().collect();
+            for index in wanted {
+                if self.dubs.contains_key(&index) {
+                    continue;
+                }
+                let state = create()
+                    .and_then(|encoder| self.join(encoder))
+                    .map_err(|err| {
+                        isocast_diagnostics::diagnostic!(
+                            "warn";
+                            "could not start AAC encoder for dub track {index}: {err:#}"
+                        );
+                    });
+                self.dubs.insert(index, state);
+            }
+        } else {
+            self.dubs.clear();
+        }
         let start = *self.start.get_or_insert(pts);
         let at = pts.ticks_since(start, SAMPLE_RATE);
         if at > self.fed + AUDIO_JITTER {
@@ -964,15 +1168,20 @@ impl<E: AudioEncoder> AudioTrack<E> {
             while self.fed < at {
                 let frames = (at - self.fed).min(AAC_FRAME) as usize;
                 let chunk = &silence[..frames * CHANNELS as usize];
-                self.feed(chunk, Some(chunk), order)?;
+                self.feed(chunk, Some(chunk), None, 0, true, order)?;
             }
         } else if at < self.fed - AUDIO_JITTER {
             let skip = ((self.fed - at) as usize * CHANNELS as usize).min(samples.len());
             samples = &samples[skip..];
             vod = vod.map(|v| &v[skip..]);
+            let dub_skip = skip / CHANNELS as usize;
+            if !samples.is_empty() {
+                self.feed(samples, vod, dubs, dub_skip, false, order)?;
+            }
+            return Ok(());
         }
         if !samples.is_empty() {
-            self.feed(samples, vod, order)?;
+            self.feed(samples, vod, dubs, 0, false, order)?;
         }
         Ok(())
     }
@@ -981,6 +1190,9 @@ impl<E: AudioEncoder> AudioTrack<E> {
         &mut self,
         samples: &[f32],
         vod: Option<&[f32]>,
+        dubs: Option<&Arc<crate::dub::DubMix>>,
+        dub_skip: usize,
+        silence_dubs: bool,
         order: &mut Interleaver,
     ) -> Result<()> {
         let start = self.start.expect("started");
@@ -1004,12 +1216,57 @@ impl<E: AudioEncoder> AudioTrack<E> {
                 }
             }
         }
+        let mut encoded_dubs: BTreeMap<usize, Vec<Vec<u8>>> = BTreeMap::new();
+        if !self.dubs.is_empty() {
+            let zeros = vec![0.0f32; samples.len()];
+            for (index, state) in &mut self.dubs {
+                let track_samples: Option<&[f32]> = if silence_dubs {
+                    Some(&zeros)
+                } else {
+                    dubs.and_then(|tracks| tracks.get(index)).map(|track| {
+                        let start = dub_skip * CHANNELS as usize;
+                        let end = start + samples.len();
+                        track.get(start..end).unwrap_or(&zeros)
+                    })
+                };
+                let Some(track_samples) = track_samples else {
+                    continue;
+                };
+                let Ok(encoder) = state else {
+                    continue;
+                };
+                match encoder.encode(track_samples) {
+                    Ok(frames)
+                        if frames.len() == live.len() && frames.iter().all(|f| !f.is_empty()) =>
+                    {
+                        encoded_dubs.insert(*index, frames);
+                    }
+                    failure => {
+                        let why = failure
+                            .err()
+                            .map_or_else(|| "AAC frame mismatch".into(), |e| format!("{e:#}"));
+                        isocast_diagnostics::diagnostic!(
+                            "warn";
+                            "dub track {index} AAC failed: {why}"
+                        );
+                        *state = Err(());
+                    }
+                }
+            }
+        }
         let mut archive = archive.into_iter();
-        for frame in live {
+        for (frame_index, frame) in live.into_iter().enumerate() {
             // Frame n holds the audio from sample n·1024 − delay.
             let first = self.frames * AAC_FRAME - i64::from(self.live.delay());
             let ts =
                 Time::from_nanos(start.as_nanos() + first * 1_000_000_000 / i64::from(SAMPLE_RATE));
+            let dubs = encoded_dubs
+                .iter_mut()
+                .filter_map(|(index, frames)| {
+                    let frame = frames.get_mut(frame_index)?;
+                    Some((*index, Arc::from(std::mem::take(frame))))
+                })
+                .collect();
             order.push(Media {
                 cover: if first < self.first_sample {
                     0
@@ -1020,6 +1277,7 @@ impl<E: AudioEncoder> AudioTrack<E> {
                 kind: Kind::Audio,
                 data: frame,
                 vod: archive.next().map(Into::into),
+                dubs,
                 config: None,
             });
             self.frames += 1;
@@ -1137,7 +1395,7 @@ fn send(shared: &Shared, spec: &StreamSpec, server: &ServerUrl, key: &str) {
             key,
             CONNECT_TIMEOUT,
             &shared.stop,
-            shared.vod_reserved,
+            shared.vod_reserved || !shared.dub_tracks.is_empty(),
         )
         .with_context(|| format!("could not stream to {server}"));
         let (error, refused) = match result {
@@ -1319,13 +1577,19 @@ fn publish(
     output: &CoverOutput,
 ) -> Result<()> {
     let settings = &spec.settings;
-    let mut audio = AudioPublisher {
-        vod: Vod::connection(shared.vod_reserved, connection.multitrack),
-        sent_config: false,
-        last: None,
-    };
+    let mut audio = AudioPublisher::connection(
+        shared.vod_reserved,
+        connection.multitrack,
+        &shared.dub_tracks,
+    );
+    if !shared.dub_tracks.is_empty() && connection.multitrack == Some(false) {
+        isocast_diagnostics::diagnostic!(
+            "warn";
+            "the stream server refused multitrack AAC; separate dub tracks are not sent"
+        );
+    }
     let mut requested = shared.control.vod_requested.load(Ordering::Acquire);
-    shared.update_vod(audio.vod, requested);
+    shared.update_vod(audio.vod, audio.active_dubs(), requested);
     shared.set_state(StreamState::Live, None);
     connection.send_metadata(&flv::metadata(
         &flv::Metadata {
@@ -1338,7 +1602,7 @@ fn publish(
             sample_rate: SAMPLE_RATE,
             channels: CHANNELS,
         },
-        audio.vod.sends(),
+        &audio.track_metadata(),
     ))?;
     let mut base: Option<Time> = None;
     let mut sent_config: Option<Arc<Vec<u8>>> = None;
@@ -1422,12 +1686,15 @@ fn publish(
                     }
                 }
                 Kind::Audio => {
-                    let before = audio.vod;
+                    let before_vod = audio.vod;
+                    let before_dubs = audio.active_dubs();
                     let sent = audio.send_current(&media, output, |at, body| {
                         connection.send_audio(timestamp(at), body)
                     });
-                    if before != audio.vod && !shared.stopping() {
-                        shared.update_vod(audio.vod, requested);
+                    if (before_vod != audio.vod || before_dubs != audio.active_dubs())
+                        && !shared.stopping()
+                    {
+                        shared.update_vod(audio.vod, audio.active_dubs(), requested);
                     }
                     rate.audio += sent?;
                 }
@@ -1442,7 +1709,7 @@ fn publish(
             let now_requested = shared.control.vod_requested.load(Ordering::Acquire);
             if now_requested != requested {
                 requested = now_requested;
-                shared.update_vod(audio.vod, requested);
+                shared.update_vod(audio.vod, audio.active_dubs(), requested);
             }
             connection.poll()?;
         }
@@ -1538,6 +1805,7 @@ mod tests {
             kind,
             data: Vec::new(),
             vod: None,
+            dubs: Vec::new(),
             config: None,
         }
     }
@@ -1548,6 +1816,7 @@ mod tests {
         let output = gate.output("test stream", None);
         let mut publisher = AudioPublisher {
             vod: Vod::connection(true, Some(true)),
+            dubs: Vec::new(),
             sent_config: false,
             last: None,
         };
@@ -1602,6 +1871,7 @@ mod tests {
         let publish = |reserved: bool| {
             let mut audio = AudioPublisher {
                 vod: Vod::connection(reserved, Some(true)),
+                dubs: Vec::new(),
                 sent_config: false,
                 last: None,
             };
@@ -1651,6 +1921,7 @@ mod tests {
         for support in [Some(true), Some(false)] {
             let mut audio = AudioPublisher {
                 vod: Vod::connection(true, support),
+                dubs: Vec::new(),
                 sent_config: false,
                 last: None,
             };
@@ -1675,6 +1946,7 @@ mod tests {
         packet.vod = Some(Arc::from([9]));
         let mut audio = AudioPublisher {
             vod: Vod::Sending,
+            dubs: Vec::new(),
             sent_config: false,
             last: None,
         };
@@ -1716,6 +1988,7 @@ mod tests {
             .add(
                 &[1.; 2 * 6000],
                 None,
+                None,
                 epoch,
                 0,
                 || panic!("unused encoder"),
@@ -1727,6 +2000,7 @@ mod tests {
                 .add(
                     &vec![value as f32; 2 * count],
                     Some(&vec![(value + 1) as f32; 2 * count]),
+                    None,
                     epoch.add_ticks(at, SAMPLE_RATE),
                     1,
                     || Ok(Pcm::default()),
@@ -1764,6 +2038,222 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn dub_track(bus_index: usize, wire_id: u8, language: &str, voice: &str) -> StreamDubTrack {
+        StreamDubTrack {
+            bus_index,
+            wire_id,
+            id: format!("dub:mic:dub-{bus_index}"),
+            language: language.into(),
+            voice: voice.into(),
+        }
+    }
+
+    #[test]
+    fn dub_tracks_follow_twitch_vod_track_numbering() {
+        let setup = isocast_protocol::Setup::from_toml(include_str!(
+            "../../../../examples/speaker-stage/shared-mic.toml"
+        ))
+        .unwrap();
+        let plain = stream_dub_tracks(&setup, false).unwrap();
+        assert_eq!(
+            plain
+                .iter()
+                .map(|t| (
+                    t.bus_index,
+                    t.wire_id,
+                    t.language.as_str(),
+                    t.voice.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [(1, 1, "en", "nina"), (2, 2, "en", "omar")]
+        );
+        // Twitch reserves track 1 for its VOD archive even without an
+        // active exclusion, so dub tracks start at 2 there.
+        let twitch = stream_dub_tracks(&setup, true).unwrap();
+        assert_eq!(twitch.iter().map(|t| t.wire_id).collect::<Vec<_>>(), [2, 3]);
+    }
+
+    #[test]
+    fn separate_dub_tracks_send_as_enhanced_aac_with_metadata_and_vod_numbering() {
+        let dubs = [dub_track(1, 2, "en", "nina"), dub_track(3, 4, "id", "omar")];
+        let mut packet = media(10, Kind::Audio);
+        packet.data = vec![1];
+        packet.vod = Some(Arc::from(vec![2u8]));
+        packet.dubs = vec![(1, Arc::from(vec![3u8])), (3, Arc::from(vec![4u8]))];
+        let mut audio = AudioPublisher::connection(true, Some(true), &dubs);
+        let metadata = audio.track_metadata();
+        assert_eq!(
+            metadata.iter().map(|track| track.id).collect::<Vec<_>>(),
+            [1, 2, 4]
+        );
+        assert_eq!(metadata[1].language.as_deref(), Some("en"));
+        assert_eq!(metadata[1].name.as_deref(), Some("dub:mic:dub-1"));
+        assert_eq!(metadata[1].voice.as_deref(), Some("nina"));
+        let mut sent = Vec::new();
+        let bytes = audio
+            .send(&packet, |body| {
+                sent.push(body.to_vec());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(bytes, 4);
+        assert_eq!(sent.len(), 8);
+        assert_eq!(sent[0], flv::aac_sequence_header(&[0x11, 0x90], CHANNELS));
+        assert_eq!(sent[1], flv::vod_aac(true, &[0x11, 0x90]));
+        assert_eq!(sent[2], flv::enhanced_aac(2, true, &[0x11, 0x90]));
+        assert_eq!(sent[3], flv::enhanced_aac(4, true, &[0x11, 0x90]));
+        assert_eq!(sent[4], flv::aac_frame(&[1], CHANNELS));
+        assert_eq!(sent[5], flv::vod_aac(false, &[2]));
+        assert_eq!(sent[6], flv::enhanced_aac(2, false, &[3]));
+        assert_eq!(sent[7], flv::enhanced_aac(4, false, &[4]));
+        assert_eq!(audio.active_dubs(), 2);
+
+        // A fresh connection repeats the same headers and track layout.
+        let mut again = AudioPublisher::connection(true, Some(true), &dubs);
+        let mut resent = Vec::new();
+        again
+            .send(&packet, |body| {
+                resent.push(body.to_vec());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(resent, sent);
+
+        // An unsupported server carries no extra dub tracks.
+        let refused = AudioPublisher::connection(false, Some(false), &dubs);
+        assert!(refused.dubs.is_empty());
+        assert!(refused.track_metadata().is_empty());
+
+        // A missing encoded dub frame is never substituted with live AAC. A
+        // short startup gap is tolerated; ten missing frames drop the track
+        // for this connection.
+        let mut missing =
+            AudioPublisher::connection(false, Some(true), &[dub_track(7, 1, "en", "nina")]);
+        let mut plain = media(10, Kind::Audio);
+        plain.data = vec![1];
+        let mut only_live = Vec::new();
+        for _ in 0..10 {
+            let bytes = missing
+                .send(&plain, |body| {
+                    only_live.push(body.to_vec());
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(bytes, 1);
+        }
+        assert_eq!(missing.active_dubs(), 0);
+        assert!(
+            !only_live
+                .iter()
+                .any(|body| body.starts_with(b"\x95\x01mp4a"))
+        );
+        assert_eq!(only_live.last().unwrap(), &flv::aac_frame(&[1], CHANNELS));
+    }
+
+    #[test]
+    fn dub_tracks_drain_their_aac_overlap_on_cover_cuts() {
+        let gate = Arc::new(crate::cover::Cover::default());
+        let output = gate.output("test stream", None);
+        let dubs = [dub_track(1, 2, "en", "nina")];
+        let mut publisher = AudioPublisher::connection(true, Some(true), &dubs);
+        let mut packet = media(10, Kind::Audio);
+        packet.data = vec![1];
+        packet.vod = Some(Arc::from(vec![2u8]));
+        packet.dubs = vec![(1, Arc::from(vec![3u8]))];
+        publisher
+            .send_current(&packet, &output, |_, _| Ok(()))
+            .unwrap();
+        gate.off(packet.ts);
+        gate.on(packet.ts, true);
+        let previous = packet.ts;
+        packet.ts = previous.add_ticks(5 * AAC_FRAME as u64, SAMPLE_RATE);
+        packet.cover = gate.times();
+        let mut payloads = Vec::new();
+        publisher
+            .send_current(&packet, &output, |at, body| {
+                payloads.push((at.ticks_since(previous, SAMPLE_RATE), body.to_vec()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(payloads.len(), 6);
+        assert_eq!(payloads[0].0, AAC_FRAME);
+        assert_eq!(payloads[1].0, AAC_FRAME);
+        assert_eq!(payloads[2].0, AAC_FRAME);
+        const SILENCE: &[u8] = &[0x21, 0x10, 0, 0, 0, 0x1c];
+        assert_eq!(payloads[0].1, flv::aac_frame(SILENCE, CHANNELS));
+        assert_eq!(payloads[1].1, flv::vod_aac(false, SILENCE));
+        assert_eq!(payloads[2].1, flv::enhanced_aac(2, false, SILENCE));
+        assert_eq!(payloads[3], (5 * AAC_FRAME, flv::aac_frame(&[1], CHANNELS)));
+        assert_eq!(payloads[4], (5 * AAC_FRAME, flv::vod_aac(false, &[2])));
+        assert_eq!(
+            payloads[5],
+            (5 * AAC_FRAME, flv::enhanced_aac(2, false, &[3]))
+        );
+    }
+
+    #[test]
+    fn dub_tracks_share_live_frame_boundaries_and_join_late() {
+        #[derive(Default)]
+        struct Pcm(VecDeque<u8>);
+        impl AudioEncoder for Pcm {
+            fn delay(&self) -> u32 {
+                128
+            }
+            fn encode(&mut self, samples: &[f32]) -> Result<Vec<Vec<u8>>> {
+                self.0.extend(samples.iter().step_by(2).map(|s| *s as u8));
+                let mut out = Vec::new();
+                while self.0.len() >= 1024 {
+                    out.push(self.0.drain(..1024).collect());
+                }
+                Ok(out)
+            }
+        }
+        let mut track = AudioTrack::new(Pcm::default());
+        let mut order = Interleaver::default();
+        let epoch = Time::from_nanos(100_000_000);
+        let mut dubs = crate::dub::DubMix::new();
+        dubs.insert(1, Arc::from(vec![9.0f32; 2 * 6000]));
+        let dubs = Arc::new(dubs);
+        track
+            .add(
+                &[1.; 2 * 6000],
+                None,
+                Some(&dubs),
+                epoch,
+                0,
+                || Ok(Pcm::default()),
+                &mut order,
+            )
+            .unwrap();
+        assert_eq!(order.audio.len(), 5);
+        for packet in &order.audio {
+            assert_eq!(packet.dubs.len(), 1);
+            assert_eq!(packet.dubs[0].0, 1);
+            assert!(packet.dubs[0].1.iter().all(|byte| *byte == 9));
+        }
+        let mut late = crate::dub::DubMix::new();
+        late.insert(2, Arc::from(vec![7.0f32; 2 * 1024]));
+        let late = Arc::new(late);
+        track
+            .add(
+                &[2.; 2 * 1024],
+                None,
+                Some(&late),
+                epoch.add_ticks(6000, SAMPLE_RATE),
+                0,
+                || Ok(Pcm::default()),
+                &mut order,
+            )
+            .unwrap();
+        let packet = order.audio.back().unwrap();
+        assert_eq!(packet.dubs.len(), 1);
+        assert_eq!(packet.dubs[0].0, 2);
+        // Joining primes four frames of silence and leaves one partial frame,
+        // so the first emitted dub frame starts with the tail of that pre-roll.
+        assert!(packet.dubs[0].1[..880].iter().all(|byte| *byte == 0));
+        assert!(packet.dubs[0].1[880..].iter().all(|byte| *byte == 7));
     }
 
     #[test]

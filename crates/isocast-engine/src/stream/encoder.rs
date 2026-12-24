@@ -45,6 +45,10 @@ pub(crate) trait Sink: Send + Sync {
     fn wants_vod(&self) -> bool {
         false
     }
+    /// This output carries separate native dub AAC tracks.
+    fn wants_dubs(&self) -> bool {
+        false
+    }
     /// `frames` program frames never reached the encoder (the tap was
     /// full, or the program missed them).
     fn missed(&self, frames: u64);
@@ -405,17 +409,22 @@ fn encode<P: Platform>(
     let mut live = false;
     let mut tap = Some(tap);
     let platform = program.platform();
-    let mut add_audio =
-        |samples: &[f32], vod: Option<&[f32]>, pts, cover, order: &mut Interleaver| {
-            track.add(
-                samples,
-                vod.filter(|_| hub.sinks().iter().any(|(_, sink)| sink.wants_vod())),
-                pts,
-                cover,
-                || platform.create_audio_encoder(&spec.audio),
-                order,
-            )
-        };
+    let mut add_audio = |samples: &[f32],
+                         vod: Option<&[f32]>,
+                         dubs: Option<&Arc<crate::dub::DubMix>>,
+                         pts,
+                         cover,
+                         order: &mut Interleaver| {
+        track.add(
+            samples,
+            vod.filter(|_| hub.sinks().iter().any(|(_, sink)| sink.wants_vod())),
+            dubs.filter(|_| hub.sinks().iter().any(|(_, sink)| sink.wants_dubs())),
+            pts,
+            cover,
+            || platform.create_audio_encoder(&spec.audio),
+            order,
+        )
+    };
     let mut encoder = Some(video);
     let mut resume_idr = false;
     // Low-latency H.264 emits in presentation order. An asynchronous
@@ -501,11 +510,19 @@ fn encode<P: Platform>(
                 Ok(Packet::Audio {
                     samples,
                     vod,
+                    dubs,
                     pts,
                     cover,
                     ..
                 }) if live => {
-                    add_audio(&samples, vod.as_deref(), pts, cover, &mut order)?;
+                    add_audio(
+                        &samples,
+                        vod.as_deref(),
+                        dubs.as_ref(),
+                        pts,
+                        cover,
+                        &mut order,
+                    )?;
                     let ready = order.release();
                     each(&|s| s.push(&ready));
                 }
@@ -591,11 +608,19 @@ fn encode<P: Platform>(
             Ok(Packet::Audio {
                 samples,
                 vod,
+                dubs,
                 pts,
                 cover,
                 ..
             }) => {
-                add_audio(&samples, vod.as_deref(), pts, cover, &mut order)?;
+                add_audio(
+                    &samples,
+                    vod.as_deref(),
+                    dubs.as_ref(),
+                    pts,
+                    cover,
+                    &mut order,
+                )?;
             }
             // Only ISO files get skipped ticks; the program tap never does.
             Ok(Packet::Skipped { .. } | Packet::AudioGap { .. })
@@ -662,6 +687,7 @@ fn encode<P: Platform>(
                 },
                 data: frame.data,
                 vod: None,
+                dubs: Vec::new(),
                 config: frame.keyframe.then(|| config.clone()).flatten(),
             });
         }

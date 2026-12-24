@@ -1012,6 +1012,7 @@ impl<F: Clone> Mixer<F> {
             u64,
             Arc<[f32]>,
             Option<Arc<[f32]>>,
+            Arc<crate::dub::DubMix>,
             Arc<Routes<F>>,
         )>;
         let mut pending = Pending::new();
@@ -1020,13 +1021,21 @@ impl<F: Clone> Mixer<F> {
             // microphones since. They can't be taken out of a mix again.
             let muted = control.and_then(|control| control.cover.muted_at());
             while pending.front().is_some_and(|(due, ..)| *due <= now) {
-                let (_, pts, cover, mut samples, mut vod, outputs) =
+                let (_, pts, cover, mut samples, mut vod, dubs, outputs) =
                     pending.pop_front().expect("checked");
                 if muted.is_some_and(|muted| pts < muted) {
                     samples = vec![0.0; samples.len()].into();
                     vod = vod.map(|_| samples.clone());
                 }
-                outputs.audio_to(&samples, vod.as_ref(), pts, Some(false), cover, None);
+                outputs.audio_with_dubs(
+                    &samples,
+                    vod.as_ref(),
+                    Some(&dubs),
+                    pts,
+                    Some(false),
+                    cover,
+                    None,
+                );
             }
         };
         loop {
@@ -1132,6 +1141,7 @@ impl<F: Clone> Mixer<F> {
                 // identical. A late subscriber must never reuse queued live
                 // PCM from before it requested an alternate mix.
                 let vod = want_vod.then(|| vod.map_or_else(|| samples.clone(), Arc::from));
+                let dubs: Arc<crate::dub::DubMix> = dubs.into();
                 for outputs in &plan.outputs {
                     if now < due + MIX_DELAY {
                         outputs.audio_dubs(&dubs, pts, Some(true), cover);
@@ -1142,11 +1152,20 @@ impl<F: Clone> Mixer<F> {
                                 cover,
                                 samples.clone(),
                                 vod.clone(),
+                                dubs.clone(),
                                 outputs.clone(),
                             ));
                         }
                     } else {
-                        outputs.audio_to(&samples, vod.as_ref(), pts, None, cover, None);
+                        outputs.audio_with_dubs(
+                            &samples,
+                            vod.as_ref(),
+                            Some(&dubs),
+                            pts,
+                            None,
+                            cover,
+                            None,
+                        );
                         outputs.audio_dubs(&dubs, pts, None, cover);
                     }
                 }
@@ -1275,6 +1294,7 @@ impl<F: Clone> Mixer<F> {
                 track: 0,
                 samples: samples.into(),
                 vod: None,
+                dubs: None,
                 pts,
             };
             *out = until;
@@ -1300,7 +1320,7 @@ impl<F: Clone> Mixer<F> {
         at: i64,
         count: usize,
         want_vod: bool,
-    ) -> (Vec<f32>, Option<Vec<f32>>, BTreeMap<usize, Arc<[f32]>>) {
+    ) -> (Vec<f32>, Option<Vec<f32>>, crate::dub::DubMix) {
         self.filter(at, count);
         let mut mixed = vec![0.0f32; count * 2];
         let mut vod = None;

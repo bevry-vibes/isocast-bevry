@@ -1269,6 +1269,9 @@ pub enum Packet<F> {
         /// Twitch archive PCM on the same clock, sharing the live buffer
         /// when identical. A lost chunk costs both mixes together.
         vod: Option<Arc<[f32]>>,
+        /// Separate native dub track PCM keyed by dub track index, for live
+        /// outputs that encode extra audio tracks (streams).
+        dubs: Option<Arc<crate::dub::DubMix>>,
         pts: Time,
     },
     /// An ISO file's frame for `pts` that encoder admission left out

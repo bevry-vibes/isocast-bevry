@@ -450,6 +450,21 @@ impl<F: Clone> Routes<F> {
         cover: u64,
         mic_cut: Option<i64>,
     ) -> bool {
+        self.audio_with_dubs(samples, vod, None, pts, recording, cover, mic_cut)
+    }
+
+    /// As [`Routes::audio_to`], attaching separate dub PCM for live outputs.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn audio_with_dubs(
+        &self,
+        samples: &Arc<[f32]>,
+        vod: Option<&Arc<[f32]>>,
+        dubs: Option<&Arc<crate::dub::DubMix>>,
+        pts: Time,
+        recording: Option<bool>,
+        cover: u64,
+        mic_cut: Option<i64>,
+    ) -> bool {
         let mut live = false;
         for route in self.list.lock().iter_mut() {
             if route.dub_index.is_some() {
@@ -473,6 +488,11 @@ impl<F: Clone> Routes<F> {
                     } else {
                         vod.cloned()
                     },
+                    dubs: if route.recording_audio {
+                        None
+                    } else {
+                        dubs.cloned()
+                    },
                     pts,
                 },
                 Some(stage) => {
@@ -484,6 +504,7 @@ impl<F: Clone> Routes<F> {
                         track: route.track,
                         samples: filtered.into(),
                         vod: None,
+                        dubs: None,
                         pts: Time::from_nanos(pts.as_nanos() - delay),
                     }
                 }
@@ -500,7 +521,7 @@ impl<F: Clone> Routes<F> {
     /// Deliver one block of separate dub track audio to dub recording routes.
     pub(crate) fn audio_dubs(
         &self,
-        dubs: &std::collections::BTreeMap<usize, Arc<[f32]>>,
+        dubs: &crate::dub::DubMix,
         pts: Time,
         recording: Option<bool>,
         cover: u64,
@@ -527,6 +548,7 @@ impl<F: Clone> Routes<F> {
                 track: route.track,
                 samples: samples.clone(),
                 vod: None,
+                dubs: None,
                 pts,
             };
             if let (Err(TrySendError::Full(_)), Some(missed)) =
@@ -8230,6 +8252,36 @@ mod tests {
                 samples[0]
             );
         }
+    }
+
+    #[test]
+    fn live_taps_receive_separate_dub_pcm_but_recording_routes_do_not() {
+        let routes: Routes<u32> = Routes::default();
+        let at = Time::from_nanos(0);
+        let (live_tx, live_rx) = sync_channel(2);
+        routes.add_counted(live_tx.into(), 0, at, None, None, false);
+        let (rec_tx, rec_rx) = sync_channel(2);
+        routes.add_counted(rec_tx.into(), 0, at, None, None, true);
+        let samples: Arc<[f32]> = vec![0.25; 960].into();
+        let mut dubs = crate::dub::DubMix::new();
+        dubs.insert(1, Arc::from(vec![0.5; 960]));
+        let dubs = Arc::new(dubs);
+        routes.audio_with_dubs(&samples, None, Some(&dubs), at, None, 0, None);
+        let Packet::Audio {
+            dubs: live_dubs, ..
+        } = live_rx.try_recv().unwrap()
+        else {
+            panic!("expected live audio")
+        };
+        assert_eq!(live_dubs.unwrap().get(&1).unwrap()[0], 0.5);
+        let Packet::Audio {
+            dubs: recording_dubs,
+            ..
+        } = rec_rx.try_recv().unwrap()
+        else {
+            panic!("expected recording audio")
+        };
+        assert!(recording_dubs.is_none());
     }
 
     #[test]

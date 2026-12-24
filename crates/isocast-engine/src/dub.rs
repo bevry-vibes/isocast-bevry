@@ -7,6 +7,9 @@ use std::sync::Arc;
 use isocast_protocol::{AudioFilterKind, Dubbing, DubbingTts, Setup};
 use parking_lot::Mutex;
 
+/// One block of stereo PCM per native dub track, keyed by track index.
+pub(crate) type DubMix = BTreeMap<usize, Arc<[f32]>>;
+
 /// One dubbing pipeline's output track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DubTrackSpec {
@@ -139,7 +142,7 @@ impl DubBus {
     /// Produce one block of stereo dub audio per track, keyed by track
     /// number. Callers add these to the program/vod mix and send the
     /// separate buffers to dub recording routes.
-    pub fn process(&self, at: i64, count: usize) -> BTreeMap<usize, Arc<[f32]>> {
+    pub fn process(&self, at: i64, count: usize) -> DubMix {
         let mut out = BTreeMap::new();
         let mut state = self.state.lock();
         if state.tracks.is_empty() {

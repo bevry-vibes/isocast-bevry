@@ -77,7 +77,8 @@ is muted or off air. This reserves a second stereo AAC track on the same
 RTMP(S) connection. Each track uses `audio_bitrate_kbps` (320 kb/s total
 at the default). After startup, `isocast audio music --leave-out-of-vod false`
 puts music back in the archive mix. Re-enable the flag to exclude it again.
-The second track stays open until stop. If the first exclusion is added
+The second track stays open until stop. Separate dub tracks, when present,
+add their own AAC tracks after it (see below). If the first exclusion is added
 after a single-track start, the change takes effect at the next stream
 start. Reconnecting preserves the original track layout.
 
@@ -93,6 +94,45 @@ with cleared audio before relying on the separation. `vod_warning` and
 `warning` events flag missing support, unconfirmed negotiation, encoder
 or send failures, and exclusions waiting for restart. A non-Twitch
 destination with exclusions reports that it gets the full live mix.
+
+## Separate dub tracks in streams
+
+An enabled `dubbing` filter with `separate_track = true` adds a separate AAC
+track to Enhanced RTMP streams. The main program mix stays on the implicit
+track 0 (legacy FLV AAC, described by the top-level `onMetaData` fields);
+each dub track carries only that pipeline's synthesized speech. Every audio
+track is encoded at `audio_bitrate_kbps`, so `target_audio_kbps` in status
+counts all tracks (for example three tracks at 128 kb/s = 384 kb/s).
+
+Track IDs keep Twitch's VOD archive track separate from dub tracks:
+
+- **Track 0** is always the live program mix.
+- **On Twitch, track 1 is reserved** for the VOD archive track. Dub tracks
+  therefore start at track ID 2, even before any `leave_out_of_vod`
+  exclusion is configured; when exclusions are active, track 1 carries the
+  archive mix and dub tracks keep IDs 2, 3, and so on.
+- **On other services**, dub tracks start at track ID 1.
+- Dub tracks follow the setup's source and filter order. Only enabled
+  `dubbing` filters with `separate_track = true` get a stream track.
+
+The metadata `audioTrackIdInfoMap` entry for each extra track carries the
+codec, bitrate, sample rate, channel count, `language` (ISO 639-2, `eng` or
+`ind`), stable `name` (`dub:<source>:<filter>`) and `voice` (for example
+`nina` or `omar`). Each extra track has its own Enhanced RTMP AAC sequence
+header and coded frames. The connection layout is snapshotted when the
+stream starts: reconnecting repeats the same headers and track IDs, and
+setup changes apply from the next stream start.
+
+Isocast advertises Enhanced RTMP multitrack AAC on connect whenever the
+stream needs a Twitch VOD track or a separate dub track. If a server
+explicitly refuses multitrack, only the main program track is sent and a
+diagnostic warning is logged; when the server does not state support,
+Isocast sends the tracks optimistically, as it already does for the Twitch
+VOD track. Twitch currently documents live and VOD tracks rather than
+viewer-selectable alternate language tracks; servers that do not accept
+extra Enhanced RTMP tracks should be checked against this fallback, and
+the live program mix still includes mixed dub speech according to the
+dubbing filters' options.
 
 ## Several destinations at once
 
