@@ -18,7 +18,63 @@ pub(super) fn groups(s: &App, d: &Draft) -> Vec<Group> {
     if engine::is_local() {
         groups.push(developer(d));
     }
+    if let Some(speech) = speech(s) {
+        groups.push(speech);
+    }
     groups
+}
+
+fn speech(s: &App) -> Option<Group> {
+    let speech = s
+        .session
+        .status
+        .as_ref()?
+        .engine
+        .as_ref()?
+        .speech
+        .as_ref()?;
+    if speech.models.is_empty() && speech.pipelines.is_empty() && speech.warnings.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for model in &speech.models {
+        let state = if model.installed {
+            "Ready"
+        } else {
+            "Not downloaded"
+        };
+        let shown = if model.installed {
+            kit::label(state)
+        } else {
+            kit::muted(state)
+        };
+        rows.push(at(
+            "speech/model",
+            setting(&format!("{} ({})", model.name, model.license), shown),
+        ));
+    }
+    for pipeline in &speech.pipelines {
+        let detail = pipeline.detail.as_deref().unwrap_or("configured");
+        rows.push(at(
+            "speech/pipeline",
+            setting(
+                &format!(
+                    "{} · {} / {}",
+                    pipeline.kind, pipeline.source, pipeline.filter
+                ),
+                kit::label(detail),
+            ),
+        ));
+    }
+    for warning in &speech.warnings {
+        rows.push(at(
+            "speech/warning",
+            band().child(kit::label(warning).wrap_anywhere()),
+        ));
+    }
+    Some(Group::new("Speech models and pipelines", rows).hint(
+        "Open-weight speech models run inside the engine. Download model files from the CLI or the engine cache; no Python or sidecar process is used.",
+    ))
 }
 
 fn file_names(d: &Draft) -> Group {

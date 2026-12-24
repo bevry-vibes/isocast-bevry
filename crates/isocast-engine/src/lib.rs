@@ -43,6 +43,7 @@ pub mod space;
 pub mod spectrum;
 pub mod speech;
 pub mod stream;
+pub mod subtitles;
 pub mod synthetic;
 pub mod temporal;
 mod text;

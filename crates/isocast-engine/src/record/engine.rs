@@ -1844,6 +1844,7 @@ impl<P: Platform> Engine<P> {
                 }
             },
             audio_filters: inner.control.audio_filters.reports.info(),
+            speech: Some(self.inner.speech.status()),
         }
     }
 
@@ -2822,7 +2823,49 @@ impl<P: Platform> Engine<P> {
         let _awake = inner.platform.keep_awake("Isocast is recording");
         let _preview_priority = crate::governor::Recording::new(&inner.state.read().setup.governor);
         *inner.audio_stops.lock() = Some(Vec::new());
-        let result = isocast_diagnostics::contain("recording", || record(self, options))
+        let setup = inner.state.read().setup.clone();
+        let cues = inner.speech.cues().clone();
+        let engine_epoch_ns = inner
+            .epoch()
+            .map(|epoch| epoch.as_nanos())
+            .unwrap_or(i64::MIN);
+        let user_on_take = options.on_take;
+        let on_take =
+            |take: u32,
+             folder: &std::path::Path,
+             manifest: &isocast_protocol::manifest::SessionManifest| {
+                match crate::subtitles::write_sidecars(
+                    folder,
+                    manifest,
+                    &setup,
+                    &cues,
+                    engine_epoch_ns,
+                ) {
+                    Ok(paths) => {
+                        for path in paths {
+                            isocast_diagnostics::diagnostic!("info"; "subtitles: wrote {}", path.display());
+                        }
+                    }
+                    Err(error) => {
+                        isocast_diagnostics::diagnostic!("warn"; "subtitles: sidecar failed: {error:#}");
+                    }
+                }
+                if let Some(callback) = user_on_take {
+                    callback(take, folder, manifest);
+                }
+            };
+        let wrapped = RecordOptions {
+            check_recording_only: options.check_recording_only.clone(),
+            folder: options.folder.clone(),
+            duration: options.duration,
+            stop: options.stop.clone(),
+            on_start: options.on_start,
+            on_split: options.on_split,
+            on_status: options.on_status,
+            on_take: Some(&on_take),
+            control: options.control.clone(),
+        };
+        let result = isocast_diagnostics::contain("recording", || record(self, &wrapped))
             .map_err(anyhow::Error::msg)
             .and_then(|r| r);
         // No finalizer remains after return, including a contained panic.

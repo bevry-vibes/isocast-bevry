@@ -3240,6 +3240,9 @@ pub struct EngineInfo {
     /// Plugins' audio filters (WebAssembly) it runs, and what they cost.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_filters: Vec<PluginFilterInfo>,
+    /// Native speech models, subtitle/dubbing pipelines and warnings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<crate::SpeechStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
