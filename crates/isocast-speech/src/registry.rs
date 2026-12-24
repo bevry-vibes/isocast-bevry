@@ -55,6 +55,7 @@ impl ModelSpec {
             "whisper-small-en" | "whisper-small" => Some(("ISOCAST_WHISPER_MODEL", false)),
             "arbotts-nina" | "arbotts-omar" => Some(("ISOCAST_ARBOTTS_DIR", true)),
             "modnet-photographic" => Some(("ISOCAST_MODNET_MODEL", false)),
+            "ecapa-voxceleb" => Some(("ISOCAST_ECAPA_MODEL", false)),
             _ => None,
         }
     }
@@ -187,6 +188,19 @@ pub const MODELS: &[ModelSpec] = &[
         size: Some(5_291_338),
     },
     ModelSpec {
+        id: "ecapa-voxceleb",
+        name: "ECAPA-TDNN VoxCeleb speaker embedding",
+        kind: ModelKind::Speaker,
+        license: "Apache-2.0",
+        subdir: "ecapa",
+        filename: "ecapa-any-length.onnx",
+        url: Some(
+            "https://huggingface.co/kenrunio/transcriber-speaker-onnx/resolve/4467ef1f92829ca0ff4bbdaa70d31f7d7d25c12c/ecapa-any-length.onnx",
+        ),
+        sha256: Some("700b63064ee98981186f59f247d28e56f7f6ab265d8b50ebb450db5a8ce21dc7"),
+        size: Some(84_251_116),
+    },
+    ModelSpec {
         id: "modnet-photographic",
         name: "MODNet photographic",
         kind: ModelKind::Matte,
@@ -245,6 +259,20 @@ impl ModelRegistry {
 
     /// Whether the model file exists and matches its recorded size.
     pub fn status(&self, spec: &ModelSpec) -> SpeechModelStatus {
+        // The matte model is compiled into isocast-engine rather than
+        // downloaded into the cache; it is ready without a cache file.
+        if spec.id == "modnet-photographic" {
+            return SpeechModelStatus {
+                id: spec.id.into(),
+                name: spec.name.into(),
+                kind: spec.kind.label().into(),
+                license: spec.license.into(),
+                installed: true,
+                path: Some("bundled in isocast-engine (tract)".into()),
+                progress: None,
+                error: None,
+            };
+        }
         let path = self.path(spec);
         let meta = fs::metadata(&path).ok();
         let installed = meta

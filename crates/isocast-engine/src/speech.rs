@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use isocast_protocol::{
     AudioFilterKind, Dubbing, DubbingTts, Setup, SpeechPipelineStatus, SpeechStatus, SubtitleCue,
-    SubtitleCueState, Subtitles, SubtitlesLanguage, SubtitlesTargetLanguage,
+    SubtitleCueState, Subtitles, SubtitlesAsr, SubtitlesLanguage, SubtitlesTargetLanguage,
+    SubtitlesTranslator,
 };
 use isocast_speech::{
     ArboTts, ArboVoice, Direction, EnergyVad, ModelRegistry, OpusMt, VadConfig, VadEvent,
@@ -594,6 +595,50 @@ impl SpeechRuntime {
             }
         }
         self.shared.warnings.lock().clear();
+        for config in &configs {
+            for pipeline in &config.subtitles {
+                if pipeline.settings.asr_engine == SubtitlesAsr::Trelis {
+                    self.shared.warn(format!(
+                        "speech: {} ({}): Trelis ASR is not included in this build; using native Whisper",
+                        config.source, pipeline.filter
+                    ));
+                }
+                let translates = target_language(pipeline.settings.target_language)
+                    .is_some_and(|target| target != pipeline.settings.source_language);
+                if translates
+                    && pipeline.settings.translator_backend == SubtitlesTranslator::Foundation
+                {
+                    self.shared.warn(format!(
+                        "speech: {} ({}): Apple Foundation Models translation is not included in this build; using native OPUS-MT",
+                        config.source, pipeline.filter
+                    ));
+                }
+            }
+            for pipeline in &config.dubbing {
+                if pipeline.settings.asr_engine == SubtitlesAsr::Trelis {
+                    self.shared.warn(format!(
+                        "speech: {} ({}): Trelis ASR is not included in this build; using native Whisper",
+                        config.source, pipeline.filter
+                    ));
+                }
+                let translates =
+                    pipeline.settings.target_language != pipeline.settings.source_language;
+                if translates
+                    && pipeline.settings.translator_backend == SubtitlesTranslator::Foundation
+                {
+                    self.shared.warn(format!(
+                        "speech: {} ({}): Apple Foundation Models translation is not included in this build; using native OPUS-MT",
+                        config.source, pipeline.filter
+                    ));
+                }
+                if pipeline.settings.tts_engine == DubbingTts::Siri {
+                    self.shared.warn(format!(
+                        "speech: {} ({}): Siri voice synthesis is not available; choose Arbo or macOS say",
+                        config.source, pipeline.filter
+                    ));
+                }
+            }
+        }
         let mut statuses = Vec::new();
         for config in &configs {
             let running = self
@@ -956,9 +1001,40 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                                     )),
                                 }
                             }
-                            DubbingTts::Say | DubbingTts::Siri => {
+                            DubbingTts::Say => {
+                                let requested = pipeline.settings.voice.trim();
+                                let voice = if requested.is_empty()
+                                    || matches!(requested, "nina" | "omar")
+                                {
+                                    match target {
+                                        SubtitlesLanguage::English => "Samantha",
+                                        SubtitlesLanguage::Indonesian => "Damayanti",
+                                    }
+                                } else {
+                                    requested
+                                };
+                                match isocast_speech::say_voice(&dub_text, voice) {
+                                    Ok(samples) if !samples.is_empty() => {
+                                        let start_sample = ((current_ms + 40) as i64) * 48;
+                                        shared.dub.schedule(
+                                            &crate::dub::dub_track_id(
+                                                &config.source,
+                                                &pipeline.filter,
+                                            ),
+                                            start_sample,
+                                            samples,
+                                        );
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => shared.warn(format!(
+                                        "speech: {} ({}): macOS say voice {voice:?} failed: {err:#}",
+                                        config.source, pipeline.filter
+                                    )),
+                                }
+                            }
+                            DubbingTts::Siri => {
                                 shared.warn(format!(
-                                    "speech: {} ({}): optional macOS voice adapter is not available",
+                                    "speech: {} ({}): optional Siri voice adapter is not available",
                                     config.source, pipeline.filter
                                 ));
                             }

@@ -34,6 +34,7 @@ isocast-remote = { path = "../isocast-remote" }
 isocast-discovery = { path = "../isocast-discovery" }
 isocast-obsws = { path = "../isocast-obsws" }
 isocast-protocol = { path = "../isocast-protocol" }
+isocast-speech = { path = "../isocast-speech" }
 isocast-surfaces = { path = "../isocast-surfaces" }
 libc = "0.2"
 # Locks that don't poison (already in the lock file through wgpu): one

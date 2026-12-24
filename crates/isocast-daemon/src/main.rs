@@ -121,6 +121,7 @@ mod remote;
 mod replay;
 mod roots;
 mod show_log;
+mod speech;
 mod store;
 mod streams;
 mod templates;
@@ -2686,6 +2687,10 @@ impl Daemon {
             Method::PluginRemove(target) => self.plugin_remove(&target).and_then(to_json),
             Method::PluginSetEnabled(params) => self.plugins.set_enabled(params).and_then(to_json),
             Method::ChatRead(params) => self.chat_read(params.unwrap_or_default(), connection).and_then(to_json),
+            Method::SpeechTranscribe(params) => crate::speech::transcribe(params).map_err(failed).and_then(to_json),
+            Method::SpeechTranslate(params) => crate::speech::translate(params).map_err(failed).and_then(to_json),
+            Method::SpeechSpeak(params) => crate::speech::speak(params).map_err(failed).and_then(to_json),
+            Method::SpeechDiarize(params) => crate::speech::diarize(params).map_err(failed).and_then(to_json),
             Method::DataGet(params) => self
                 .data
                 .store

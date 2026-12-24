@@ -1,9 +1,13 @@
 //! Speaker embeddings and online cosine clustering for shared microphones.
 //!
-//! The clustering algorithm is pure Rust and unit-tested; an ONNX ECAPA
-//! embedder plugs into the same trait when its model files are installed.
+//! `OnlineDiarizer` is pure Rust. `EcapaEmbedder` runs the Apache-2.0
+//! ECAPA-TDNN VoxCeleb ONNX conversion in-process through ONNX Runtime;
+//! checkpoints or Python SpeechBrain are not required.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+
+use crate::ort::{OrtInput, OrtSession};
+use crate::registry::ModelRegistry;
 
 /// A speaker embedding model.
 pub trait SpeakerEmbedder: Send {
@@ -126,6 +130,89 @@ impl SpeakerEmbedder for MissingEmbedder {
         bail!(
             "ECAPA ONNX model is not configured; set ISOCAST_ECAPA_MODEL to an exported ECAPA ONNX file"
         )
+    }
+}
+
+/// Native ECAPA-TDNN speaker embedder.
+///
+/// `ecapa-any-length.onnx` accepts mono 16 kHz samples (`wav`) and the
+/// valid fraction per clip (`lens`), and returns one 192-dimensional
+/// embedding (`emb`). Clips shorter than 0.5 s are zero-padded.
+pub struct EcapaEmbedder {
+    session: OrtSession,
+}
+
+impl EcapaEmbedder {
+    /// Load the model from the registry, downloading it when missing.
+    pub fn load(registry: &ModelRegistry) -> Result<Self> {
+        let spec = ModelRegistry::spec("ecapa-voxceleb")?;
+        let path = registry.path(spec);
+        if !path.is_file() || !registry.verify(spec).unwrap_or(false) {
+            registry
+                .ensure(spec, &mut |_, _| {})
+                .with_context(|| format!("preparing {}", spec.name))?;
+        }
+        let session =
+            OrtSession::open(&path, 2).with_context(|| format!("loading {}", path.display()))?;
+        Ok(Self { session })
+    }
+
+    /// Embed 16 kHz mono audio, returning an L2-normalized vector.
+    pub fn embed_audio(&mut self, pcm_16k: &[f32]) -> Result<Vec<f32>> {
+        let valid = pcm_16k.len() as f32;
+        if pcm_16k.is_empty() || valid == 0.0 {
+            bail!("cannot embed empty audio");
+        }
+        let minimum = 8_000usize; // 0.5 seconds at 16 kHz
+        let (audio, lens) = if pcm_16k.len() < minimum {
+            let mut padded = pcm_16k.to_vec();
+            padded.resize(minimum, 0.0);
+            (padded, valid / minimum as f32)
+        } else {
+            (pcm_16k.to_vec(), 1.0)
+        };
+        let len = audio.len() as i64;
+        let output = self.session.run(
+            &[
+                (
+                    "wav",
+                    OrtInput::F32 {
+                        shape: vec![1, len],
+                        data: audio,
+                    },
+                ),
+                (
+                    "lens",
+                    OrtInput::F32 {
+                        shape: vec![1],
+                        data: vec![lens],
+                    },
+                ),
+            ],
+            "emb",
+        )?;
+        let embedding = output.as_f32()?;
+        if embedding.is_empty() {
+            bail!("ECAPA returned an empty embedding");
+        }
+        let norm = embedding
+            .iter()
+            .map(|value| f64::from(*value) * f64::from(*value))
+            .sum::<f64>()
+            .sqrt();
+        if norm <= f64::EPSILON {
+            bail!("ECAPA returned a zero embedding");
+        }
+        Ok(embedding
+            .iter()
+            .map(|value| (f64::from(*value) / norm) as f32)
+            .collect())
+    }
+}
+
+impl SpeakerEmbedder for EcapaEmbedder {
+    fn embed(&mut self, pcm_16k: &[f32]) -> Result<Vec<f32>> {
+        self.embed_audio(pcm_16k)
     }
 }
 

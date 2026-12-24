@@ -207,6 +207,10 @@ pub fn local_only_reason(method: &Method) -> Option<&'static str> {
         | Method::Frame(_)
         | Method::Frames(_)
         | Method::AudioStream(_)
+        | Method::SpeechTranscribe(_)
+        | Method::SpeechTranslate(_)
+        | Method::SpeechSpeak(_)
+        | Method::SpeechDiarize(_)
         | Method::Engine { .. }
         | Method::ImportObs(_)
         | Method::InitSetup(_)

@@ -175,7 +175,7 @@ impl OpusMt {
             let id = format!("{prefix}-{suffix}");
             let spec = ModelRegistry::spec(&id)?;
             let path = registry.path(spec);
-            if !path.is_file() {
+            if !path.is_file() || !registry.verify(spec).unwrap_or(false) {
                 registry.ensure(spec, &mut |_, _| {})?;
             }
             Ok(path)

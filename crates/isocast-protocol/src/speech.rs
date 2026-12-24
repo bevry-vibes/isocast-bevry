@@ -113,6 +113,136 @@ pub struct SpeechStatus {
     pub warnings: Vec<String>,
 }
 
+/// Parameters of `speech_transcribe`: a WAV file to recognize with Whisper.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpeechTranscribeParams {
+    /// WAV file path (16-bit PCM or 32-bit float, any channel count).
+    pub path: std::path::PathBuf,
+    /// Spoken language code: `en` (default) or `id`.
+    #[serde(default = "speech_language")]
+    pub language: String,
+    /// Ask Whisper for an English translation of the speech.
+    #[serde(default)]
+    pub translate: bool,
+}
+
+/// Parameters of `speech_translate`: text to translate locally.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpeechTranslateParams {
+    pub text: String,
+    /// Source language code (`en` or `id`).
+    #[serde(default = "speech_language")]
+    pub from: String,
+    /// Target language code (`id` or `en`).
+    #[serde(default = "speech_target_language")]
+    pub to: String,
+}
+
+/// Parameters of `speech_speak`: synthesize text into a WAV file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpeechSpeakParams {
+    pub text: String,
+    /// Output WAV path (48 kHz mono 16-bit PCM).
+    pub output: std::path::PathBuf,
+    /// ArboTTS voice: `nina` (default) or `omar`.
+    #[serde(default = "speech_voice")]
+    pub voice: String,
+    /// Speaking speed multiplier (default 1.0).
+    #[serde(default = "speech_speed")]
+    pub speed: f32,
+}
+
+/// Parameters of `speech_diarize`: cluster speakers and transcribe a WAV.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpeechDiarizeParams {
+    /// WAV file path (16-bit PCM or 32-bit float, any channel count).
+    pub path: std::path::PathBuf,
+    /// Spoken language code: `en` (default) or `id`.
+    #[serde(default = "speech_language")]
+    pub language: String,
+    /// Cosine similarity threshold for an existing speaker slot (0..=1).
+    #[serde(default = "speech_threshold")]
+    pub threshold: f32,
+}
+
+fn speech_language() -> String {
+    "en".into()
+}
+
+fn speech_target_language() -> String {
+    "id".into()
+}
+
+fn speech_voice() -> String {
+    "nina".into()
+}
+
+fn speech_speed() -> f32 {
+    1.0
+}
+
+fn speech_threshold() -> f32 {
+    0.45
+}
+
+/// One recognized segment of a transcription.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpeechSegment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+/// Result of `speech_transcribe`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpeechTranscription {
+    pub text: String,
+    pub language: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<SpeechSegment>,
+    pub elapsed_ms: f64,
+}
+
+/// Result of `speech_translate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpeechTranslation {
+    pub text: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Result of `speech_speak`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpeechSpoken {
+    pub path: std::path::PathBuf,
+    pub voice: String,
+    pub samples: usize,
+    pub duration_seconds: f64,
+    pub elapsed_ms: f64,
+}
+
+/// One diarized utterance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpeechDiarizedSegment {
+    /// Zero-based speaker slot, assigned in first-heard order.
+    pub speaker: usize,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+/// Result of `speech_diarize`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpeechDiarization {
+    pub speakers: usize,
+    pub segments: Vec<SpeechDiarizedSegment>,
+    pub elapsed_ms: f64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

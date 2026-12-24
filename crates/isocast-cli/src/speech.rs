@@ -1,14 +1,11 @@
 //! Offline native speech operations shared with the engine backends.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::Subcommand;
-use isocast_speech::{
-    ArboTts, ArboVoice, ModelRegistry, WhisperAsr, resample, translate_text, whisper_available,
-};
+use isocast_speech::{ModelRegistry, diarize_file, speak_file, transcribe_file, translate_once};
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -46,6 +43,17 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Slice speech with VAD, cluster speakers with ECAPA embeddings, and
+    /// transcribe each utterance with Whisper.
+    Diarize {
+        input: PathBuf,
+        #[arg(long, default_value = "en")]
+        language: String,
+        #[arg(long, default_value_t = 0.45)]
+        threshold: f32,
+        #[arg(long)]
+        json: bool,
+    },
     /// List the native speech models and whether they are cached and ready.
     Models {
         #[arg(long)]
@@ -53,117 +61,37 @@ pub enum Command {
     },
 }
 
-pub fn run(command: Command) -> Result<ExitCode> {
-    match command {
-        Command::Transcribe {
-            input,
-            language,
-            translate,
-            json,
-        } => transcribe(&input, &language, translate, json)?,
-        Command::Translate {
-            text,
-            from,
-            to,
-            json,
-        } => translate(&text, &from, &to, json)?,
-        Command::Speak {
-            text,
-            output,
-            voice,
-            speed,
-            json,
-        } => speak(&text, output.as_deref(), &voice, speed, json)?,
-        Command::Models { json } => models(json)?,
+fn progress(read: u64, total: u64) {
+    if total > 0 {
+        eprint!(
+            "\rDownloading model: {:.0}%",
+            read as f64 * 100.0 / total as f64
+        );
     }
-    Ok(ExitCode::SUCCESS)
 }
 
-fn read_wav(path: &Path) -> Result<(u32, Vec<f32>)> {
-    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        bail!("{} is not a WAV file", path.display());
-    }
-    let mut offset = 12;
-    let mut rate = 0u32;
-    let mut channels = 1u16;
-    let mut bits = 16u16;
-    while offset + 8 <= bytes.len() {
-        let id = &bytes[offset..offset + 4];
-        let len = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
-        if offset + 8 + len > bytes.len() {
-            break;
-        }
-        let body = &bytes[offset + 8..offset + 8 + len];
-        if id == b"fmt " {
-            channels = u16::from_le_bytes(body[2..4].try_into().unwrap());
-            rate = u32::from_le_bytes(body[4..8].try_into().unwrap());
-            bits = u16::from_le_bytes(body[14..16].try_into().unwrap());
-        } else if id == b"data" {
-            let ch = channels.max(1) as usize;
-            let mut samples = Vec::new();
-            match bits {
-                16 => {
-                    for frame in body.chunks_exact(2 * ch) {
-                        let sum: i32 = frame
-                            .chunks_exact(2)
-                            .map(|s| i16::from_le_bytes(s.try_into().unwrap()) as i32)
-                            .sum();
-                        samples.push(sum as f32 / (ch as f32 * 32768.0));
-                    }
-                }
-                32 => {
-                    for frame in body.chunks_exact(4 * ch) {
-                        let sum: f32 = frame
-                            .chunks_exact(4)
-                            .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
-                            .sum();
-                        samples.push(sum / ch as f32);
-                    }
-                }
-                _ => bail!("only 16-bit and 32-bit float WAV files are supported"),
-            }
-            return Ok((rate, samples));
-        }
-        offset += 8 + len + (len % 2);
-    }
-    bail!("{} has no audio data", path.display())
-}
-
-fn transcribe(input: &Path, language: &str, translate: bool, json: bool) -> Result<()> {
-    if !whisper_available() {
-        bail!("Whisper is not linked in this build");
-    }
-    let registry = ModelRegistry::default();
-    let model_id = if language == "en" {
-        "whisper-small-en"
-    } else {
-        "whisper-small"
-    };
-    let spec = ModelRegistry::spec(model_id)?;
-    let model_path = registry.path(spec);
-    if !model_path.is_file() {
-        registry.ensure(spec, &mut |read, total| {
-            if total > 0 {
-                eprint!(
-                    "\rDownloading {}: {:.0}%",
-                    spec.name,
-                    read as f64 * 100.0 / total as f64
-                );
-            }
-        })?;
+fn transcribe(
+    input: &Path,
+    language: &str,
+    translate: bool,
+    registry: &ModelRegistry,
+    json: bool,
+) -> Result<()> {
+    let mut printed = false;
+    let transcript = transcribe_file(input, language, translate, registry, &mut |read, total| {
+        progress(read, total);
+        printed = true;
+    })?;
+    if printed {
         eprintln!();
     }
-    let (rate, mono) = read_wav(input)?;
-    let pcm = resample(&mono, rate, 16_000);
-    let asr = WhisperAsr::new(model_path, 4, false);
-    let transcript = asr.transcribe(&pcm, language, translate)?;
     let text = transcript.text();
     if json {
         println!(
             "{}",
             serde_json::json!({
                 "text": text,
+                "language": language,
                 "elapsed_ms": transcript.elapsed_ms,
                 "segments": transcript.segments.iter().map(|s| serde_json::json!({
                     "start_ms": s.start_ms,
@@ -178,9 +106,8 @@ fn transcribe(input: &Path, language: &str, translate: bool, json: bool) -> Resu
     Ok(())
 }
 
-fn translate(text: &str, from: &str, to: &str, json: bool) -> Result<()> {
-    let registry = ModelRegistry::default();
-    let translated = translate_text(from, to, text, &registry)?;
+fn translate(text: &str, from: &str, to: &str, registry: &ModelRegistry, json: bool) -> Result<()> {
+    let translated = translate_once(text, from, to, registry)?;
     if json {
         println!(
             "{}",
@@ -192,42 +119,20 @@ fn translate(text: &str, from: &str, to: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn write_wav(path: &Path, samples: &[f32]) -> Result<()> {
-    let data_len = (samples.len() * 2) as u32;
-    let mut bytes = Vec::with_capacity(44 + samples.len() * 2);
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&48_000u32.to_le_bytes());
-    bytes.extend_from_slice(&(48_000u32 * 2).to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data_len.to_le_bytes());
-    for sample in samples {
-        let value = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)?;
-    Ok(())
-}
-
-fn speak(text: &str, output: Option<&Path>, voice: &str, speed: f32, json: bool) -> Result<()> {
-    let registry = ModelRegistry::default();
-    let voice = ArboVoice::parse(voice)?;
-    let mut tts = ArboTts::load(voice, &registry)?;
-    let audio = tts.synthesize(text, speed)?;
+fn speak(
+    text: &str,
+    output: Option<&Path>,
+    voice: &str,
+    speed: f32,
+    registry: &ModelRegistry,
+    json: bool,
+) -> Result<()> {
     let path = output
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("speech.wav"));
-    write_wav(&path, &audio.samples)?;
+    let audio = speak_file(text, voice, speed, &path, registry)?;
     if json {
+        let voice = isocast_speech::ArboVoice::parse(voice)?;
         println!(
             "{}",
             serde_json::json!({
@@ -249,21 +154,90 @@ fn speak(text: &str, output: Option<&Path>, voice: &str, speed: f32, json: bool)
     Ok(())
 }
 
-fn models(json: bool) -> Result<()> {
-    let registry = ModelRegistry::default();
-    let statuses = registry.statuses();
+fn diarize(
+    input: &Path,
+    language: &str,
+    threshold: f32,
+    registry: &ModelRegistry,
+    json: bool,
+) -> Result<()> {
+    if !(0.0..=1.0).contains(&threshold) {
+        bail!("--threshold must be between 0 and 1");
+    }
+    let mut printed = false;
+    let result = diarize_file(input, language, threshold, registry, &mut |read, total| {
+        progress(read, total);
+        printed = true;
+    })?;
+    if printed {
+        eprintln!();
+    }
     if json {
-        println!("{}", serde_json::to_string_pretty(&statuses)?);
+        println!("{}", serde_json::to_string_pretty(&result)?);
     } else {
-        for status in statuses {
+        for segment in &result.segments {
             println!(
-                "{:<30} {:<10} {:<12} {}",
-                status.id,
-                status.license,
-                if status.installed { "ready" } else { "missing" },
-                status.path.as_deref().unwrap_or("")
+                "[{:.2}-{:.2}] SPEAKER_{:02}: {}",
+                segment.start_ms as f64 / 1000.0,
+                segment.end_ms as f64 / 1000.0,
+                segment.speaker + 1,
+                segment.text
             );
         }
+        println!(
+            "{} speaker(s), {} segment(s), {:.0} ms",
+            result.speakers,
+            result.segments.len(),
+            result.elapsed_ms
+        );
     }
     Ok(())
+}
+
+pub fn run(command: Command) -> Result<ExitCode> {
+    let registry = ModelRegistry::default();
+    match command {
+        Command::Transcribe {
+            input,
+            language,
+            translate,
+            json,
+        } => transcribe(&input, &language, translate, &registry, json)?,
+        Command::Translate {
+            text,
+            from,
+            to,
+            json,
+        } => translate(&text, &from, &to, &registry, json)?,
+        Command::Speak {
+            text,
+            output,
+            voice,
+            speed,
+            json,
+        } => speak(&text, output.as_deref(), &voice, speed, &registry, json)?,
+        Command::Diarize {
+            input,
+            language,
+            threshold,
+            json,
+        } => diarize(&input, &language, threshold, &registry, json)?,
+        Command::Models { json } => {
+            let statuses = registry.statuses();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&statuses)?);
+            } else {
+                for status in statuses {
+                    println!(
+                        "{:<30} {:<10} {:<12} {}",
+                        status.id,
+                        status.license,
+                        if status.installed { "ready" } else { "missing" },
+                        status.path.as_deref().unwrap_or("")
+                    );
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }

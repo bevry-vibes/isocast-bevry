@@ -33,6 +33,10 @@ use isocast_protocol::plugin::{PluginAddParams, PluginChange, PluginTarget, Plug
 use isocast_protocol::project::{
     ListProjectsParams, ProjectRenamed, Projects, RenameProjectParams,
 };
+use isocast_protocol::speech::{
+    SpeechDiarization, SpeechDiarizeParams, SpeechSpeakParams, SpeechSpoken,
+    SpeechTranscribeParams, SpeechTranscription, SpeechTranslateParams, SpeechTranslation,
+};
 use isocast_protocol::stream::StreamService;
 use isocast_protocol::{CanvasId, Setup, Transition};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -1607,6 +1611,50 @@ impl Isocast {
     )]
     async fn get_status(&self) -> Result<Json<Status>, String> {
         self.call(Method::Status).await
+    }
+
+    #[tool(
+        description = "Transcribe a WAV file offline with native Whisper. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.",
+        annotations(read_only_hint = true)
+    )]
+    async fn speech_transcribe(
+        &self,
+        Parameters(Strict(params)): Parameters<Strict<SpeechTranscribeParams>>,
+    ) -> Result<Json<SpeechTranscription>, String> {
+        self.call(Method::SpeechTranscribe(params)).await
+    }
+
+    #[tool(
+        description = "Translate text offline between English and Indonesian with native OPUS-MT.",
+        annotations(read_only_hint = true)
+    )]
+    async fn speech_translate(
+        &self,
+        Parameters(Strict(params)): Parameters<Strict<SpeechTranslateParams>>,
+    ) -> Result<Json<SpeechTranslation>, String> {
+        self.call(Method::SpeechTranslate(params)).await
+    }
+
+    #[tool(
+        description = "Synthesize speech offline with ArboTTS (voice nina or omar) into a 48 kHz mono WAV file.",
+        annotations(read_only_hint = false)
+    )]
+    async fn speech_speak(
+        &self,
+        Parameters(Strict(params)): Parameters<Strict<SpeechSpeakParams>>,
+    ) -> Result<Json<SpeechSpoken>, String> {
+        self.call(Method::SpeechSpeak(params)).await
+    }
+
+    #[tool(
+        description = "Diarize a WAV file offline: VAD slices utterances, ECAPA ONNX embeddings cluster speakers online, and Whisper transcribes each utterance.",
+        annotations(read_only_hint = true)
+    )]
+    async fn speech_diarize(
+        &self,
+        Parameters(Strict(params)): Parameters<Strict<SpeechDiarizeParams>>,
+    ) -> Result<Json<SpeechDiarization>, String> {
+        self.call(Method::SpeechDiarize(params)).await
     }
 
     #[tool(

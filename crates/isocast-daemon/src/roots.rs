@@ -835,6 +835,15 @@ impl Daemon {
             }
             Method::BugReport(params) => resolve_opt("params.out", &mut params.out, Access::Write),
             Method::FilesList(params) => resolve_buf("params.path", &mut params.path, Access::Read),
+            Method::SpeechTranscribe(params) => {
+                resolve_buf("params.path", &mut params.path, Access::Read)
+            }
+            Method::SpeechDiarize(params) => {
+                resolve_buf("params.path", &mut params.path, Access::Read)
+            }
+            Method::SpeechSpeak(params) => {
+                resolve_buf("params.output", &mut params.output, Access::Write)
+            }
             Method::Doctor(params) => {
                 resolve_opt("params.folder", &mut params.folder, Access::Write)?;
                 match &params.setup {

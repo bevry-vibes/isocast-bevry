@@ -3443,6 +3443,7 @@ dependencies = [
  "isocast-platform-windows",
  "isocast-protocol",
  "isocast-remote",
+ "isocast-speech",
  "isocast-surfaces",
  "libc",
  "opus2",
