@@ -17,6 +17,24 @@ filters = [
   { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
 ]
 
+[[sources.audio_filters]]
+id = "captions"
+kind = "subtitles"
+source_language = "en"
+target_language = "id"
+embed_container = true
+embed_file = true
+
+[[sources.audio_filters]]
+id = "dub"
+kind = "dubbing"
+source_language = "en"
+target_language = "id"
+tts_engine = "arbo"
+voice = "nina"
+separate_track = true
+replace_original = false
+
 [[sources]]
 id = "full-reading"
 kind = "media"
@@ -28,6 +46,34 @@ filters = [
   { id = "matte", kind = "matte", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
   { id = "face", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
 ]
+
+[[sources]]
+id = "caption-en"
+kind = "subtitles"
+source = "reading"
+filter = "captions"
+language = "en"
+size = 32.0
+weight = 400
+align = "center"
+padding = 8
+background = "#000000b0"
+width = 1100
+height = 64
+
+[[sources]]
+id = "caption-id"
+kind = "subtitles"
+source = "reading"
+filter = "captions"
+language = "id"
+size = 32.0
+weight = 400
+align = "center"
+padding = 8
+background = "#000000b0"
+width = 1100
+height = 64
 
 [[sources]]
 id = "background"
@@ -54,13 +100,6 @@ filters = [
   { id = "avatar-circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
 ]
 
-[[sources]]
-id = "dub"
-kind = "media"
-files = ["../../samples/expected/genesis-id-dub-48k.wav"]
-loop = false
-audio = { muted = true }
-
 [[scenes]]
 id = "floating"
 name = "Floating Face Circle"
@@ -69,8 +108,8 @@ items = [
   { id = "ring-bubble", source = "ring-bubble", rect = { x = 1210, y = 380, width = 700, height = 700 } },
   { id = "speaker-circle", source = "reading", rect = { x = 1300, y = 470, width = 520, height = 520 }, fit = "cover" },
   { id = "avatar-fallback", source = "avatar", visible = false, rect = { x = 1300, y = 470, width = 520, height = 520 }, fit = "cover" },
-  { id = "caption-en", rect = { x = 80, y = 820, width = 1100, height = 64 }, content = { kind = "text", data = "caption.en", size = 32 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-id", rect = { x = 80, y = 896, width = 1100, height = 64 }, content = { kind = "text", data = "caption.id", size = 32 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-en-item", source = "caption-en", rect = { x = 80, y = 820, width = 1100, height = 64 }, fit = "scale_down" },
+  { id = "caption-id-item", source = "caption-id", rect = { x = 80, y = 896, width = 1100, height = 64 }, fit = "scale_down" },
 ]
 
 [[scenes]]
@@ -79,8 +118,8 @@ name = "Full Video with Background Removal"
 items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
   { id = "full-video", source = "full-reading", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
-  { id = "caption-en", rect = { x = 80, y = 820, width = 1760, height = 64 }, content = { kind = "text", data = "caption.en", size = 32 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-id", rect = { x = 80, y = 896, width = 1760, height = 64 }, content = { kind = "text", data = "caption.id", size = 32 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-en-item", source = "caption-en", rect = { x = 80, y = 820, width = 1760, height = 64 }, fit = "scale_down" },
+  { id = "caption-id-item", source = "caption-id", rect = { x = 80, y = 896, width = 1760, height = 64 }, fit = "scale_down" },
 ]
 
 [recording]
@@ -89,11 +128,10 @@ folder = "~/Movies/Isocast"
 [recording.program]
 filename = "{date} {time} floating"
 encoder = { codec = "h264", quality = 70 }
-audio = ["reading", "dub"]
+audio = ["reading"]
 
 [recording.iso]
 enabled = true
 sources = ["reading", "background"]
 filename = "{SOURCE}-track"
 encoder = { codec = "h264", quality = 70 }
-source_audio = { reading = ["reading"] }

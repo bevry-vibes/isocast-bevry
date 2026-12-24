@@ -18,6 +18,23 @@ filters = [
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
+[[sources.audio_filters]]
+id = "captions"
+kind = "subtitles"
+source_language = "en"
+target_language = "id"
+embed_container = true
+embed_file = true
+
+[[sources.audio_filters]]
+id = "dub"
+kind = "dubbing"
+source_language = "en"
+target_language = "id"
+voice = "nina"
+separate_track = true
+replace_original = false
+
 [[sources]]
 id = "speaker-b"
 kind = "media"
@@ -29,6 +46,23 @@ filters = [
   { id = "circle", kind = "shape_mask", shape = "circle", width = 1.0, height = 1.0 },
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
+
+[[sources.audio_filters]]
+id = "captions"
+kind = "subtitles"
+source_language = "en"
+target_language = "id"
+embed_container = true
+embed_file = true
+
+[[sources.audio_filters]]
+id = "dub"
+kind = "dubbing"
+source_language = "en"
+target_language = "id"
+voice = "omar"
+separate_track = true
+replace_original = false
 
 [[sources]]
 id = "full-a"
@@ -94,18 +128,56 @@ filters = [
 ]
 
 [[sources]]
-id = "dub-a"
-kind = "media"
-files = ["../../samples/expected/genesis-id-dub-48k.wav"]
-loop = false
-audio = { muted = true }
+id = "caption-a-en"
+kind = "subtitles"
+source = "speaker-a"
+filter = "captions"
+language = "en"
+size = 30.0
+align = "center"
+padding = 8
+background = "#000000b0"
+width = 800
+height = 64
 
 [[sources]]
-id = "dub-b"
-kind = "media"
-files = ["../../samples/expected/genesis-1-1-id-48k.wav"]
-loop = false
-audio = { muted = true }
+id = "caption-a-id"
+kind = "subtitles"
+source = "speaker-a"
+filter = "captions"
+language = "id"
+size = 30.0
+align = "center"
+padding = 8
+background = "#000000b0"
+width = 800
+height = 64
+
+[[sources]]
+id = "caption-b-en"
+kind = "subtitles"
+source = "speaker-b"
+filter = "captions"
+language = "en"
+size = 30.0
+align = "center"
+padding = 8
+background = "#000000b0"
+width = 800
+height = 64
+
+[[sources]]
+id = "caption-b-id"
+kind = "subtitles"
+source = "speaker-b"
+filter = "captions"
+language = "id"
+size = 30.0
+align = "center"
+padding = 8
+background = "#000000b0"
+width = 800
+height = 64
 
 [[scenes]]
 id = "multi"
@@ -118,10 +190,10 @@ items = [
   { id = "ring-b", source = "ring-b", rect = { x = 1140, y = 40, width = 600, height = 600 } },
   { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
   { id = "avatar-fallback-b", source = "avatar", visible = false, rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
-  { id = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-b-id", rect = { x = 1020, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-a-en-item", source = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, fit = "scale_down" },
+  { id = "caption-a-id-item", source = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, fit = "scale_down" },
+  { id = "caption-b-en-item", source = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, fit = "scale_down" },
+  { id = "caption-b-id-item", source = "caption-b-id", rect = { x = 1020, y = 876, width = 800, height = 64 }, fit = "scale_down" },
 ]
 
 [[scenes]]
@@ -131,10 +203,10 @@ items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
   { id = "full-video-a", source = "full-a", rect = { x = 60, y = 120, width = 880, height = 495 }, fit = "cover" },
   { id = "full-video-b", source = "full-b", rect = { x = 980, y = 120, width = 880, height = 495 }, fit = "cover" },
-  { id = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-b-id", rect = { x = 1020, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-a-en-item", source = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, fit = "scale_down" },
+  { id = "caption-a-id-item", source = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, fit = "scale_down" },
+  { id = "caption-b-en-item", source = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, fit = "scale_down" },
+  { id = "caption-b-id-item", source = "caption-b-id", rect = { x = 1020, y = 876, width = 800, height = 64 }, fit = "scale_down" },
 ]
 
 [recording]
@@ -143,10 +215,10 @@ folder = "~/Movies/Isocast"
 [recording.program]
 filename = "{date} {time} multi"
 encoder = { codec = "h264", quality = 70 }
-audio = ["speaker-a", "speaker-b", "dub-a", "dub-b"]
+audio = ["speaker-a", "speaker-b"]
 
 [recording.iso]
 enabled = true
 sources = ["speaker-a", "speaker-b"]
-filename = "{SOURCE}-iso"
+filename = "{SOURCE}-track"
 encoder = { codec = "h264", quality = 70 }

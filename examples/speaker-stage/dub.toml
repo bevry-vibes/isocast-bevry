@@ -10,17 +10,44 @@ fps = 30
 id = "reading"
 kind = "media"
 files = ["../../samples/genesis-reading-720p.m4v"]
+loop = true
+restart_on_activate = false
+
+[[sources.audio_filters]]
+id = "captions"
+kind = "subtitles"
+source_language = "en"
+target_language = "id"
+embed_file = true
+
+[[sources.audio_filters]]
+id = "dub"
+kind = "dubbing"
+source_language = "en"
+target_language = "id"
+voice = "nina"
+separate_track = true
+replace_original = true
 
 [[sources]]
-id = "dub"
-kind = "media"
-files = ["../../samples/expected/genesis-1-1-id.wav"]
+id = "caption-id"
+kind = "subtitles"
+source = "reading"
+filter = "captions"
+language = "id"
+size = 30.0
+align = "center"
+padding = 8
+background = "#000000b0"
+width = 1000
+height = 64
 
 [[scenes]]
 id = "main"
-name = "Reading with Dub Track"
+name = "Reading with Dubbing Filter"
 items = [
   { source = "reading", rect = { x = 0, y = 0, width = 1280, height = 720 } },
+  { id = "caption-id-item", source = "caption-id", rect = { x = 140, y = 610, width = 1000, height = 64 }, fit = "scale_down" },
 ]
 
 [recording]
@@ -32,8 +59,4 @@ encoder = { codec = "h264", quality = 70 }
 audio = ["reading"]
 
 [recording.iso]
-enabled = true
-sources = ["reading"]
-filename = "{SOURCE}-dub"
-encoder = { codec = "h264", quality = 70 }
-source_audio = { reading = ["dub"] }
+enabled = false

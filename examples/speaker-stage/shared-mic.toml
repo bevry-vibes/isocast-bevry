@@ -39,6 +39,23 @@ files = ["../../samples/shared-mic-conversation.wav"]
 loop = true
 restart_on_activate = false
 
+[[sources.audio_filters]]
+id = "captions"
+kind = "subtitles"
+source_language = "id"
+target_language = "en"
+embed_container = true
+embed_file = true
+
+[[sources.audio_filters]]
+id = "dub"
+kind = "dubbing"
+source_language = "id"
+target_language = "en"
+voice = "nina"
+separate_track = true
+replace_original = false
+
 [[sources]]
 id = "background"
 kind = "color"
@@ -65,7 +82,6 @@ width = 600
 height = 600
 filters = [
   { id = "spectrum", kind = "spectrum", audio_source = "shared-mic", bars = 64, inner_radius = 0.74, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#8ef5c5", color_high = "#ffcf6c", opacity = 0.95 },
-  { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
 [[sources]]
@@ -77,18 +93,30 @@ filters = [
 ]
 
 [[sources]]
-id = "dub-a"
-kind = "media"
-files = ["../../samples/expected/genesis-id-dub-48k.wav"]
-loop = false
-audio = { muted = true }
+id = "caption-id"
+kind = "subtitles"
+source = "shared-mic"
+filter = "captions"
+language = "id"
+size = 30.0
+align = "center"
+padding = 8
+background = "#000000b0"
+width = 1300
+height = 64
 
 [[sources]]
-id = "dub-b"
-kind = "media"
-files = ["../../samples/expected/genesis-1-1-id-48k.wav"]
-loop = false
-audio = { muted = true }
+id = "caption-en"
+kind = "subtitles"
+source = "shared-mic"
+filter = "captions"
+language = "en"
+size = 30.0
+align = "center"
+padding = 8
+background = "#000000b0"
+width = 1300
+height = 64
 
 [[scenes]]
 id = "multi"
@@ -101,10 +129,8 @@ items = [
   { id = "ring-b", source = "ring-b", rect = { x = 1140, y = 40, width = 600, height = 600 } },
   { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
   { id = "avatar-fallback-b", source = "avatar", visible = false, rect = { x = 1220, y = 120, width = 440, height = 440 }, fit = "cover" },
-  { id = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.a.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.en", size = 30 }, style = { background = "#000000b0", radius = 10 } },
-  { id = "caption-b-id", rect = { x = 1020, y = 876, width = 800, height = 64 }, content = { kind = "text", data = "caption.b.id", size = 30 }, style = { background = "#000000b0", radius = 10 } },
+  { id = "caption-id-item", source = "caption-id", rect = { x = 100, y = 800, width = 1300, height = 64 }, fit = "scale_down" },
+  { id = "caption-en-item", source = "caption-en", rect = { x = 100, y = 876, width = 1300, height = 64 }, fit = "scale_down" },
 ]
 
 [recording]
@@ -113,7 +139,7 @@ folder = "~/Movies/Isocast"
 [recording.program]
 filename = "{date} {time} shared-mic"
 encoder = { codec = "h264", quality = 70 }
-audio = ["shared-mic", "dub-a", "dub-b"]
+audio = ["shared-mic"]
 
 [recording.iso]
 enabled = false
