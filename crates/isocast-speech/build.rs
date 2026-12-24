@@ -18,9 +18,55 @@ fn find_file(dirs: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
     None
 }
 
+fn compile_ort_shim() {
+    println!("cargo:rerun-if-changed=src/ort_shim.c");
+    println!("cargo:rerun-if-changed=third_party/onnxruntime_c_api.h");
+    println!("cargo:rerun-if-changed=third_party/onnxruntime_ep_c_api.h");
+    println!("cargo:rerun-if-changed=third_party/onnxruntime_error_code.h");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let object = out.join("ort_shim.o");
+    let archive = out.join("libisocast_ort_shim.a");
+    let compiler = if cfg!(target_os = "macos") {
+        std::ffi::OsString::from("/usr/bin/cc")
+    } else {
+        std::env::var_os("CC").unwrap_or_else(|| "cc".into())
+    };
+    let status = Command::new(compiler)
+        .args([
+            "-O2",
+            "-fPIC",
+            "-c",
+            "src/ort_shim.c",
+            "-I",
+            "third_party",
+            "-o",
+        ])
+        .arg(&object)
+        .status();
+    if status.is_ok_and(|s| s.success())
+        && Command::new("ar")
+            .arg("crs")
+            .arg(&archive)
+            .arg(&object)
+            .status()
+            .is_ok_and(|s| s.success())
+    {
+        println!("cargo:rustc-link-search=native={}", out.display());
+        println!("cargo:rustc-link-lib=static=isocast_ort_shim");
+        if cfg!(target_os = "linux") {
+            println!("cargo:rustc-link-lib=dylib=dl");
+        }
+    } else {
+        println!(
+            "cargo:warning=could not compile the ONNX Runtime shim; native TTS/translation will be unavailable"
+        );
+    }
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(isocast_has_whisper)");
     println!("cargo::rustc-check-cfg=cfg(isocast_no_whisper)");
+    compile_ort_shim();
     println!("cargo:rerun-if-changed=src/whisper_shim.c");
     println!("cargo:rerun-if-env-changed=ISOCAST_WHISPER_INCLUDE");
     println!("cargo:rerun-if-env-changed=ISOCAST_WHISPER_LIB_DIR");
