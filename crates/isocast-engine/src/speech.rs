@@ -10,11 +10,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use isocast_protocol::{
-    AudioFilterKind, Dubbing, Setup, SpeechPipelineStatus, SpeechStatus, SubtitleCue,
+    AudioFilterKind, Dubbing, DubbingTts, Setup, SpeechPipelineStatus, SpeechStatus, SubtitleCue,
     SubtitleCueState, Subtitles, SubtitlesLanguage, SubtitlesTargetLanguage,
 };
 use isocast_speech::{
-    EnergyVad, ModelRegistry, VadConfig, VadEvent, WhisperAsr, clean_transcript, whisper_available,
+    ArboTts, ArboVoice, Direction, EnergyVad, ModelRegistry, OpusMt, VadConfig, VadEvent,
+    WhisperAsr, clean_transcript, whisper_available,
 };
 use parking_lot::{Condvar, Mutex};
 use serde_json::json;
@@ -370,6 +371,9 @@ struct Shared {
     registry: ModelRegistry,
     epoch: Arc<AtomicI64>,
     asr: Mutex<Option<(PathBuf, Arc<WhisperAsr>)>>,
+    translators: Mutex<HashMap<(String, String), Arc<OpusMt>>>,
+    tts: Mutex<Option<(ArboVoice, Arc<Mutex<ArboTts>>)>>,
+    dub: Arc<crate::dub::DubBus>,
     warnings: Mutex<Vec<String>>,
 }
 
@@ -406,6 +410,37 @@ impl Shared {
         *guard = Some((path, asr.clone()));
         asr
     }
+
+    fn arbo(&self, voice: ArboVoice) -> anyhow::Result<Arc<Mutex<ArboTts>>> {
+        let mut guard = self.tts.lock();
+        if let Some((loaded, tts)) = guard.as_ref()
+            && *loaded == voice
+        {
+            return Ok(tts.clone());
+        }
+        let tts = Arc::new(Mutex::new(ArboTts::load(voice, &self.registry)?));
+        *guard = Some((voice, tts.clone()));
+        Ok(tts)
+    }
+
+    fn translate(&self, source: &str, target: &str, text: &str) -> anyhow::Result<String> {
+        if source == target {
+            return Ok(text.to_string());
+        }
+        let direction = Direction::parse(source, target)?
+            .ok_or_else(|| anyhow::anyhow!("unsupported translation {source} -> {target}"))?;
+        let key = (source.to_string(), target.to_string());
+        let mut guard = self.translators.lock();
+        let model = if let Some(model) = guard.get(&key) {
+            model.clone()
+        } else {
+            let model = Arc::new(OpusMt::load(direction, &self.registry)?);
+            guard.insert(key, model.clone());
+            model
+        };
+        drop(guard);
+        model.translate(text)
+    }
 }
 
 struct WorkerHandle {
@@ -437,6 +472,7 @@ impl SpeechRuntime {
         cues: Arc<CueStore>,
         registry: ModelRegistry,
         epoch: Arc<AtomicI64>,
+        dub: Arc<crate::dub::DubBus>,
     ) -> Arc<Self> {
         Arc::new(Self {
             shared: Arc::new(Shared {
@@ -444,6 +480,9 @@ impl SpeechRuntime {
                 registry,
                 epoch,
                 asr: Mutex::new(None),
+                translators: Mutex::new(HashMap::new()),
+                tts: Mutex::new(None),
+                dub,
                 warnings: Mutex::new(Vec::new()),
             }),
             workers: Mutex::new(HashMap::new()),
@@ -463,6 +502,9 @@ impl SpeechRuntime {
         routes: &HashMap<String, (Arc<Routes<F>>, u32)>,
         from: crate::Time,
     ) {
+        self.shared
+            .dub
+            .sync_tracks(crate::dub::dubbing_tracks(setup));
         let configs = worker_configs(setup);
         let by_source: HashMap<String, WorkerConfig> = configs
             .iter()
@@ -577,22 +619,32 @@ impl SpeechRuntime {
                 } else {
                     "source audio is not running yet".to_string()
                 };
-                if pipeline.settings.target_language != SubtitlesTargetLanguage::None
-                    && !target_matches(
-                        pipeline.settings.source_language,
-                        pipeline.settings.target_language,
-                    )
+                let mut models = installed
+                    .then(|| vec![model_id.to_string()])
+                    .unwrap_or_default();
+                if let Some(target) = target_language(pipeline.settings.target_language)
+                    && target != pipeline.settings.source_language
                 {
-                    detail.push_str("; translation backend not available yet");
+                    if translation_models_ready(
+                        &self.shared.registry,
+                        pipeline.settings.source_language,
+                        target,
+                    ) {
+                        detail.push_str("; translating");
+                        if let Some(prefix) = opus_prefix(pipeline.settings.source_language, target)
+                        {
+                            models.push(prefix.to_string());
+                        }
+                    } else {
+                        detail.push_str("; waiting for OPUS-MT models");
+                    }
                 }
                 statuses.push(SpeechPipelineStatus {
                     source: config.source.clone(),
                     filter: pipeline.filter.clone(),
                     kind: "subtitles".into(),
                     enabled: true,
-                    models: installed
-                        .then(|| vec![model_id.to_string()])
-                        .unwrap_or_default(),
+                    models,
                     detail: Some(detail),
                 });
             }
@@ -602,24 +654,46 @@ impl SpeechRuntime {
                     .map(|spec| self.shared.registry.status(spec))
                     .ok();
                 let installed = model.as_ref().is_some_and(|m| m.installed);
+                let target = pipeline.settings.target_language;
+                let needs_translation = target != pipeline.settings.source_language;
+                let translation_ready = !needs_translation
+                    || translation_models_ready(
+                        &self.shared.registry,
+                        pipeline.settings.source_language,
+                        target,
+                    );
+                let arbo_ready = arbo_model_ready(&self.shared.registry, &pipeline.settings.voice);
                 let mut detail = if !installed {
                     format!("waiting for {}: not cached", model_id)
-                } else if running {
-                    "listening; dubbing synthesis pending".to_string()
-                } else {
+                } else if !running {
                     "source audio is not running yet".to_string()
+                } else if needs_translation && !translation_ready {
+                    "listening; waiting for OPUS-MT models".to_string()
+                } else if !arbo_ready {
+                    "listening; waiting for ArboTTS model".to_string()
+                } else {
+                    "listening; dubbing".to_string()
                 };
-                if pipeline.settings.target_language != pipeline.settings.source_language {
-                    detail.push_str("; translation backend not available yet");
+                if !arbo_ready {
+                    detail.push_str(" (ArboTTS weights not cached)");
+                }
+                let mut models = installed
+                    .then(|| vec![model_id.to_string()])
+                    .unwrap_or_default();
+                if translation_ready
+                    && let Some(prefix) = opus_prefix(pipeline.settings.source_language, target)
+                {
+                    models.push(prefix.to_string());
+                }
+                if arbo_ready && let Ok(voice) = ArboVoice::parse(&pipeline.settings.voice) {
+                    models.push(voice.id().to_string());
                 }
                 statuses.push(SpeechPipelineStatus {
                     source: config.source.clone(),
                     filter: pipeline.filter.clone(),
                     kind: "dubbing".into(),
                     enabled: true,
-                    models: installed
-                        .then(|| vec![model_id.to_string()])
-                        .unwrap_or_default(),
+                    models,
                     detail: Some(detail),
                 });
             }
@@ -651,12 +725,35 @@ impl Drop for SpeechRuntime {
     }
 }
 
-fn target_matches(source: SubtitlesLanguage, target: SubtitlesTargetLanguage) -> bool {
-    match target {
-        SubtitlesTargetLanguage::None => false,
-        SubtitlesTargetLanguage::English => source == SubtitlesLanguage::English,
-        SubtitlesTargetLanguage::Indonesian => source == SubtitlesLanguage::Indonesian,
+fn opus_prefix(source: SubtitlesLanguage, target: SubtitlesLanguage) -> Option<&'static str> {
+    match (source, target) {
+        (SubtitlesLanguage::English, SubtitlesLanguage::Indonesian) => Some("opus-mt-en-id"),
+        (SubtitlesLanguage::Indonesian, SubtitlesLanguage::English) => Some("opus-mt-id-en"),
+        _ => None,
     }
+}
+
+fn translation_models_ready(
+    registry: &ModelRegistry,
+    source: SubtitlesLanguage,
+    target: SubtitlesLanguage,
+) -> bool {
+    let Some(prefix) = opus_prefix(source, target) else {
+        return false;
+    };
+    ["encoder", "decoder", "tokenizer"].iter().all(|suffix| {
+        ModelRegistry::spec(&format!("{prefix}-{suffix}"))
+            .map(|spec| registry.status(spec).installed)
+            .unwrap_or(false)
+    })
+}
+
+fn arbo_model_ready(registry: &ModelRegistry, voice: &str) -> bool {
+    ArboVoice::parse(voice)
+        .ok()
+        .and_then(|voice| ModelRegistry::spec(voice.id()).ok())
+        .map(|spec| registry.status(spec).installed)
+        .unwrap_or(false)
 }
 
 fn target_language(target: SubtitlesTargetLanguage) -> Option<SubtitlesLanguage> {
@@ -733,6 +830,46 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                     SubtitleCueState::Final => (duration + 1_200).clamp(2_000, 6_000),
                 };
                 let start = start_ms.min(current_ms);
+                let mut translations: HashMap<
+                    (SubtitlesLanguage, SubtitlesLanguage),
+                    Option<String>,
+                > = HashMap::new();
+                let mut translate = |target: SubtitlesLanguage| -> Option<String> {
+                    if target == language {
+                        return Some(text.clone());
+                    }
+                    let key = (language, target);
+                    if let Some(cached) = translations.get(&key) {
+                        return cached.clone();
+                    }
+                    let result = match shared.translate(language.code(), target.code(), &text) {
+                        Ok(translated) => {
+                            let translated = clean_transcript(&translated);
+                            if translated.is_empty() {
+                                shared.warn(format!(
+                                    "speech: {} translation {} -> {} returned empty text",
+                                    config.source,
+                                    language.code(),
+                                    target.code()
+                                ));
+                                None
+                            } else {
+                                Some(translated)
+                            }
+                        }
+                        Err(err) => {
+                            shared.warn(format!(
+                                "speech: {} translation {} -> {}: {err:#}",
+                                config.source,
+                                language.code(),
+                                target.code()
+                            ));
+                            None
+                        }
+                    };
+                    translations.insert(key, result.clone());
+                    result
+                };
                 for pipeline in &config.subtitles {
                     if pipeline.settings.source_language != language {
                         continue;
@@ -751,31 +888,81 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                     );
                     if let Some(target) = target_language(pipeline.settings.target_language)
                         && target != language
+                        && let Some(translated) = translate(target)
                     {
-                        shared.warn(format!(
-                            "speech: {} ({}): translation to {} is not available yet",
-                            config.source,
-                            pipeline.filter,
-                            target.code()
-                        ));
+                        shared.cues.publish(
+                            SubtitleCue {
+                                source: config.source.clone(),
+                                filter: pipeline.filter.clone(),
+                                language: target,
+                                start_ms: start,
+                                end_ms: end_at + hold,
+                                text: translated,
+                                state,
+                            },
+                            current_ms,
+                        );
                     }
                 }
-                for pipeline in &config.dubbing {
-                    if pipeline.settings.source_language != language {
-                        continue;
-                    }
-                    if pipeline.settings.target_language != language {
-                        shared.warn(format!(
-                            "speech: {} ({}): translation to {} is not available yet",
-                            config.source,
-                            pipeline.filter,
-                            pipeline.settings.target_language.code()
-                        ));
-                    } else {
-                        shared.warn(format!(
-                            "speech: {} ({}): dubbing synthesis is not available yet",
-                            config.source, pipeline.filter
-                        ));
+                if state == SubtitleCueState::Final {
+                    for pipeline in &config.dubbing {
+                        if pipeline.settings.source_language != language {
+                            continue;
+                        }
+                        let target = pipeline.settings.target_language;
+                        let Some(dub_text) = translate(target) else {
+                            continue;
+                        };
+                        match pipeline.settings.tts_engine {
+                            DubbingTts::Arbo => {
+                                let voice = match ArboVoice::parse(&pipeline.settings.voice) {
+                                    Ok(voice) => voice,
+                                    Err(err) => {
+                                        shared.warn(format!(
+                                            "speech: {} ({}): {err}",
+                                            config.source, pipeline.filter
+                                        ));
+                                        continue;
+                                    }
+                                };
+                                match shared.arbo(voice) {
+                                    Ok(tts) => {
+                                        let synthesized = {
+                                            let mut tts = tts.lock();
+                                            tts.synthesize(&dub_text, 1.0)
+                                        };
+                                        match synthesized {
+                                            Ok(audio) if !audio.samples.is_empty() => {
+                                                let start_sample = ((current_ms + 40) as i64) * 48;
+                                                shared.dub.schedule(
+                                                    &crate::dub::dub_track_id(
+                                                        &config.source,
+                                                        &pipeline.filter,
+                                                    ),
+                                                    start_sample,
+                                                    audio.samples,
+                                                );
+                                            }
+                                            Ok(_) => {}
+                                            Err(err) => shared.warn(format!(
+                                                "speech: {} ({}): synthesis failed: {err:#}",
+                                                config.source, pipeline.filter
+                                            )),
+                                        }
+                                    }
+                                    Err(err) => shared.warn(format!(
+                                        "speech: {} ({}): ArboTTS unavailable: {err:#}",
+                                        config.source, pipeline.filter
+                                    )),
+                                }
+                            }
+                            DubbingTts::Say | DubbingTts::Siri => {
+                                shared.warn(format!(
+                                    "speech: {} ({}): optional macOS voice adapter is not available",
+                                    config.source, pipeline.filter
+                                ));
+                            }
+                        }
                     }
                 }
             }

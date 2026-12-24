@@ -3,7 +3,7 @@
 //! monitored only, and those only heard as sidechains), plus level meters.
 
 use parking_lot::Mutex;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -15,6 +15,7 @@ use super::engine::Routes;
 use super::{AUDIO_CHUNK, AUDIO_JITTER, Packet, SessionControl, Shared};
 use crate::audio_filter::{AudioChain, LiveAudioFilters};
 use crate::cover::Cover;
+use crate::dub::DubBus;
 use crate::spectrum::{Analyzer, SpectrumStore};
 use crate::transition::stinger_id;
 use crate::{Platform, SAMPLE_RATE, Time};
@@ -856,6 +857,8 @@ pub(super) struct Mixer<F> {
     spectrum: Option<Arc<SpectrumStore>>,
     /// Bands for the program mix.
     program_analyzer: Analyzer,
+    /// Native dub audio buses mixed into the program and separate tracks.
+    dubs: Option<Arc<DubBus>>,
 }
 
 impl<F: Clone> Mixer<F> {
@@ -883,7 +886,14 @@ impl<F: Clone> Mixer<F> {
             filters: None,
             spectrum: None,
             program_analyzer: Analyzer::default(),
+            dubs: None,
         }
+    }
+
+    /// Mix scheduled native dub audio into this program and emit separate
+    /// dub track blocks.
+    pub(super) fn set_dubs(&mut self, dubs: Arc<DubBus>) {
+        self.dubs = Some(dubs);
     }
 
     /// Publish live FFT bands for sources and the program mix.
@@ -1108,7 +1118,7 @@ impl<F: Clone> Mixer<F> {
                 }
                 let cover = self.gate(pts);
                 let want_vod = control.is_some_and(|c| c.vod_outputs.load(Ordering::Acquire) != 0);
-                let (mut samples, mut vod) = self.mix_tracks(out, count, want_vod);
+                let (mut samples, mut vod, dubs) = self.mix_tracks(out, count, want_vod);
                 {
                     let mut stinger = plan.stinger.lock();
                     if let Some(vod) = &mut vod {
@@ -1124,6 +1134,7 @@ impl<F: Clone> Mixer<F> {
                 let vod = want_vod.then(|| vod.map_or_else(|| samples.clone(), Arc::from));
                 for outputs in &plan.outputs {
                     if now < due + MIX_DELAY {
+                        outputs.audio_dubs(&dubs, pts, Some(true), cover);
                         if outputs.audio_recordings(&samples, pts) {
                             pending.push_back((
                                 due + MIX_DELAY,
@@ -1136,6 +1147,7 @@ impl<F: Clone> Mixer<F> {
                         }
                     } else {
                         outputs.audio_to(&samples, vod.as_ref(), pts, None, cover, None);
+                        outputs.audio_dubs(&dubs, pts, None, cover);
                     }
                 }
                 out += count as i64;
@@ -1287,18 +1299,24 @@ impl<F: Clone> Mixer<F> {
         at: i64,
         count: usize,
         want_vod: bool,
-    ) -> (Vec<f32>, Option<Vec<f32>>) {
+    ) -> (Vec<f32>, Option<Vec<f32>>, BTreeMap<usize, Arc<[f32]>>) {
         self.filter(at, count);
         let mut mixed = vec![0.0f32; count * 2];
         let mut vod = None;
         let store = self.spectrum.clone();
+        let dubs_bus = self.dubs.clone();
         for input in &mut self.inputs {
             // Sources monitored only, or only heard as sidechains, are not
-            // mixed.
-            let gains = match input.mixed && !input.off_air && input.settings.in_program() {
-                true => input.settings.gains(self.law),
-                false => [0.0; 2],
-            };
+            // mixed. A dubbing filter replacing original dialogue mutes its
+            // source from the program while the dub track plays.
+            let replaced = dubs_bus
+                .as_ref()
+                .is_some_and(|dubs| dubs.replace_original(&input.id));
+            let gains =
+                match input.mixed && !input.off_air && input.settings.in_program() && !replaced {
+                    true => input.settings.gains(self.law),
+                    false => [0.0; 2],
+                };
             if gains != [0.0; 2] {
                 let archive = if want_vod && input.settings.leave_out_of_vod {
                     vod.get_or_insert_with(|| mixed.clone());
@@ -1365,9 +1383,25 @@ impl<F: Clone> Mixer<F> {
                 .map(|frame| (frame[0] + frame[1]) * 0.5);
             self.program_analyzer.push(mono, store, "program");
         }
+        let dub_tracks = if let Some(dubs) = &dubs_bus {
+            let tracks = dubs.process(at, count);
+            for samples in tracks.values() {
+                for (dst, src) in mixed.iter_mut().zip(samples.iter()) {
+                    *dst += *src;
+                }
+                if let Some(vod) = &mut vod {
+                    for (dst, src) in vod.iter_mut().zip(samples.iter()) {
+                        *dst += *src;
+                    }
+                }
+            }
+            tracks
+        } else {
+            BTreeMap::new()
+        };
         self.inputs
             .retain(|input| input.track.is_some() || !input.frames.is_empty());
-        (mixed, vod)
+        (mixed, vod, dub_tracks)
     }
 
     /// Run every input's filters on its `count` frames from session sample
@@ -1442,7 +1476,7 @@ mod tests {
         mix.inputs[0].push(&[0.5; 480], 0); // stale pre-roll
         let mut live = mix.mix(0, 960);
         mix.inputs[0].push(&[0.5; 1200], 1050);
-        let (joined, archive) = mix.mix_tracks(960, 480, true);
+        let (joined, archive, _) = mix.mix_tracks(960, 480, true);
         assert_eq!(
             archive.unwrap()[..],
             music[960..1440]
@@ -1610,7 +1644,7 @@ mod tests {
             // reuses the live PCM; switching it on needs no DSP restart.
             mix.inputs[0].settings.leave_out_of_vod = block != 7;
             mix.inputs[2].off_air = block >= 6;
-            let (live, vod) = mix.mix_tracks(block * 480, 480, true);
+            let (live, vod, _) = mix.mix_tracks(block * 480, 480, true);
             if block == 7 {
                 assert!(vod.is_none());
                 assert!((0.25..0.27).contains(&live[959]));
@@ -2420,5 +2454,52 @@ mod tests {
         // Clean buffer is untouched and reports false.
         let mut clean: Arc<[f32]> = Arc::from([0.25, -0.25, 15.0, -15.0]);
         assert!(!sanitize_source_samples(&mut clean));
+    }
+
+    #[test]
+    fn native_dub_tracks_mix_into_program_replace_source_and_emit_a_separate_track() {
+        use crate::dub::{DubBus, DubTrackSpec};
+        use isocast_protocol::DubbingTts;
+
+        let bus = DubBus::new();
+        let spec = DubTrackSpec {
+            index: 1,
+            id: "dub:mic:dub".into(),
+            source: "mic".into(),
+            filter: "dub".into(),
+            source_language: "en".into(),
+            target_language: "en".into(),
+            tts_engine: DubbingTts::Arbo,
+            voice: "nina".into(),
+            separate_track: true,
+            replace_original: true,
+        };
+        bus.sync_tracks(vec![spec.clone()]);
+        bus.schedule("dub:mic:dub", 0, vec![0.5; 480]);
+        let mut mix = mixer(vec![("mic".into(), 1, AudioSettings::default())]);
+        mix.inputs[0].push(&[0.25; 480], 0);
+        mix.set_dubs(bus.clone());
+        let (live, _, dubs) = mix.mix_tracks(0, 480, false);
+        assert!(
+            (live[0] - 0.5).abs() < 1e-6,
+            "original replaced: {}",
+            live[0]
+        );
+        assert_eq!(dubs.get(&1).expect("separate dub track")[0], 0.5);
+
+        let bus = DubBus::new();
+        let mut spec = spec;
+        spec.replace_original = false;
+        bus.sync_tracks(vec![spec]);
+        bus.schedule("dub:mic:dub", 0, vec![0.5; 480]);
+        let mut mix = mixer(vec![("mic".into(), 1, AudioSettings::default())]);
+        mix.inputs[0].push(&[0.25; 480], 0);
+        mix.set_dubs(bus);
+        let (live, _, _) = mix.mix_tracks(0, 480, false);
+        assert!(
+            (live[0] - 0.75).abs() < 1e-6,
+            "original plus dub: {}",
+            live[0]
+        );
     }
 }

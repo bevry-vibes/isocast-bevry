@@ -1467,16 +1467,26 @@ impl Take {
 fn plan_take(setup: &Setup, formats: &Formats, folder: &Path, number: u32) -> Result<TakePlan> {
     let iso = &setup.recording.iso;
     let program = &setup.recording.program;
-    // The program has one track: the stereo mix of its audio sources.
-    let program_audio: Vec<String> = if program.audio.is_empty() && !formats.stinger_audio {
-        Vec::new()
-    } else {
-        vec![PROGRAM.to_string()]
-    };
+    // The program recording carries the main stereo mix and any separate
+    // native dub audio track(s) enabled by dubbing filters.
+    let dub_tracks = crate::dub::dubbing_tracks(setup);
+    let separate_dubs: Vec<&crate::dub::DubTrackSpec> = dub_tracks
+        .iter()
+        .filter(|track| track.separate_track)
+        .collect();
+    let program_audio: Vec<String> =
+        if program.audio.is_empty() && !formats.stinger_audio && separate_dubs.is_empty() {
+            Vec::new()
+        } else {
+            let mut tracks = vec![PROGRAM.to_string()];
+            tracks.extend(separate_dubs.iter().map(|track| track.id.clone()));
+            tracks
+        };
     let audio_tracks = |ids: &[String]| -> Vec<AudioTrackSpec> {
         ids.iter()
             .map(|id| match id.as_str() {
                 PROGRAM => AudioTrackSpec { channels: 2 },
+                id if id.starts_with("dub:") => AudioTrackSpec { channels: 2 },
                 id => AudioTrackSpec {
                     channels: formats.audio[id],
                 },

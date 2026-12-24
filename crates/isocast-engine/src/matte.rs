@@ -1,14 +1,12 @@
 //! Human matting for the native matte filter.
 //!
-//! The default backend is MODNet (Apache-2.0) through a persistent ONNX
-//! Runtime helper for realtime 30 fps matting, with a tract fallback.
-//! PP-HumanSeg (Apache-2.0, OpenCV Zoo) through tract remains available as
-//! a legacy backend. The compositor sends small frames and uploads the
-//! newest soft alpha mask to a GPU texture.
+//! The default backend is MODNet (Apache-2.0) through the in-process tract
+//! ONNX runtime (pure Rust, no Python helper). PP-HumanSeg (Apache-2.0,
+//! OpenCV Zoo) through tract remains available as a legacy backend. The
+//! compositor sends small frames and uploads the newest soft alpha mask to
+//! a GPU texture.
 
-use std::io::{Cursor, Read, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -32,7 +30,6 @@ pub const MODNET_HEIGHT: usize = 192;
 pub const MODNET_CONTENT_Y: usize = 6;
 /// Height of the 16:9 content inside the letterboxed 320x192 capture.
 pub const MODNET_CONTENT_H: usize = 180;
-const MODNET_SCRIPT: &str = include_str!("../../../sidecar/apple/modnet_onnx_service.py");
 
 /// Latest soft alpha mask from the worker.
 pub struct MatteMask {
@@ -46,45 +43,15 @@ enum Worker {
 }
 
 struct ModNetWorker {
-    python: Option<ModnetPyService>,
     tract: Option<Box<dyn Runnable>>,
 }
 
 impl ModNetWorker {
     fn new() -> Self {
-        match ModnetPyService::spawn() {
-            Ok(service) => Self {
-                python: Some(service),
-                tract: None,
-            },
-            Err(err) => {
-                isocast_diagnostics::diagnostic!(
-                    "warn";
-                    "isocastd: MODNet ONNX Runtime helper unavailable ({err}); using tract fallback"
-                );
-                Self {
-                    python: None,
-                    tract: None,
-                }
-            }
-        }
+        Self { tract: None }
     }
 
     fn infer(&mut self, bgra: &[u8]) -> Option<Vec<f32>> {
-        if let Some(service) = self.python.as_mut() {
-            match service.infer(bgra) {
-                Some(mask) => {
-                    return Some(mask.into_iter().map(|v| f32::from(v) / 255.0).collect());
-                }
-                None => {
-                    isocast_diagnostics::diagnostic!(
-                        "warn";
-                        "isocastd: MODNet ONNX Runtime helper failed; using tract fallback"
-                    );
-                    self.python = None;
-                }
-            }
-        }
         if self.tract.is_none() {
             self.tract = load_modnet()
                 .ok()
@@ -92,168 +59,6 @@ impl ModNetWorker {
         }
         infer_modnet(self.tract.as_deref_mut()?, bgra)
     }
-}
-
-struct ModnetPyService {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: ChildStdout,
-    uv: PathBuf,
-    script: PathBuf,
-    model: PathBuf,
-}
-
-impl ModnetPyService {
-    fn spawn() -> Result<Self, String> {
-        let uv = find_uv().ok_or_else(|| "uv was not found".to_string())?;
-        let script = cache_file("isocast-modnet-service", MODNET_SCRIPT.as_bytes())
-            .map_err(|err| err.to_string())?;
-        let model =
-            cache_file("isocast-modnet-model", MODNET_MODEL).map_err(|err| err.to_string())?;
-        Self::with_files(uv, script, model)
-    }
-
-    fn with_files(uv: PathBuf, script: PathBuf, model: PathBuf) -> Result<Self, String> {
-        let mut child = Command::new(&uv)
-            .args([
-                "run",
-                "--quiet",
-                "--no-project",
-                "--with",
-                "onnxruntime",
-                "--with",
-                "numpy",
-                "python",
-            ])
-            .arg(&script)
-            .arg(&model)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|err| format!("could not start uv: {err}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "MODNet helper stdin".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "MODNet helper stdout".to_string())?;
-        Ok(Self {
-            child,
-            stdin,
-            stdout,
-            uv,
-            script,
-            model,
-        })
-    }
-
-    fn restart(&mut self) -> Result<(), String> {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        *self = Self::with_files(self.uv.clone(), self.script.clone(), self.model.clone())?;
-        Ok(())
-    }
-
-    fn infer(&mut self, bgra: &[u8]) -> Option<Vec<u8>> {
-        let needed = MODNET_WIDTH * MODNET_HEIGHT * 4;
-        if bgra.len() < needed {
-            return None;
-        }
-        for attempt in 0..2 {
-            let result = (|| -> std::io::Result<Vec<u8>> {
-                self.stdin.write_all(&bgra[..needed])?;
-                self.stdin.flush()?;
-                let mut mask = vec![0u8; MASK_SIZE * MASK_SIZE];
-                self.stdout.read_exact(&mut mask)?;
-                Ok(mask)
-            })();
-            match result {
-                Ok(mask) => return Some(mask),
-                Err(err) if attempt == 0 => {
-                    isocast_diagnostics::diagnostic!(
-                        "warn";
-                        "isocastd: MODNet helper failed ({err}); restarting"
-                    );
-                    if let Err(restart) = self.restart() {
-                        isocast_diagnostics::diagnostic!(
-                            "warn";
-                            "isocastd: could not restart MODNet helper: {restart}"
-                        );
-                        return None;
-                    }
-                }
-                Err(err) => {
-                    isocast_diagnostics::diagnostic!(
-                        "warn";
-                        "isocastd: MODNet helper failed again: {err}"
-                    );
-                    return None;
-                }
-            }
-        }
-        None
-    }
-}
-
-impl Drop for ModnetPyService {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn find_uv() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("ISOCAST_UV") {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    let names = ["uv", "/opt/homebrew/bin/uv", "/usr/local/bin/uv"];
-    for name in names {
-        if name.contains('/') {
-            if PathBuf::from(name).is_file() {
-                return Some(PathBuf::from(name));
-            }
-        } else if Command::new(name)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-        {
-            return Some(PathBuf::from(name));
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        for suffix in [".local/bin/uv", ".cargo/bin/uv"] {
-            let path = PathBuf::from(&home).join(suffix);
-            if path.is_file() {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-fn cache_file(prefix: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    let hash = bytes.iter().fold(2166136261u32, |hash, byte| {
-        (hash ^ u32::from(*byte)).wrapping_mul(16777619)
-    });
-    let extension = if prefix.contains("service") {
-        "py"
-    } else {
-        "onnx"
-    };
-    let path = std::env::temp_dir().join(format!("{prefix}-{hash:08x}.{extension}"));
-    let current_size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-    if current_size != bytes.len() as u64 {
-        std::fs::write(&path, bytes)?;
-    }
-    Ok(path)
 }
 
 impl Worker {
@@ -479,7 +284,6 @@ fn infer(model: &mut (impl Runnable + ?Sized), bgra: &[u8]) -> Option<Vec<f32>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     fn avatar_bgra(width: usize, height: usize) -> Vec<u8> {
         let image = image::load_from_memory(include_bytes!("../../../samples/avatar.jpeg"))
@@ -512,26 +316,6 @@ mod tests {
         println!("center {center} corner {corner}");
         assert!(center > 0.8, "center alpha {center}");
         assert!(corner < 0.2, "corner alpha {corner}");
-    }
-
-    #[test]
-    #[ignore]
-    fn modnet_python_service_segments_the_avatar() {
-        let mut service = ModnetPyService::spawn().expect("MODNet Python helper starts");
-        let bgra = avatar_bgra(MODNET_WIDTH, MODNET_HEIGHT);
-        let started = Instant::now();
-        let mask = service.infer(&bgra).expect("first mask");
-        let cold_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let started = Instant::now();
-        let mask = service.infer(&bgra).map(|_| mask).expect("second mask");
-        let warm_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let center = mask[(MASK_SIZE / 2) * MASK_SIZE + MASK_SIZE / 2];
-        let corner = mask[0];
-        println!(
-            "modnet python center {center} corner {corner} cold {cold_ms:.0}ms warm {warm_ms:.0}ms"
-        );
-        assert!(center > 200, "center alpha {center}");
-        assert!(corner < 52, "corner alpha {corner}");
     }
 
     #[test]

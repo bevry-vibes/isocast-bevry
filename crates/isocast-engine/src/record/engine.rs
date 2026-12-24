@@ -144,6 +144,8 @@ struct Route<F> {
     /// A file writer: raw ISO on a source, program recording on a mix.
     /// Neither a mixer input nor a live tap, even with a sync channel.
     recording_audio: bool,
+    /// For a separate dub track route, which DubBus track feeds it.
+    dub_index: Option<usize>,
 }
 
 impl<F> Default for Routes<F> {
@@ -234,7 +236,15 @@ impl<F: Clone> Routes<F> {
         missed: Option<Arc<AtomicU64>>,
         recording_audio: bool,
     ) -> u64 {
-        self.add_audio_route(output, track, from, filter, (missed, None), recording_audio)
+        self.add_audio_route(
+            output,
+            track,
+            from,
+            filter,
+            (missed, None),
+            recording_audio,
+            None,
+        )
     }
 
     fn add_audio_route(
@@ -245,6 +255,7 @@ impl<F: Clone> Routes<F> {
         filter: Option<AudioStage>,
         (missed, gap): (Option<Arc<AtomicU64>>, Option<source::GapCallback>),
         recording_audio: bool,
+        dub_index: Option<usize>,
     ) -> u64 {
         let key = self.next.fetch_add(1, Ordering::Relaxed);
         self.list.lock().push(Route {
@@ -256,6 +267,7 @@ impl<F: Clone> Routes<F> {
             missed,
             gap,
             recording_audio,
+            dub_index,
         });
         key
     }
@@ -297,6 +309,27 @@ impl<F: Clone> Routes<F> {
             filter,
             (plan.audio_timing[track].sparse.then_some(missed), Some(gap)),
             true,
+            None,
+        )
+    }
+
+    /// Add a recording route for a separate native dub track.
+    pub(super) fn add_file_dub_audio(
+        &self,
+        output: super::tap::Sender<F>,
+        track: usize,
+        dub_index: usize,
+        from: Time,
+        missed: Arc<AtomicU64>,
+    ) -> u64 {
+        self.add_audio_route(
+            output.into(),
+            track,
+            from,
+            None,
+            (Some(missed), None),
+            true,
+            Some(dub_index),
         )
     }
 
@@ -344,6 +377,7 @@ impl<F: Clone> Routes<F> {
             None,
             (None, gap),
             false,
+            None,
         )
     }
 
@@ -417,6 +451,9 @@ impl<F: Clone> Routes<F> {
     ) -> bool {
         let mut live = false;
         for route in self.list.lock().iter_mut() {
+            if route.dub_index.is_some() {
+                continue;
+            }
             live |= !route.recording_audio;
             if recording.is_some_and(|recording| recording != route.recording_audio) {
                 continue;
@@ -457,6 +494,46 @@ impl<F: Clone> Routes<F> {
             }
         }
         live
+    }
+
+    /// Deliver one block of separate dub track audio to dub recording routes.
+    pub(crate) fn audio_dubs(
+        &self,
+        dubs: &std::collections::BTreeMap<usize, Arc<[f32]>>,
+        pts: Time,
+        recording: Option<bool>,
+        cover: u64,
+    ) {
+        if dubs.is_empty() {
+            return;
+        }
+        for route in self.list.lock().iter() {
+            let Some(dub_index) = route.dub_index else {
+                continue;
+            };
+            if recording.is_some_and(|recording| recording != route.recording_audio) {
+                continue;
+            }
+            let Some(samples) = dubs.get(&dub_index) else {
+                continue;
+            };
+            if pts + AUDIO_LEAD < route.from {
+                continue;
+            }
+            let packet = Packet::Audio {
+                cover,
+                mic_cut: None,
+                track: route.track,
+                samples: samples.clone(),
+                vod: None,
+                pts,
+            };
+            if let (Err(TrySendError::Full(_)), Some(missed)) =
+                (route.output.try_send(packet), &route.missed)
+            {
+                missed.fetch_add(1, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -793,10 +870,10 @@ struct Inner<P: Platform> {
     audio_stop_changes: AtomicU64,
     /// Measured write speeds by folder, and when.
     speeds: Mutex<HashMap<PathBuf, (Time, f64)>>,
-    /// Timed subtitle cues and the caption data keys derived from them.
-    cues: Arc<crate::speech::CueStore>,
     /// Native speech workers, source taps and status.
     speech: Arc<crate::speech::SpeechRuntime>,
+    /// Scheduled native dub audio tracks.
+    dub: Arc<crate::dub::DubBus>,
 }
 
 /// The most extra canvases an engine makes outputs for in its life (a
@@ -1390,10 +1467,12 @@ impl<P: Platform> Engine<P> {
                 }
             });
         }
+        let dub = crate::dub::DubBus::new();
         let speech = crate::speech::SpeechRuntime::new(
             cues.clone(),
             isocast_speech::ModelRegistry::default(),
             cue_epoch.clone(),
+            dub.clone(),
         );
         let monitor = Arc::new(Monitor::new(
             &setup.audio.monitoring_device,
@@ -1448,8 +1527,8 @@ impl<P: Platform> Engine<P> {
             audio_stops: Mutex::new(None),
             audio_stop_changes: AtomicU64::new(0),
             speeds: Mutex::new(HashMap::new()),
-            cues,
             speech,
+            dub,
         });
         reconcile(&inner, setup);
 
@@ -2571,7 +2650,7 @@ impl<P: Platform> Engine<P> {
 
     /// Timed subtitle cues and the caption data keys derived from them.
     pub fn cues(&self) -> &Arc<crate::speech::CueStore> {
-        &self.inner.cues
+        self.inner.speech.cues()
     }
 
     /// Native speech model, pipeline and warning status.
@@ -4068,6 +4147,7 @@ fn ensure_mixer<P: Platform>(
             program.clone(),
         );
         mixer.set_filters(inner.control.audio_filters.clone());
+        mixer.set_dubs(inner.dub.clone());
         if canvas.is_main() {
             mixer.set_spectrum(inner.spectrum.clone());
         }
@@ -6567,6 +6647,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
     // Route the sources to the files.
     let mut receivers = Vec::new();
     let mut routes = Unroute(Vec::new());
+    let dub_tracks = crate::dub::dubbing_tracks(&setup);
     for plan in plans {
         let (tx, rx) = super::tap::recording(plan.audio.len());
         let missed_audio = Arc::new(AtomicU64::new(0));
@@ -6589,6 +6670,24 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             });
         }
         for (track, id) in plan.audio.iter().enumerate() {
+            if id.starts_with("dub:") {
+                let Some(spec) = dub_tracks.iter().find(|spec| spec.id == *id) else {
+                    continue;
+                };
+                if !spec.separate_track {
+                    continue;
+                }
+                let target = program_output(plan).program_audio.routes.clone();
+                let key = target.add_file_dub_audio(
+                    tx.clone(),
+                    track,
+                    spec.index,
+                    epoch,
+                    missed_audio.clone(),
+                );
+                routes.0.push((target, key));
+                continue;
+            }
             let reader = if id == PROGRAM {
                 Some(&program_output(plan).program_audio.routes)
             } else {

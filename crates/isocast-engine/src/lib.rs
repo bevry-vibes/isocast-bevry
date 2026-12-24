@@ -17,6 +17,7 @@ pub mod data;
 pub mod device_match;
 pub mod doctor;
 pub(crate) mod draw_list;
+pub mod dub;
 pub mod encoder_calibration;
 pub mod estimate;
 pub mod filter;
