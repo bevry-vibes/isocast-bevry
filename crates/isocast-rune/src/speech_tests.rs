@@ -274,3 +274,23 @@ fn subtitles_source_properties_select_pipeline_language_and_style() {
     desk.shows("Outline");
     desk.shows("Language");
 }
+
+#[test]
+fn active_speaker_focus_fields_are_shown_in_rune() {
+    let mut desk = Desk::sized((1280., 1400.));
+    desk.setup["sources"][0]["filters"] = json!([{
+        "id": "dim",
+        "kind": "color_correction",
+        "brightness": -0.18,
+        "focus_speaker": 1,
+        "focus_source": "mic"
+    }]);
+    desk.changed("camera");
+    desk.wait(1.);
+    desk.rt.update(|s, _| crate::properties::open(s, "camera"));
+    desk.settle();
+    desk.click("properties/tab/Filters");
+    desk.shows("Color correction");
+    desk.shows("Focus speaker");
+    desk.shows("Focus source");
+}

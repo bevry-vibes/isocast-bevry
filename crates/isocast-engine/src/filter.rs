@@ -663,6 +663,29 @@ enum Asset {
     },
 }
 
+/// Whether a focus-aware color correction applies now: focus filters run
+/// only while another diarized speaker slot is active, and are skipped when
+/// nobody speaks or this filter's own slot speaks.
+fn focus_applies(filter: &Filter, data: Option<&DataStore>) -> bool {
+    let FilterKind::ColorCorrection(settings) = &filter.kind else {
+        return true;
+    };
+    let Some(slot) = settings.focus_speaker else {
+        return true;
+    };
+    let Some(data) = data else {
+        return false;
+    };
+    let active = match &settings.focus_source {
+        Some(source) => data
+            .get(&format!("speaker.{source}.active"))
+            .and_then(|value| value.as_u64()),
+        None => data.get("speaker.active").and_then(|value| value.as_u64()),
+    }
+    .unwrap_or(0);
+    active != 0 && active != u64::from(slot)
+}
+
 impl Filters {
     /// Passes for targets of `format`. `over_time`: frames are drawn one
     /// after another (the program), so render delays hold pictures back;
@@ -1489,7 +1512,10 @@ impl Filters {
         filters: &[Filter],
         at: Time,
     ) -> GpuFrame {
-        if !filters.iter().any(|filter| filter.enabled) {
+        if !filters
+            .iter()
+            .any(|filter| filter.enabled && focus_applies(filter, self.data.as_deref()))
+        {
             return frame;
         }
         self.prepare_face_trackers(gpu, renderer, id, &frame, filters);
@@ -1550,12 +1576,13 @@ impl Filters {
         };
         let mut sizes = vec![size];
         let mut passes = Vec::new();
+        let data = self.data.clone();
         // The canvas a run of masks started from (for `combine`).
         let mut run: Option<usize> = None;
         for (index, filter) in filters
             .iter()
             .enumerate()
-            .filter(|(_, filter)| filter.enabled)
+            .filter(|(_, filter)| filter.enabled && focus_applies(filter, data.as_deref()))
         {
             let size = sizes[sizes.len() - 1];
             if let FilterKind::Shader(shader) = &filter.kind {
@@ -2040,6 +2067,9 @@ pub(crate) fn moving(filters: &[Filter]) -> bool {
                 FilterKind::ShapeMask(mask) => !mask.animations.is_empty(),
                 FilterKind::GradientMask(mask) => !mask.animations.is_empty(),
                 FilterKind::SourceMask(mask) => !mask.animations.is_empty(),
+                // Active-speaker focus changes which frames are dimmed even
+                // when their input picture stays still.
+                FilterKind::ColorCorrection(settings) => settings.focus_speaker.is_some(),
                 _ => false,
             }
     })
@@ -2841,6 +2871,50 @@ fn begin_vision_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_color_correction_applies_only_while_another_speaker_is_active() {
+        let filter: Filter = serde_json::from_value(serde_json::json!({
+            "kind": "color_correction",
+            "brightness": -0.2,
+            "focus_speaker": 1,
+            "focus_source": "shared-mic"
+        }))
+        .unwrap();
+        assert!(!focus_applies(&filter, None));
+        let data = DataStore::new();
+        assert!(!focus_applies(&filter, Some(&data)));
+        let mut values = std::collections::BTreeMap::new();
+        values.insert(
+            "speaker.shared-mic.active".to_string(),
+            serde_json::json!(1),
+        );
+        data.set(values, None).unwrap();
+        assert!(!focus_applies(&filter, Some(&data)));
+        let mut values = std::collections::BTreeMap::new();
+        values.insert(
+            "speaker.shared-mic.active".to_string(),
+            serde_json::json!(2),
+        );
+        data.set(values, None).unwrap();
+        assert!(focus_applies(&filter, Some(&data)));
+        let mut values = std::collections::BTreeMap::new();
+        values.insert(
+            "speaker.shared-mic.active".to_string(),
+            serde_json::json!(0),
+        );
+        data.set(values, None).unwrap();
+        assert!(!focus_applies(&filter, Some(&data)));
+        let global: Filter = serde_json::from_value(serde_json::json!({
+            "kind": "color_correction",
+            "focus_speaker": 2
+        }))
+        .unwrap();
+        let mut values = std::collections::BTreeMap::new();
+        values.insert("speaker.active".to_string(), serde_json::json!(1));
+        data.set(values, None).unwrap();
+        assert!(focus_applies(&global, Some(&data)));
+    }
 
     #[test]
     fn face_crop_preserves_the_source_aspect_and_stays_inside_the_frame() {

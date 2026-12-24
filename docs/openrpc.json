@@ -4157,6 +4157,23 @@
             "format": "float",
             "type": "number"
           },
+          "focus_source": {
+            "description": "The audio source whose live diarization selects the active speaker\nfor focus_speaker. Optional when the setup has one diarizing source.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "focus_speaker": {
+            "description": "Active-speaker dimming: this visual belongs to speaker slot N\n(1-based) from the diarized source in focus_source (or the setup's\nonly diarizing source). The filter applies only while another slot\nis speaking, and is skipped while slot N speaks or nobody speaks.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "gamma": {
             "default": 0.0,
             "description": "−3 to 3: above 0 lifts the midtones, below 0 darkens them.",
@@ -4216,6 +4233,23 @@
             "description": "−4 to 4: above 0 spreads colours away from middle grey, below 0\npulls them towards it.",
             "format": "float",
             "type": "number"
+          },
+          "focus_source": {
+            "description": "The audio source whose live diarization selects the active speaker\nfor focus_speaker. Optional when the setup has one diarizing source.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "focus_speaker": {
+            "description": "Active-speaker dimming: this visual belongs to speaker slot N\n(1-based) from the diarized source in focus_source (or the setup's\nonly diarizing source). The filter applies only while another slot\nis speaking, and is skipped while slot N speaks or nobody speaks.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "gamma": {
             "default": 0.0,

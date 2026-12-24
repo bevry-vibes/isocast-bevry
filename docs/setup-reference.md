@@ -907,6 +907,8 @@ Colour, brightness and opacity changes (OBS's Color Correction).
 | `color_add` | [Color](#color) | Added to every colour, lifting the dark ones; black leaves them. Default `"#000000"`. |
 | `color_multiply` | [Color](#color) | Every colour is multiplied by this, tinting the light ones; white leaves them as they are. Default `"#ffffff"`. |
 | `contrast` | number | −4 to 4: above 0 spreads colours away from middle grey, below 0 pulls them towards it. Default `0.0`. |
+| `focus_source` | string (optional) | The audio source whose live diarization selects the active speaker for focus_speaker. Optional when the setup has one diarizing source. |
+| `focus_speaker` | integer (optional) | Active-speaker dimming: this visual belongs to speaker slot N (1-based) from the diarized source in focus_source (or the setup's only diarizing source). The filter applies only while another slot is speaking, and is skipped while slot N speaks or nobody speaks. Max 255. |
 | `gamma` | number | −3 to 3: above 0 lifts the midtones, below 0 darkens them. Default `0.0`. |
 | `hue_shift` | number | −180 to 180 degrees around the colour wheel. Default `0.0`. |
 | `opacity` | number | 0 (invisible) to 1. Default `1.0`. |

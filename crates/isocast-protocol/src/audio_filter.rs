@@ -606,6 +606,15 @@ macro_rules! audio_filter_kinds {
                 }
             }
 
+            /// Whether this filter runs live speaker diarization.
+            pub fn diarizes(&self) -> bool {
+                match self {
+                    Self::Subtitles(settings) => settings.diarize,
+                    Self::Dubbing(settings) => settings.diarize,
+                    _ => false,
+                }
+            }
+
             /// The kind's own fields, as setups write them (none known for
             /// a plugin's).
             pub fn fields(&self) -> &'static [String] {

@@ -2835,6 +2835,8 @@ impl<'a, 'v> Importer<'a, 'v> {
                     opacity: opacity(),
                     color_multiply: obs_color(multiply, false),
                     color_add: obs_color(int(s, "color_add").unwrap_or(0), false),
+                    focus_speaker: None,
+                    focus_source: None,
                 })
             }
             "chroma_key_filter" => {

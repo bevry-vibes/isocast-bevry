@@ -101,6 +101,16 @@ pub struct ColorCorrection {
     /// Added to every colour, lifting the dark ones; black leaves them.
     #[serde(default = "black")]
     pub color_add: Color,
+    /// Active-speaker dimming: this visual belongs to speaker slot N
+    /// (1-based) from the diarized source in focus_source (or the setup's
+    /// only diarizing source). The filter applies only while another slot
+    /// is speaking, and is skipped while slot N speaks or nobody speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_speaker: Option<u8>,
+    /// The audio source whose live diarization selects the active speaker
+    /// for focus_speaker. Optional when the setup has one diarizing source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_source: Option<String>,
 }
 
 impl Default for ColorCorrection {
@@ -114,6 +124,8 @@ impl Default for ColorCorrection {
             opacity: 1.0,
             color_multiply: white(),
             color_add: black(),
+            focus_speaker: None,
+            focus_source: None,
         }
     }
 }
@@ -128,6 +140,27 @@ impl Check for ColorCorrection {
         within(issues, path, "opacity", self.opacity, 0.0, 1.0);
         color(issues, path, "color_multiply", &self.color_multiply);
         color(issues, path, "color_add", &self.color_add);
+        if let Some(slot) = self.focus_speaker {
+            if slot == 0 {
+                issues.add(
+                    format!("{path}.focus_speaker"),
+                    "focus_speaker is 1-based; use 1 or greater, or leave it out",
+                );
+            }
+        } else if self.focus_source.is_some() {
+            issues.add(
+                format!("{path}.focus_source"),
+                "focus_source needs focus_speaker; set the 1-based speaker slot this visual shows",
+            );
+        }
+        if let Some(source) = &self.focus_source
+            && !crate::is_valid_id(source)
+        {
+            issues.add(
+                format!("{path}.focus_source"),
+                format!("{source:?} must use lowercase letters, digits and dashes"),
+            );
+        }
     }
 }
 
@@ -1375,6 +1408,33 @@ mod tests {
             panic!("expected a spectrum filter");
         };
         assert_eq!(spectrum.audio_source, "program");
+    }
+
+    #[test]
+    fn color_correction_focus_fields_validate() {
+        let mut issues = Issues::default();
+        let good = ColorCorrection {
+            focus_speaker: Some(1),
+            focus_source: Some("shared-mic".into()),
+            ..Default::default()
+        };
+        good.check("f", &mut issues);
+        assert!(issues.0.is_empty(), "{:?}", issues.0);
+        let bad = ColorCorrection {
+            focus_speaker: Some(0),
+            focus_source: Some("Not Valid".into()),
+            ..Default::default()
+        };
+        bad.check("f", &mut issues);
+        assert!(issues.0.iter().any(|i| i.path == "f.focus_speaker"));
+        assert!(issues.0.iter().any(|i| i.path == "f.focus_source"));
+        let mut orphan = Issues::default();
+        ColorCorrection {
+            focus_source: Some("mic".into()),
+            ..Default::default()
+        }
+        .check("f", &mut orphan);
+        assert!(orphan.0.iter().any(|i| i.path == "f.focus_source"));
     }
 
     #[test]

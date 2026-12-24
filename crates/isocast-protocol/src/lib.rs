@@ -3204,6 +3204,56 @@ impl Setup {
         for (i, source) in self.sources.iter().enumerate() {
             audio_filter::check_chain(&format!("sources[{i}]"), source, &audio, &mut issues);
         }
+        let diarizing: Vec<&str> = self
+            .sources
+            .iter()
+            .filter(|source| {
+                source
+                    .audio_filters
+                    .iter()
+                    .any(|filter| filter.enabled && filter.kind.diarizes())
+            })
+            .map(|source| source.id.as_str())
+            .collect();
+        for (i, source) in self.sources.iter().enumerate() {
+            for (j, filter) in source.filters.iter().enumerate() {
+                let FilterKind::ColorCorrection(color) = &filter.kind else {
+                    continue;
+                };
+                if color.focus_speaker.is_none() {
+                    continue;
+                }
+                let path = format!("sources[{i}].filters[{j}]");
+                let focus = color
+                    .focus_source
+                    .as_deref()
+                    .or_else(|| (diarizing.len() == 1).then_some(diarizing[0]));
+                match focus {
+                    Some(id) if diarizing.contains(&id) => {}
+                    Some(id) if self.source(id).is_none() => issues.add(
+                        format!("{path}.focus_source"),
+                        format!("source {id:?} does not exist; choose a source with diarization enabled"),
+                    ),
+                    Some(id) => issues.add(
+                        format!("{path}.focus_source"),
+                        format!(
+                            "source {id:?} has no enabled diarized subtitles or dubbing audio filter; set diarize = true on one or choose another source"
+                        ),
+                    ),
+                    None if diarizing.is_empty() => issues.add(
+                        format!("{path}.focus_speaker"),
+                        "active-speaker focus needs a source with diarization enabled (diarize = true on a subtitles or dubbing audio filter); none found",
+                    ),
+                    None => issues.add(
+                        format!("{path}.focus_source"),
+                        format!(
+                            "several sources diarize ({}); set focus_source to one of them",
+                            diarizing.join(", ")
+                        ),
+                    ),
+                }
+            }
+        }
         for (i, source) in self.sources.iter().enumerate() {
             let SourceKind::Subtitles(subtitles_source) = &source.kind else {
                 continue;

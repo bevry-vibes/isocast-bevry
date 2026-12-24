@@ -19,7 +19,7 @@ use isocast_speech::{
     VadConfig, VadEvent, WhisperAsr, clean_transcript, whisper_available,
 };
 use parking_lot::{Condvar, Mutex};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::data::DataStore;
 use crate::record::{PcmFeed, Routes};
@@ -38,6 +38,13 @@ struct State {
     written: BTreeMap<String, String>,
     /// Last observed timeline position in milliseconds.
     now_ms: u64,
+    /// Active diarized speaker slot per source, with its expiry time and
+    /// activation generation (so a newer utterance wins).
+    speakers: BTreeMap<String, (u8, u64, u64)>,
+    /// Last written speaker data values.
+    written_speakers: BTreeMap<String, u64>,
+    written_global: Option<u64>,
+    speaker_generation: u64,
     /// Counts cue publishes and active-cue changes.
     revision: u64,
 }
@@ -178,6 +185,26 @@ impl CueStore {
             }
             state.cues.retain(|_, list| !list.is_empty());
             state.active.retain(|_, cue| cue.source != source);
+            state.speakers.remove(source);
+            state.revision = state.revision.wrapping_add(1);
+        }
+        self.refresh(now_ms);
+        self.wake.notify_all();
+    }
+
+    /// Mark a diarized source's speaker slot active until until_ms, so
+    /// active-speaker focus filters can dim the other slots.
+    pub fn activate_speaker(&self, source: &str, slot: u8, until_ms: u64, now_ms: u64) {
+        if slot == 0 {
+            return;
+        }
+        {
+            let mut state = self.state.lock();
+            state.speaker_generation = state.speaker_generation.wrapping_add(1);
+            let generation = state.speaker_generation;
+            state
+                .speakers
+                .insert(source.to_string(), (slot, until_ms, generation));
             state.revision = state.revision.wrapping_add(1);
         }
         self.refresh(now_ms);
@@ -190,7 +217,7 @@ impl CueStore {
         let (updates, wait) = {
             let mut state = self.state.lock();
             state.now_ms = now_ms;
-            let mut updates = Vec::new();
+            let mut updates: Vec<(String, Value)> = Vec::new();
             let mut next_boundary: Option<u64> = None;
             let mut keys: Vec<String> = state
                 .cues
@@ -246,9 +273,44 @@ impl CueStore {
                 let changed_text = state.written.get(&key).is_none_or(|old| *old != text);
                 if changed_active || changed_text {
                     state.written.insert(key.clone(), text.clone());
-                    updates.push((key, text));
+                    updates.push((key, json!(text)));
                     state.revision = state.revision.wrapping_add(1);
                 }
+            }
+            let sources: Vec<String> = state.speakers.keys().cloned().collect();
+            for source in sources {
+                let active = state
+                    .speakers
+                    .get(&source)
+                    .filter(|(_, until, _)| *until > now_ms)
+                    .map(|(slot, until, _)| {
+                        next_boundary = Some(next_boundary.map_or(*until, |b| b.min(*until)));
+                        u64::from(*slot)
+                    })
+                    .unwrap_or(0);
+                if active == 0 {
+                    state.speakers.remove(&source);
+                }
+                let previous = state.written_speakers.get(&source).copied();
+                if previous != Some(active) && (active != 0 || previous.is_some()) {
+                    updates.push((format!("speaker.{source}.active"), json!(active)));
+                    state.written_speakers.insert(source, active);
+                    state.revision = state.revision.wrapping_add(1);
+                }
+            }
+            let global = state
+                .speakers
+                .values()
+                .filter(|(_, until, _)| *until > now_ms)
+                .max_by_key(|(_, _, generation)| *generation)
+                .map(|(slot, _, _)| u64::from(*slot))
+                .unwrap_or(0);
+            if state.written_global != Some(global)
+                && (global != 0 || state.written_global.is_some())
+            {
+                updates.push(("speaker.active".into(), json!(global)));
+                state.written_global = Some(global);
+                state.revision = state.revision.wrapping_add(1);
             }
             let wait = next_boundary
                 .map(|boundary| Duration::from_millis(boundary.saturating_sub(now_ms)))
@@ -256,8 +318,9 @@ impl CueStore {
                 .min(TICK);
             (updates, wait)
         };
-        for (key, text) in updates {
-            let _ = self.data.set(BTreeMap::from([(key, json!(text))]), None);
+        if !updates.is_empty() {
+            let changed: BTreeMap<String, Value> = updates.into_iter().collect();
+            let _ = self.data.set(changed, None);
         }
         wait
     }
@@ -1091,6 +1154,16 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                     translations.insert(key, result.clone());
                     result
                 };
+                if state == SubtitleCueState::Final
+                    && let Some(slot) = speaker
+                {
+                    shared.cues.activate_speaker(
+                        &config.source,
+                        slot,
+                        end_at.saturating_add(hold),
+                        current_ms,
+                    );
+                }
                 for pipeline in &config.subtitles {
                     if pipeline.settings.source_language != language {
                         continue;
@@ -1255,6 +1328,39 @@ mod tests {
             text: text.into(),
             state,
         }
+    }
+
+    #[test]
+    fn active_speaker_slots_write_scoped_and_global_keys_and_expire() {
+        let data = DataStore::new();
+        let cues = CueStore::new(data.clone());
+        cues.activate_speaker("shared-mic", 1, 2000, 1000);
+        assert_eq!(
+            data.get("speaker.shared-mic.active")
+                .and_then(|v| v.as_u64()),
+            Some(1)
+        );
+        assert_eq!(data.get("speaker.active").and_then(|v| v.as_u64()), Some(1));
+        cues.activate_speaker("shared-mic", 2, 3000, 1500);
+        assert_eq!(
+            data.get("speaker.shared-mic.active")
+                .and_then(|v| v.as_u64()),
+            Some(2)
+        );
+        assert_eq!(data.get("speaker.active").and_then(|v| v.as_u64()), Some(2));
+        cues.refresh(2500);
+        assert_eq!(
+            data.get("speaker.shared-mic.active")
+                .and_then(|v| v.as_u64()),
+            Some(2)
+        );
+        cues.refresh(3000);
+        assert_eq!(
+            data.get("speaker.shared-mic.active")
+                .and_then(|v| v.as_u64()),
+            Some(0)
+        );
+        assert_eq!(data.get("speaker.active").and_then(|v| v.as_u64()), Some(0));
     }
 
     #[test]
