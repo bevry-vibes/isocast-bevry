@@ -1500,7 +1500,7 @@ class LiveCaptioner:
             if self.seq_changed(seq):
                 return
             isocast_data_set(self.isocast, self.en_key, text)
-            if translation:
+            if translation and self.id_key:
                 isocast_data_set(self.isocast, self.id_key, translation)
             self.shown = True
             self.clear_at = time.monotonic() + max(2.0, min(6.0, duration + 2.0))
@@ -1537,6 +1537,8 @@ class LiveCaptioner:
                 print(f"[dub] failed: {error}", flush=True)
 
     def _translate(self, text: str) -> tuple[str, float]:
+        if not translation_wanted(self.target_language):
+            return "", 0.0
         if self.source_language == self.target_language:
             return text, 0.0
         started = time.perf_counter()
@@ -1553,7 +1555,8 @@ class LiveCaptioner:
             return
         try:
             isocast_data_set(self.isocast, self.en_key, "")
-            isocast_data_set(self.isocast, self.id_key, "")
+            if self.id_key:
+                isocast_data_set(self.isocast, self.id_key, "")
         except Exception as error:
             print(f"[live] clear failed: {error}", flush=True)
         self.shown = False
@@ -1683,11 +1686,12 @@ class LiveCaptioner:
             )
             server_ms = (time.perf_counter() - started) * 1000.0
             mt_ms = 0.0
-            if self.translator_backend == "opus" and self.source_language != self.target_language:
+            translate = translation_wanted(self.target_language) and self.source_language != self.target_language
+            if self.translator_backend == "opus" and translate:
                 mt_started = time.perf_counter()
                 self.translator = OpusTranslator(self.source_language, self.target_language)
                 mt_ms = (time.perf_counter() - mt_started) * 1000.0
-            elif self.translator_backend == "foundation" and self.source_language != self.target_language:
+            elif self.translator_backend == "foundation" and translate:
                 mt_started = time.perf_counter()
                 self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
                 self.foundation.translate_text("Hello.")
@@ -1728,7 +1732,7 @@ class LiveCaptioner:
                 try:
                     self.publish_seq += 1
                     isocast_data_set(self.isocast, self.en_key, text)
-                    if translation:
+                    if translation and self.id_key:
                         isocast_data_set(self.isocast, self.id_key, translation)
                     self.shown = True
                     self.clear_at = time.monotonic() + max(2.0, min(6.0, duration + 1.2))
@@ -1943,7 +1947,7 @@ class LiveMultiCaptioner:
             if speaker["seq"] != seq or self.stopping.is_set():
                 return
             isocast_data_set(self.isocast, speaker["en_key"], text)
-            if translation:
+            if translation and speaker["id_key"]:
                 isocast_data_set(self.isocast, speaker["id_key"], translation)
             speaker["shown"] = True
             speaker["clear_at"] = time.monotonic() + max(2.0, min(6.0, duration + 2.0))
@@ -2023,6 +2027,8 @@ class LiveMultiCaptioner:
                 print(f"[dub:{speaker['name']}] failed: {error}", flush=True)
 
     def _translate(self, text: str) -> str:
+        if not translation_wanted(self.target_language):
+            return ""
         if self.source_language == self.target_language:
             return text
         if self.translator_backend == "foundation":
@@ -2038,7 +2044,8 @@ class LiveMultiCaptioner:
             return
         try:
             isocast_data_set(self.isocast, speaker["en_key"], "")
-            isocast_data_set(self.isocast, speaker["id_key"], "")
+            if speaker["id_key"]:
+                isocast_data_set(self.isocast, speaker["id_key"], "")
         except Exception as error:
             print(f"[live:{speaker['name']}] clear failed: {error}", flush=True)
         speaker["shown"] = False
@@ -2184,11 +2191,12 @@ class LiveMultiCaptioner:
             )
             server_ms = (time.perf_counter() - started) * 1000.0
             mt_ms = 0.0
-            if self.translator_backend == "opus" and self.source_language != self.target_language:
+            translate = translation_wanted(self.target_language) and self.source_language != self.target_language
+            if self.translator_backend == "opus" and translate:
                 mt_started = time.perf_counter()
                 self.translator = OpusTranslator(self.source_language, self.target_language)
                 mt_ms = (time.perf_counter() - mt_started) * 1000.0
-            elif self.translator_backend == "foundation" and self.source_language != self.target_language:
+            elif self.translator_backend == "foundation" and translate:
                 mt_started = time.perf_counter()
                 self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
                 self.foundation.translate_text("Hello.")
@@ -2229,7 +2237,7 @@ class LiveMultiCaptioner:
                     try:
                         speaker["seq"] = int(speaker["seq"]) + 1
                         isocast_data_set(self.isocast, speaker["en_key"], text)
-                        if translation:
+                        if translation and speaker["id_key"]:
                             isocast_data_set(self.isocast, speaker["id_key"], translation)
                         speaker["shown"] = True
                         speaker["clear_at"] = time.monotonic() + max(2.0, min(6.0, duration + 1.2))
@@ -2475,6 +2483,8 @@ class LiveSharedMicCaptioner:
         self.dub_thread.start()
 
     def _translate(self, text: str) -> tuple[str, float]:
+        if not translation_wanted(self.target_language):
+            return "", 0.0
         if self.source_language == self.target_language:
             return text, 0.0
         started = time.perf_counter()
@@ -2492,7 +2502,8 @@ class LiveSharedMicCaptioner:
             return
         try:
             isocast_data_set(self.isocast, speaker["en_key"], "")
-            isocast_data_set(self.isocast, speaker["id_key"], "")
+            if speaker["id_key"]:
+                isocast_data_set(self.isocast, speaker["id_key"], "")
         except Exception as error:
             print(f"[live:{speaker['name']}] clear failed: {error}", flush=True)
         speaker["shown"] = False
@@ -2647,11 +2658,12 @@ class LiveSharedMicCaptioner:
             )
             server_ms = (time.perf_counter() - started) * 1000.0
             mt_ms = 0.0
-            if self.translator_backend == "opus" and self.source_language != self.target_language:
+            translate = translation_wanted(self.target_language) and self.source_language != self.target_language
+            if self.translator_backend == "opus" and translate:
                 mt_started = time.perf_counter()
                 self.translator = OpusTranslator(self.source_language, self.target_language)
                 mt_ms = (time.perf_counter() - mt_started) * 1000.0
-            elif self.translator_backend == "foundation" and self.source_language != self.target_language:
+            elif self.translator_backend == "foundation" and translate:
                 mt_started = time.perf_counter()
                 self.foundation = FoundationLiveTranslator(self.work / "foundation-live")
                 self.foundation.translate_text("Hello.")
@@ -2698,7 +2710,7 @@ class LiveSharedMicCaptioner:
                 translation, mt_ms = self._translate(text)
                 try:
                     isocast_data_set(self.isocast, speaker["en_key"], text)
-                    if translation:
+                    if translation and speaker["id_key"]:
                         isocast_data_set(self.isocast, speaker["id_key"], translation)
                     speaker["shown"] = True
                     speaker["clear_at"] = time.monotonic() + max(2.0, min(6.0, duration + 1.2))
@@ -2747,6 +2759,11 @@ class LiveSharedMicCaptioner:
         self.trelis_by_voice.clear()
 
 
+def translation_wanted(target_language: str) -> bool:
+    """Whether translated captions should be produced (not None/Do not translate)."""
+    return str(target_language or "").lower() not in ("", "none")
+
+
 class StageController:
     """Keep Isocast toggles, face fallback, and audio routing in sync."""
 
@@ -2759,8 +2776,9 @@ class StageController:
         self.config = config
         self.isocast = isocast
         self.caption_keys = {
-            key: {str(k) for k in values}
+            key: {str(k) for k in values if str(k)}
             for key, values in (caption_keys or {}).items()
+            if any(str(k) for k in values)
         }
         self.toggles = config.get("toggles", [])
         self.by_id = {toggle["id"]: toggle for toggle in self.toggles}
@@ -3425,10 +3443,22 @@ def command_stage(args: argparse.Namespace) -> int:
         )
         live_manager.start()
         print(f"Speaker Stage live pipeline started (work {work})", flush=True)
-    server = ThreadingHTTPServer(
-        (args.host, args.port), make_stage_handler(controller, live_manager)
-    )
-    print(f"Speaker Stage toggles: http://{args.host}:{args.port}/", flush=True)
+    try:
+        server = ThreadingHTTPServer(
+            (args.host, args.port), make_stage_handler(controller, live_manager)
+        )
+    except OSError:
+        if args.port == 0:
+            raise
+        print(
+            f"Speaker Stage port {args.port} unavailable; using an ephemeral port",
+            flush=True,
+        )
+        server = ThreadingHTTPServer(
+            (args.host, 0), make_stage_handler(controller, live_manager)
+        )
+    port = server.server_address[1]
+    print(f"Speaker Stage toggles: http://{args.host}:{port}/", flush=True)
 
     def stop_from_signal(signum: int, frame: Any) -> None:
         threading.Thread(target=server.shutdown, daemon=True).start()

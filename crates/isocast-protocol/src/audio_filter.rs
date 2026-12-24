@@ -638,9 +638,10 @@ pub struct Subtitles {
     /// Spoken language in this source's sound: `en` (default) or `id`.
     #[serde(default)]
     pub source_language: SubtitlesLanguage,
-    /// Language the captions are translated into: `id` (default) or `en`.
+    /// Language the captions are translated into: `id` (default), `en`, or
+    /// `none` to show only the original-language captions without a translator backend.
     #[serde(default = "subtitles_target_language")]
-    pub target_language: SubtitlesLanguage,
+    pub target_language: SubtitlesTargetLanguage,
 }
 
 /// Speech-to-text engine for the `subtitles` audio filter.
@@ -676,8 +677,24 @@ pub enum SubtitlesLanguage {
     Indonesian,
 }
 
-fn subtitles_target_language() -> SubtitlesLanguage {
-    SubtitlesLanguage::Indonesian
+/// Target language for the subtitles audio filter; none disables
+/// translation and the translator backend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitlesTargetLanguage {
+    /// Do not translate: original-language captions only, no translator
+    /// backend loaded.
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "en")]
+    English,
+    #[default]
+    #[serde(rename = "id")]
+    Indonesian,
+}
+
+fn subtitles_target_language() -> SubtitlesTargetLanguage {
+    SubtitlesTargetLanguage::Indonesian
 }
 
 impl Default for Subtitles {
@@ -686,7 +703,7 @@ impl Default for Subtitles {
             asr_engine: SubtitlesAsr::Whisper,
             translator_backend: SubtitlesTranslator::Opus,
             source_language: SubtitlesLanguage::English,
-            target_language: SubtitlesLanguage::Indonesian,
+            target_language: SubtitlesTargetLanguage::Indonesian,
         }
     }
 }
@@ -708,6 +725,7 @@ audio_filter_kinds! {
 
 #[cfg(test)]
 mod tests {
+    use super::{AudioFilterKind, SubtitlesTargetLanguage};
     use crate::Setup;
 
     #[test]
@@ -745,5 +763,34 @@ mod tests {
         assert!(sidechain.ends_with("valid: voice"), "{sidechain}");
         assert!(at("sources.music.audio_filters[1].ratio").is_some());
         assert_eq!(found.len(), 3, "{found:?}");
+    }
+
+    #[test]
+    fn subtitles_target_none_round_trips() {
+        let setup: Setup = toml::from_str(
+            r#"
+            version = 1
+            name = "t"
+            canvas = { width = 16, height = 16, fps = 30 }
+            [[sources]]
+            id = "mic"
+            kind = "microphone"
+            [[sources.audio_filters]]
+            kind = "subtitles"
+            target_language = "none"
+            [recording]
+            folder = "."
+            program = { enabled = false, encoder = { codec = "hevc" } }
+            "#,
+        )
+        .unwrap();
+        let AudioFilterKind::Subtitles(subtitles) = &setup.sources[0].audio_filters[0].kind else {
+            panic!("subtitles filter");
+        };
+        assert_eq!(subtitles.target_language, SubtitlesTargetLanguage::None);
+        assert_eq!(
+            serde_json::to_value(subtitles).unwrap()["target_language"],
+            serde_json::json!("none")
+        );
     }
 }

@@ -118,6 +118,11 @@ export global SourcesArea {
     in-out property <bool> create-visible: true;
     in property <string> create-empty;
 
+    // ---- Create Subtitles ("create-subtitles")
+    in property <[FormGroup]> subtitles-form;
+    in property <bool> subtitles-ready;
+    in property <bool> subtitles-has-sources;
+
     // ---- Properties ("properties")
     in property <string> props-title;
     // The sheet's header: the source's name, what it is ("Media source ·
@@ -260,6 +265,7 @@ export global SourcesArea {
     // ---- Dialogs
     callback create-accept();
     callback create-changed();
+    callback subtitles-accept();
     callback props-accept();
     callback props-cancel();
     callback props-defaults();

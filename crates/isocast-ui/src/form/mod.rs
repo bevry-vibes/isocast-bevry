@@ -62,6 +62,9 @@ pub struct Row {
     pub extra_text: String,
     pub extra_placeholder: String,
     pub tooltip: String,
+    /// The control is present but cannot be changed (for example the
+    /// translator backend while the target language is None).
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -124,6 +127,7 @@ fn enum_option_label(field: &str, value: &str) -> String {
         ("translator_backend", "foundation") => "Apple Foundation Models (slower, cleaner)".into(),
         ("source_language" | "target_language", "en") => "English".into(),
         ("source_language" | "target_language", "id") => "Indonesian".into(),
+        ("target_language", "none") => "None / Do not translate".into(),
         _ => humanize(value),
     }
 }
@@ -220,6 +224,11 @@ pub fn build(ctx: &Context, fields: &[Field], value: &Map<String, Value>) -> Vec
             continue;
         }
         let mut row = control(ctx, f, &current, value, "");
+        if f.name == "translator_backend"
+            && value.get("target_language").and_then(Value::as_str) == Some("none")
+        {
+            row.disabled = true;
+        }
         // A microphone's channels end where its device's dropdown does,
         // before the refresh button.
         row.lane =
@@ -1013,6 +1022,7 @@ fn field(row: &Row) -> FormField {
         extra_text: row.extra_text.as_str().into(),
         extra_placeholder: row.extra_placeholder.as_str().into(),
         tooltip: row.tooltip.as_str().into(),
+        disabled: row.disabled,
     }
 }
 

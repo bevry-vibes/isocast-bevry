@@ -13,7 +13,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use isocast_protocol::{
-    AudioFilterKind, Setup, SubtitlesAsr, SubtitlesLanguage, SubtitlesTranslator,
+    AudioFilterKind, Setup, SubtitlesAsr, SubtitlesLanguage, SubtitlesTargetLanguage,
+    SubtitlesTranslator,
 };
 
 use crate::app::App;
@@ -24,7 +25,10 @@ struct Config {
     asr: &'static str,
     translator: &'static str,
     source_lang: &'static str,
-    target_lang: &'static str,
+    /// None means do not translate (only original-language captions).
+    target_lang: Option<&'static str>,
+    /// A dub audio-only media source exists for the sidecar to patch.
+    dub: bool,
 }
 
 impl Config {
@@ -50,9 +54,11 @@ impl Config {
                             SubtitlesLanguage::Indonesian => "id",
                         },
                         target_lang: match subtitles.target_language {
-                            SubtitlesLanguage::English => "en",
-                            SubtitlesLanguage::Indonesian => "id",
+                            SubtitlesTargetLanguage::None => None,
+                            SubtitlesTargetLanguage::English => Some("en"),
+                            SubtitlesTargetLanguage::Indonesian => Some("id"),
                         },
+                        dub: setup.sources.iter().any(|s| s.id == "dub"),
                     });
                 }
             }
@@ -64,8 +70,9 @@ impl Config {
         format!("caption.{}.{}", self.source, self.source_lang)
     }
 
-    fn target_key(&self) -> String {
-        format!("caption.{}.{}", self.source, self.target_lang)
+    fn target_key(&self) -> Option<String> {
+        self.target_lang
+            .map(|lang| format!("caption.{}.{}", self.source, lang))
     }
 }
 
@@ -233,9 +240,48 @@ fn work_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
+/// The default Speaker Stage panel address the app's sidecar serves.
+/// The sidecar falls back to an ephemeral port if 8787 is already taken.
+const DEFAULT_PANEL_PORT: u16 = 8787;
+
+fn panel_config(config: &Config) -> serde_json::Value {
+    if !config.dub {
+        return serde_json::json!({});
+    }
+    serde_json::json!({
+        "audio_rules": [
+            {
+                "source": config.source,
+                "muted_when": ["dubbing", "dub_replaces_original"]
+            }
+        ],
+        "toggles": [
+            {
+                "id": "dubbing",
+                "label": "Dubbing audio",
+                "default": false,
+                "on": {"sources": [{"id": "dub", "audio": {"muted": false}}]},
+                "off": {"sources": [{"id": "dub", "audio": {"muted": true}}]}
+            },
+            {
+                "id": "dub_replaces_original",
+                "label": "Dubbing replaces original dialogue",
+                "default": false
+            }
+        ]
+    })
+}
+
 fn spawn(config: &Config, sidecar: &Sidecar, work: &Path) -> std::io::Result<Child> {
     let config_path = work.join("subtitles-filter.json");
-    std::fs::write(&config_path, "{}\n")?;
+    std::fs::write(
+        &config_path,
+        serde_json::to_vec_pretty(&panel_config(config)).unwrap_or_else(|_| b"{}".to_vec()),
+    )?;
+    let port = std::env::var("ISOCAST_STAGE_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(DEFAULT_PANEL_PORT);
     let log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -252,7 +298,7 @@ fn spawn(config: &Config, sidecar: &Sidecar, work: &Path) -> std::io::Result<Chi
         .arg("--source-lang")
         .arg(config.source_lang)
         .arg("--target-lang")
-        .arg(config.target_lang)
+        .arg(config.target_lang.unwrap_or("none"))
         .arg("--asr-engine")
         .arg(config.asr)
         .arg("--live-translator")
@@ -262,9 +308,9 @@ fn spawn(config: &Config, sidecar: &Sidecar, work: &Path) -> std::io::Result<Chi
         .arg("--en-key")
         .arg(config.source_key())
         .arg("--id-key")
-        .arg(config.target_key())
+        .arg(config.target_key().unwrap_or_default())
         .arg("--port")
-        .arg("0")
+        .arg(port.to_string())
         .arg("--work")
         .arg(work);
     if let Some(cli) = cli_path() {
@@ -341,7 +387,7 @@ encoder = {{ codec = "hevc", quality = 70 }}
         assert_eq!(config.asr, "trelis");
         assert_eq!(config.translator, "foundation");
         assert_eq!(config.source_key(), "caption.mic.en");
-        assert_eq!(config.target_key(), "caption.mic.id");
+        assert_eq!(config.target_key().as_deref(), Some("caption.mic.id"));
     }
 
     #[test]
@@ -374,7 +420,8 @@ encoder = {{ codec = "hevc", quality = 70 }}
             asr: "trelis",
             translator: "foundation",
             source_lang: "en",
-            target_lang: "id",
+            target_lang: Some("id"),
+            dub: true,
         };
         let sidecar = Sidecar {
             program: script,
@@ -403,6 +450,8 @@ encoder = {{ codec = "hevc", quality = 70 }}
             "caption.mic.en",
             "--id-key",
             "caption.mic.id",
+            "--port",
+            "8787",
         ] {
             assert!(
                 args.lines().any(|line| line == expected),
@@ -411,5 +460,34 @@ encoder = {{ codec = "hevc", quality = 70 }}
         }
         terminate(&mut child);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn target_none_skips_translation_key_and_keeps_dubbing_panel_config() {
+        let setup = setup(
+            r#"kind = "subtitles"
+target_language = "none""#,
+        );
+        let config = Config::from_setup(&setup).expect("subtitles filter");
+        assert_eq!(config.target_lang, None);
+        assert_eq!(config.target_key(), None);
+        assert_eq!(panel_config(&config), serde_json::json!({}));
+    }
+
+    #[test]
+    fn panel_config_has_dubbing_and_replace_toggles_for_a_dub_source() {
+        let config = Config {
+            source: "mic".into(),
+            asr: "whisper",
+            translator: "opus",
+            source_lang: "en",
+            target_lang: None,
+            dub: true,
+        };
+        let panel = panel_config(&config);
+        let toggles = panel["toggles"].as_array().expect("toggles");
+        assert!(toggles.iter().any(|t| t["id"] == "dubbing"));
+        assert!(toggles.iter().any(|t| t["id"] == "dub_replaces_original"));
+        assert_eq!(panel["audio_rules"][0]["source"], "mic");
     }
 }

@@ -26287,11 +26287,11 @@
           "target_language": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SubtitlesLanguage"
+                "$ref": "#/components/schemas/SubtitlesTargetLanguage"
               }
             ],
             "default": "id",
-            "description": "Language the captions are translated into: `id` (default) or `en`."
+            "description": "Language the captions are translated into: `id` (default), `en`, or\n`none` to show only the original-language captions without a translator backend."
           },
           "translator_backend": {
             "allOf": [
@@ -26352,11 +26352,11 @@
           "target_language": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SubtitlesLanguage"
+                "$ref": "#/components/schemas/SubtitlesTargetLanguage"
               }
             ],
             "default": "id",
-            "description": "Language the captions are translated into: `id` (default) or `en`."
+            "description": "Language the captions are translated into: `id` (default), `en`, or\n`none` to show only the original-language captions without a translator backend."
           },
           "translator_backend": {
             "allOf": [
@@ -26375,6 +26375,23 @@
           "target_language"
         ],
         "type": "object"
+      },
+      "SubtitlesTargetLanguage": {
+        "description": "Target language for the subtitles audio filter; none disables\ntranslation and the translator backend.",
+        "oneOf": [
+          {
+            "enum": [
+              "en",
+              "id"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "Do not translate: original-language captions only, no translator\nbackend loaded.",
+            "type": "string"
+          }
+        ]
       },
       "SubtitlesTranslator": {
         "description": "Translation engine for the `subtitles` audio filter.",

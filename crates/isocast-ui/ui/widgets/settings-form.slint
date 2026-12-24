@@ -72,6 +72,9 @@ export struct FormField {
     extra-placeholder: string,
     // The field's description, for its tooltip.
     tooltip: string,
+    // Shown but not editable (for example Translator backend when the
+    // target language is None).
+    disabled: bool,
 }
 
 // A setting and, for an object that is on, its own settings.
@@ -245,6 +248,7 @@ export component FieldRow inherits GroupRow {
     property <length> wide: max(Theme.field-s, min(Theme.field-wide, root.width - Theme.space-3 - root.indent - Theme.label-col - root.trailing-pad - (root.has-tail ? Theme.icon-button-xs + Theme.space-1 : 0px)));
 
     label: root.f.label;
+    enabled: !root.f.disabled;
     tall: root.f.kind == "files" || root.f.kind == "textarea" || root.f.hint != "";
     trailing-pad: root.on-off && !root.has-tail ? Theme.space-2 : Theme.space-1;
 
@@ -348,6 +352,7 @@ export component FieldRow inherits GroupRow {
                     width: root.f.extra ? (root.wide - Theme.space-1) / 2 : root.wide;
                     on-control: true;
                     show-detail: true;
+                    enabled: !root.f.disabled;
                     options: root.f.options;
                     value: root.f.value;
                     label: root.f.label;

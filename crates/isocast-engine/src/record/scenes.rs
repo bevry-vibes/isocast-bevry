@@ -450,10 +450,17 @@ fn run<F: Clone>(
 /// caption draws nothing, and existing user-styled caption items take
 /// precedence.
 pub(crate) fn add_subtitle_overlays(scenes: &mut [isocast_protocol::Scene], setup: &Setup) {
-    use isocast_protocol::{AudioFilterKind, ContentKind, SubtitlesLanguage};
-    let key_for = |source: &str, language: SubtitlesLanguage| match language {
+    use isocast_protocol::{
+        AudioFilterKind, ContentKind, SubtitlesLanguage, SubtitlesTargetLanguage,
+    };
+    let source_key_for = |source: &str, language: SubtitlesLanguage| match language {
         SubtitlesLanguage::English => format!("caption.{source}.en"),
         SubtitlesLanguage::Indonesian => format!("caption.{source}.id"),
+    };
+    let target_key_for = |source: &str, language: SubtitlesTargetLanguage| match language {
+        SubtitlesTargetLanguage::None => None,
+        SubtitlesTargetLanguage::English => Some(format!("caption.{source}.en")),
+        SubtitlesTargetLanguage::Indonesian => Some(format!("caption.{source}.id")),
     };
     let mut subtitled: HashMap<&str, Vec<String>> = HashMap::new();
     for source in &setup.sources {
@@ -462,10 +469,11 @@ pub(crate) fn add_subtitle_overlays(scenes: &mut [isocast_protocol::Scene], setu
                 continue;
             }
             if let AudioFilterKind::Subtitles(subtitles) = &filter.kind {
-                let source_key = key_for(&source.id, subtitles.source_language);
-                let target_key = key_for(&source.id, subtitles.target_language);
+                let source_key = source_key_for(&source.id, subtitles.source_language);
                 let mut keys = vec![source_key];
-                if target_key != keys[0] {
+                if let Some(target_key) = target_key_for(&source.id, subtitles.target_language)
+                    && target_key != keys[0]
+                {
                     keys.push(target_key);
                 }
                 subtitled.insert(source.id.as_str(), keys);

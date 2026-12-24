@@ -7,12 +7,14 @@
 
 import { Ui } from "../../state.slint";
 import { CreateSourceDialog, RenameDialog } from "create-source.slint";
+import { CreateSubtitlesDialog } from "create-subtitles.slint";
 import { PropertiesDialog, FiltersDialog } from "properties.slint";
 import { TransformDialog } from "transform.slint";
 import { ChooseScreensDialog } from "choose-screens.slint";
 
 export component SourcesDialogs inherits Rectangle {
     if Ui.dialog == "create-source": CreateSourceDialog { }
+    if Ui.dialog == "create-subtitles": CreateSubtitlesDialog { }
     if Ui.dialog == "properties": PropertiesDialog { }
     if Ui.dialog == "filters": FiltersDialog { }
     if Ui.dialog == "transform": TransformDialog { }

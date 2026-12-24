@@ -315,6 +315,10 @@ impl Area for Sources {
             .sources
             .dialogs
             .show_create(&app, &w));
+        wire!(area, app, on_subtitles_accept, |app, w| app
+            .sources
+            .dialogs
+            .subtitles_accept(&app, &w));
         wire!(area, app, on_props_accept, |app, _w| app
             .sources
             .dialogs
@@ -652,7 +656,11 @@ impl Area for Sources {
             return true;
         }
         if let Some(kind) = id.strip_prefix("add:") {
-            app.open_dialog("create-source", kind);
+            if kind == "subtitles" {
+                app.open_dialog("create-subtitles", "");
+            } else {
+                app.open_dialog("create-source", kind);
+            }
             return true;
         }
         let path = owner
@@ -899,6 +907,7 @@ fn add_menu(icons: bool) -> MenuBuilder {
         .collect();
     kinds.push(("scene", "Scene", "scene"));
     kinds.push(("group", "Group", "group"));
+    kinds.push(("subtitles", "Subtitles", "chat"));
     kinds.sort_by_key(|k| k.1.to_lowercase());
     kinds
         .into_iter()

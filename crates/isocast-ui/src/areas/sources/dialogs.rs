@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use isocast_protocol::api::{EngineState, Method, ScreenPickParams, ScreenPicked, SourceRun};
-use isocast_protocol::{CanvasId, Codec, Setup, SourceKind};
+use isocast_protocol::{CanvasId, Codec, Setup, SourceKind, Subtitles};
 use serde_json::{Map, Value, json};
 use slint::{ComponentHandle, SharedString};
 
@@ -58,6 +58,10 @@ pub struct Dialogs {
     rename_source: RefCell<String>,
     pub props_form: FormModel,
     pub filter_form: FormModel,
+    pub subtitles_form: FormModel,
+    /// Create Subtitles: the draft subtitle filter settings and attached source.
+    subtitles_draft: RefCell<Map<String, Value>>,
+    subtitles_typing: Cell<bool>,
     pub preview: SourcePreview,
     /// Looking for devices again (the form's refresh buttons spin).
     refreshing: Cell<bool>,
@@ -99,6 +103,32 @@ fn source_json(app: &Rc<App>, id: &str) -> Option<Value> {
         .iter()
         .find(|s| s["id"] == id)
         .cloned()
+}
+
+/// Sources whose sound can carry a subtitles audio filter.
+fn audio_source_choices(app: &Rc<App>) -> Vec<(String, String)> {
+    app.session
+        .borrow()
+        .setup
+        .as_ref()
+        .map(|setup| {
+            setup
+                .sources
+                .iter()
+                .filter(|source| source.kind.has_audio())
+                .map(|source| {
+                    (
+                        source.id.clone(),
+                        source
+                            .name
+                            .clone()
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| source.id.clone()),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn name_or_kind(source: &Value) -> String {
@@ -579,6 +609,29 @@ impl Dialogs {
                 area.set_create_existing(model(existing));
                 self.show_create(app, window);
             }
+            "create-subtitles" => {
+                self.subtitles_typing.set(false);
+                self.subtitles_form.clear();
+                let choices = audio_source_choices(app);
+                let selected = window.global::<Ui>().get_selected_source().to_string();
+                let chosen = if choices.iter().any(|(id, _)| *id == selected) {
+                    selected
+                } else {
+                    choices
+                        .first()
+                        .map(|(id, _)| id.clone())
+                        .unwrap_or_default()
+                };
+                let mut draft = Map::new();
+                draft.insert("source".into(), json!(chosen));
+                if let Ok(Value::Object(defaults)) = serde_json::to_value(Subtitles::default()) {
+                    for (key, value) in defaults {
+                        draft.insert(key, value);
+                    }
+                }
+                *self.subtitles_draft.borrow_mut() = draft;
+                self.show_create_subtitles(app, window);
+            }
             "properties" => {
                 let created = self.next_created.replace(false);
                 if arg.is_empty() && self.pending.borrow().is_some() {
@@ -656,6 +709,7 @@ impl Dialogs {
         let open = window.global::<Ui>().get_dialog();
         match open.as_str() {
             "create-source" => self.show_create(app, window),
+            "create-subtitles" => self.show_create_subtitles(app, window),
             "properties" => self.show_props(app, window),
             "filters" => self.show_filters(app, window),
             "transform" => self.show_transform(app, window),
@@ -892,6 +946,121 @@ impl Dialogs {
         if pick && let Some(id) = added {
             self.announced.borrow_mut().insert(id);
         }
+    }
+
+    // ---------- Create Subtitles ----------
+
+    pub fn show_create_subtitles(&self, app: &Rc<App>, window: &AppWindow) {
+        let area = window.global::<SourcesArea>();
+        let choices = audio_source_choices(app);
+        {
+            let mut draft = self.subtitles_draft.borrow_mut();
+            let current = draft
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if !choices.iter().any(|(id, _)| *id == current) {
+                let next = choices
+                    .first()
+                    .map(|(id, _)| id.clone())
+                    .unwrap_or_default();
+                draft.insert("source".into(), json!(next));
+            }
+        }
+        let draft = self.subtitles_draft.borrow().clone();
+        let current = draft
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let fields = form::fields("AudioFilter", "subtitles");
+        let s = app.session.borrow();
+        let ctx = Context {
+            kind: "subtitles",
+            source: (!current.is_empty()).then_some(current.as_str()),
+            setup: s.setup.as_deref(),
+            devices: s.devices.as_ref(),
+            running: None,
+            skip: &[],
+            refreshing: false,
+            typing: self.subtitles_typing.get(),
+        };
+        let mut groups = form::build(&ctx, &fields, &draft);
+        drop(s);
+        let options = choices
+            .iter()
+            .map(|(id, label)| (id.clone(), label.clone(), String::new()))
+            .collect();
+        groups.insert(
+            0,
+            Group {
+                row: Row {
+                    key: "source".into(),
+                    label: "Attach to source".into(),
+                    kind: "choice",
+                    value: current.as_str().into(),
+                    options,
+                    tooltip: "The audio source whose sound gets live captions.".into(),
+                    disabled: choices.is_empty(),
+                    ..Row::default()
+                },
+                children: Vec::new(),
+            },
+        );
+        self.subtitles_form.show(groups);
+        area.set_subtitles_form(self.subtitles_form.model());
+        area.set_subtitles_has_sources(!choices.is_empty());
+        area.set_subtitles_ready(!choices.is_empty() && !current.is_empty());
+    }
+
+    pub fn subtitles_accept(&self, app: &Rc<App>, window: &AppWindow) {
+        let draft = self.subtitles_draft.borrow().clone();
+        let source_name = draft
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let Some(source) = source_json(app, &source_name) else {
+            return;
+        };
+        if !kind_has_audio(&source) {
+            return;
+        }
+        let defaults = serde_json::to_value(Subtitles::default()).unwrap_or_else(|_| json!({}));
+        let field = |name: &str| {
+            draft
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| defaults.get(name).cloned().unwrap_or(Value::Null))
+        };
+        let mut filter = json!({
+            "kind": "subtitles",
+            "asr_engine": field("asr_engine"),
+            "translator_backend": field("translator_backend"),
+            "source_language": field("source_language"),
+            "target_language": field("target_language"),
+        });
+        let taken: Vec<String> = source["audio_filters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(filter_key)
+            .collect();
+        if taken.iter().any(|t| t == "subtitles") {
+            let id = (2..)
+                .map(|n| format!("subtitles-{n}"))
+                .find(|id| !taken.contains(id))
+                .expect("an unused number");
+            filter["id"] = json!(id);
+        }
+        let key = filter_key(&filter).to_string();
+        *self.filters_source.borrow_mut() = source_name.clone();
+        self.filters_patch(app, "audio_filters", vec![filter], EditOptions::default());
+        self.ensure_source_in_editing_scene(app, &source_name);
+        self.close(app);
+        app.open_dialog("filters", &source_name);
+        self.filter_select(app, window, "audio_filters", &key);
     }
 
     // ---------- Properties ----------
@@ -1210,6 +1379,39 @@ impl Dialogs {
             }
             return;
         }
+        if form_id == "subtitles" {
+            if key == "source" {
+                if let FormEvent::Choose(chosen) = event {
+                    self.subtitles_draft
+                        .borrow_mut()
+                        .insert("source".into(), json!(chosen.as_str()));
+                    self.show_create_subtitles(app, window);
+                }
+                return;
+            }
+            let value = self.subtitles_draft.borrow().clone();
+            let fields = form::fields("AudioFilter", "subtitles");
+            let devices = app.session.borrow().devices.clone();
+            let target = Target {
+                kind: "subtitles",
+                fields: &fields,
+                value: &value,
+                devices: devices.as_ref(),
+                typing: &self.subtitles_typing,
+            };
+            if let Outcome::Set(changes, _) = form::change(app, &target, key, event) {
+                let mut draft = self.subtitles_draft.borrow_mut();
+                for (name, value) in changes {
+                    if value.is_null() {
+                        draft.remove(&name);
+                    } else {
+                        draft.insert(name, value);
+                    }
+                }
+            }
+            self.show_create_subtitles(app, window);
+            return;
+        }
         let (fields, value, kind, typing) = match form_id {
             "props" => {
                 let Some((value, _)) = self.props_value(app) else {
@@ -1274,10 +1476,10 @@ impl Dialogs {
     }
 
     fn reshow(&self, app: &Rc<App>, window: &AppWindow, form_id: &str) {
-        if form_id == "props" {
-            self.show_props(app, window);
-        } else {
-            self.show_filters(app, window);
+        match form_id {
+            "props" => self.show_props(app, window),
+            "subtitles" => self.show_create_subtitles(app, window),
+            _ => self.show_filters(app, window),
         }
     }
 
@@ -1473,42 +1675,49 @@ impl Dialogs {
         let key = filter_key(&filter);
         self.filters_patch(app, list, vec![filter], EditOptions::default());
         if list == "audio_filters" && kind == "subtitles" {
-            // Attach the microphone to the scene being edited as an audio-only
-            // item, so follow-scene audio and the caption overlay know it is
-            // on this scene. Existing scene items are left alone.
             let source = self.filters_source.borrow().clone();
-            if let Some(scene) = app.session.borrow().editing_scene() {
-                let present = app.session.borrow().setup_json().is_some_and(|setup| {
-                    fn has_source(items: &[Value], id: &str) -> bool {
-                        items.iter().any(|item| {
-                            item["source"] == id
-                                || item["children"]
-                                    .as_array()
-                                    .is_some_and(|kids| has_source(kids, id))
-                        })
-                    }
-                    setup["scenes"].as_array().is_some_and(|scenes| {
-                        scenes
-                            .iter()
-                            .find(|s| s["id"] == scene.as_str())
-                            .and_then(|s| s["items"].as_array())
-                            .is_some_and(|items| has_source(items, &source))
-                    })
-                });
-                if !present {
-                    app.edit(
-                        json!({
-                            "scenes": [{
-                                "id": scene,
-                                "items": [{ "source": source, "visible": true }]
-                            }]
-                        }),
-                        EditOptions::default(),
-                    );
-                }
-            }
+            self.ensure_source_in_editing_scene(app, &source);
         }
         self.filter_select(app, window, list, &key);
+    }
+
+    /// Put the source on the scene being edited as an audio-only item when it
+    /// isn't there yet, so follow-scene audio and caption overlays know it is
+    /// on this scene. Existing scene items are left alone.
+    fn ensure_source_in_editing_scene(&self, app: &Rc<App>, source: &str) {
+        // Drop the borrow before app.edit: it borrows the session mutably.
+        let scene = app.session.borrow().editing_scene();
+        let Some(scene) = scene else {
+            return;
+        };
+        let present = app.session.borrow().setup_json().is_some_and(|setup| {
+            fn has_source(items: &[Value], id: &str) -> bool {
+                items.iter().any(|item| {
+                    item["source"] == id
+                        || item["children"]
+                            .as_array()
+                            .is_some_and(|kids| has_source(kids, id))
+                })
+            }
+            setup["scenes"].as_array().is_some_and(|scenes| {
+                scenes
+                    .iter()
+                    .find(|s| s["id"] == scene.as_str())
+                    .and_then(|s| s["items"].as_array())
+                    .is_some_and(|items| has_source(items, source))
+            })
+        });
+        if !present {
+            app.edit(
+                json!({
+                    "scenes": [{
+                        "id": scene,
+                        "items": [{ "source": source, "visible": true }]
+                    }]
+                }),
+                EditOptions::default(),
+            );
+        }
     }
 
     pub fn filter_remove(&self, app: &Rc<App>, window: &AppWindow, list: &str) {

@@ -1602,7 +1602,7 @@ Live captions from this source's sound: speech recognition and optional translat
 |---|---|---|
 | `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local whisper.cpp `small.en`) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). Default `"whisper"`. |
 | `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in this source's sound: `en` (default) or `id`. Default `"en"`. |
-| `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the captions are translated into: `id` (default) or `en`. Default `"id"`. |
+| `target_language` | [SubtitlesTargetLanguage](#subtitlestargetlanguage) | Language the captions are translated into: `id` (default), `en`, or `none` to show only the original-language captions without a translator backend. Default `"id"`. |
 | `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence, slower but cleaner). Default `"opus"`. |
 
 ## SubtitlesAsr
@@ -1619,6 +1619,15 @@ One of:
 Spoken or caption language for the `subtitles` audio filter.
 
 One of: `"en"`, `"id"`.
+
+## SubtitlesTargetLanguage
+
+Target language for the subtitles audio filter; none disables translation and the translator backend.
+
+One of:
+
+- `"en"` \| `"id"`
+- `"none"`: Do not translate: original-language captions only, no translator backend loaded.
 
 ## SubtitlesTranslator
 
