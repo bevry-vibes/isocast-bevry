@@ -16,7 +16,7 @@ Status: 2026-12-24. This fork adds the Speaker Stage effects and a native speech
 - `crates/isocast-engine/src/speech.rs` taps source audio before the mix, runs bounded worker queues per source, publishes timed cues to `CueStore`, derives `caption.<source>.<language>` data keys, and schedules dub PCM into `dub.rs` buses/tracks.
 - `crates/isocast-engine/src/subtitles.rs` writes SRT sidecars and calls `isocast-mux::timed_text` to embed tx3g tracks after files finish.
 - `crates/isocast-engine/src/matte.rs` runs MODNet and PP-HumanSeg in-process through tract; no Python helper remains.
-- `crates/isocast-engine/src/record/` records separate dub audio tracks for dubbing filters; the source-before-mix tap prevents caption/dubbing feedback.
+- `crates/isocast-engine/src/record/` records separate dub audio tracks for dubbing filters; `stream/encoder.rs` and `stream/flv.rs` carry them as Enhanced RTMP AAC tracks with language/voice metadata (track 1 reserved for Twitch VOD), and the source-before-mix tap prevents caption/dubbing feedback.
 
 ## Optional extensions
 
@@ -25,6 +25,6 @@ Provider types are plain Rust traits/structs in `isocast-speech`, so an upstream
 ## Known limits to document in an upstream PR
 
 - Container subtitle embedding covers finished MOV/MP4/M4V files by rewriting them with tx3g tracks; RTMP/FLV has no universal timed-text track, so live caption data keys and rendered subtitle sources are the fallback.
-- Live shared-microphone speaker routing uses ECAPA online clustering in the engine speech worker for per-speaker caption keys and per-speaker dub tracks; automatic active-speaker dimming (the retired sidecar toggle behavior) is not migrated.
-- M1 live latency, RSS, CPU and drop measurements for the native runtime and the MODNet cost after removing the helper are unmeasured; deterministic functional tests and small native measurements are recorded in `docs/options-and-hardware.md` and the plan companion.
+- Live shared-microphone speaker routing uses ECAPA online clustering in the engine speech worker for per-speaker caption keys, per-speaker dub tracks and active-speaker focus (`speaker.<source>.active`/`speaker.active` data keys with `color_correction.focus_speaker`/`focus_source`).
+- M1 native component and live recording measurements and stream track checks are recorded in `docs/options-and-hardware.md` and the plan companion; long-duration runs remain unmeasured.
 - CI stays disabled on the fork while billing is unresolved.
