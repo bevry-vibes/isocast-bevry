@@ -127,6 +127,7 @@ fn is_choice(kind: &str) -> bool {
             | "window"
             | "application"
             | "application_audio"
+            | "subtitles"
     ) && !portal(kind)
 }
 
@@ -179,6 +180,36 @@ fn choices(s: &App, kind: &str) -> Vec<Choice> {
                 )
             })
             .collect();
+    }
+    if kind == "subtitles" {
+        let mut pipelines = Vec::new();
+        for src in &setup.sources {
+            for filter in &src.audio_filters {
+                let isocast_protocol::AudioFilterKind::Subtitles(subtitles) = &filter.kind else {
+                    continue;
+                };
+                let state = if filter.enabled { "" } else { " (disabled)" };
+                let target = match subtitles.target_language {
+                    isocast_protocol::SubtitlesTargetLanguage::None => "none",
+                    isocast_protocol::SubtitlesTargetLanguage::English => "en",
+                    isocast_protocol::SubtitlesTargetLanguage::Indonesian => "id",
+                };
+                pipelines.push((
+                    format!(
+                        "{} · {} · {} → {target}{state}",
+                        model::source_name(src),
+                        filter.key(),
+                        subtitles.source_language.code()
+                    ),
+                    json!({
+                        "source": src.id,
+                        "filter": filter.key(),
+                        "language": subtitles.source_language.code()
+                    }),
+                ));
+            }
+        }
+        return pipelines;
     }
 
     let mut options = Vec::new();
@@ -291,7 +322,7 @@ fn picked<'a>(draft: &Draft, options: &'a [Choice]) -> Option<&'a Value> {
         return options.iter().find(|(_, v)| v == pick).map(|(_, v)| v);
     }
     match draft.kind {
-        "camera" | "display" | "microphone" => options.first().map(|(_, v)| v),
+        "camera" | "display" | "microphone" | "subtitles" => options.first().map(|(_, v)| v),
         _ => None,
     }
 }
@@ -307,6 +338,7 @@ fn choose_input(s: &App) -> El {
         "display" => "Display",
         "window" => "Window",
         "application" | "application_audio" => "Application",
+        "subtitles" => "Subtitles audio filter",
         _ => "Device",
     };
     let mut heading = row()
@@ -348,6 +380,9 @@ fn choose_input(s: &App) -> El {
         let empty = match kind {
             "existing" => "No video sources yet.",
             "scene" => "No other scene can be nested here.",
+            "subtitles" => {
+                "No subtitle pipelines yet. Add a Subtitles audio filter to an audio source first."
+            }
             _ if s.session.devices.is_none() => "Looking for devices…",
             "camera" => "No cameras available.",
             _ => "No applications available.",
@@ -602,6 +637,8 @@ fn settings(s: &App) -> Result<Value, &'static str> {
                 && !input.is_empty()
             {
                 json!({"app":input})
+            } else if kind == "subtitles" && options.is_empty() {
+                return Err("Add a Subtitles audio filter to an audio source first.");
             } else {
                 picked(d, &options)
                     .cloned()
@@ -671,6 +708,7 @@ fn native_size(s: &App, source: &Source) -> Option<(u32, u32)> {
         SourceKind::Image(v) => v.width.zip(v.height),
         SourceKind::Slideshow(v) => v.width.zip(v.height),
         SourceKind::Text(v) => v.width.zip(v.height),
+        SourceKind::Subtitles(v) => v.style.width.zip(v.style.height),
         SourceKind::Color(v) => {
             let main = &s.session.setup.as_ref()?.canvas;
             Some(v.width.zip(v.height).unwrap_or((main.width, main.height)))

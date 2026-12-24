@@ -126,7 +126,7 @@ fn paragraph(s: &App, key: String, label: &str, path: String) -> El {
 pub(super) fn pair_size(s: &App, draft: &mut Value) {
     if !matches!(
         s.properties.kind(),
-        "color" | "camera" | "image" | "slideshow" | "text"
+        "color" | "camera" | "image" | "slideshow" | "text" | "subtitles"
     ) {
         return;
     }

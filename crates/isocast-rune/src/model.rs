@@ -49,6 +49,7 @@ pub const KINDS: &[KindInfo] = &[
     kind("slideshow", "Image Slide Show", "slideshow"),
     kind("media", "Media Source", "media"),
     kind("text", "Text", "text"),
+    kind("subtitles", "Subtitles", "subtitles"),
     kind("browser", "Browser", "browser"),
     kind("chat", "Chat", "chat"),
     kind("color", "Color Source", "color"),
