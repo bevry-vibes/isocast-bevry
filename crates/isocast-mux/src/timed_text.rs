@@ -64,13 +64,11 @@ impl TimedTextTrack {
             if duration == 0 {
                 continue;
             }
-            let mut bytes = text.as_bytes();
-            if bytes.len() > u16::MAX as usize {
-                bytes = &bytes[..u16::MAX as usize];
-                while !text.is_char_boundary(bytes.len()) {
-                    break;
-                }
+            let mut len = text.len().min(u16::MAX as usize);
+            while len > 0 && !text.is_char_boundary(len) {
+                len -= 1;
             }
+            let bytes = &text.as_bytes()[..len];
             let mut payload = Vec::with_capacity(2 + bytes.len());
             payload.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
             payload.extend_from_slice(bytes);
@@ -247,16 +245,16 @@ pub fn embed_timed_text_tracks(path: &Path, tracks: &[TimedTextTrack]) -> Result
                 .context("subtitle track duration overflow")?;
             updated_duration = updated_duration.max(movie_track_duration);
             let sample_entry = tx3g_sample_entry();
-            let trak = build_trak(
+            let trak = build_trak(&TrakInput {
                 id,
                 mov,
                 created,
-                movie_track_duration,
-                iso,
-                &sample_entry,
+                movie_duration: movie_track_duration,
+                language: iso,
+                sample_entry: &sample_entry,
                 payload_start,
-                offsets,
-            )?;
+                samples: offsets,
+            })?;
             id = id.checked_add(1).context("track id overflow")?;
             new_traks.push(trak);
             added_ids.push(raw_lang.clone());
@@ -616,16 +614,29 @@ fn u32_from(data: &[u8], at: usize) -> Result<u32> {
     ))
 }
 
-fn build_trak(
+struct TrakInput<'a> {
     id: u32,
     mov: bool,
     created: u64,
     movie_duration: u64,
-    language: &str,
-    sample_entry: &[u8],
+    language: &'a str,
+    sample_entry: &'a [u8],
     payload_start: u64,
-    samples: &[(u64, u32, u32)], // relative payload offset, duration ms, size
-) -> Result<Vec<u8>> {
+    /// Relative payload offset, duration in milliseconds, and byte size.
+    samples: &'a [(u64, u32, u32)],
+}
+
+fn build_trak(input: &TrakInput<'_>) -> Result<Vec<u8>> {
+    let TrakInput {
+        id,
+        mov,
+        created,
+        movie_duration,
+        language,
+        sample_entry,
+        payload_start,
+        samples,
+    } = *input;
     let mut body = Vec::new();
     let v1 = movie_duration > u64::from(u32::MAX) || created > u64::from(u32::MAX);
     body.extend(full(b"tkhd", u8::from(v1), 0xf, &{

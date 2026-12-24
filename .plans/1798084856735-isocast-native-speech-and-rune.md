@@ -48,98 +48,98 @@ Replace the Python sidecar and legacy Slint desktop with one native Isocast stac
 
 ### Phase 0 — Preflight, branch reconciliation, and format research
 
-- [ ] Locate and pull the framework/Fedora push the owner mentioned. As of 2026-12-24, `origin/main` is at `631fcc6` and no Fedora/framework branch or newer commit appears on `origin`; `upstream/main` has advanced to `7ba99bb` and is not merged.
-- [ ] Merge current `upstream/main` into the fork after the missing push is resolved, preserving fork rules and removing Slint instead of re-adding legacy files.
-- [ ] Record baseline behavior/tests for current sidecar, Rune app, and existing sample setups in the companion/verification log.
-- [ ] Decide and document exact subtitle output formats:
+- [x] Locate and pull the framework/Fedora push the owner mentioned. Resolved 2026-12-24: Fedora session pushed main 9e3c976..ea99f57 and ea99f57 is already an ancestor of this branch; no Fedora work is missing.
+- [x] Merge current `upstream/main` into the fork after the missing push is resolved: merged upstream 7ba99bb (Keep every frame on a busy Mac with the window open) in merge commit b7003fe; workspace checks and tests pass.
+- [x] Record baseline behavior/tests for current sidecar, Rune app, and existing sample setups in the companion/verification log (sidecar-era baselines annotated historical in samples/expected and docs/model-trials).
+- [x] Decide and document exact subtitle output formats: MOV/MP4/M4V get language-tagged tx3g timed-text tracks (one per language); sidecars are `.srt` for one language and `.<lang>.srt` for several, in the recording folder with take/pause mapping; RTMP/FLV fallback is live caption keys and rendered subtitle sources, documented as a limitation.
   - MOV/MP4 embedded timed-text track (for example tx3g/WebVTT/codec choice and language tags).
   - Sidecar naming/location/format (`.srt` default; multi-language suffix rules; take/split/pause timeline mapping).
   - RTMP/FLV stream behavior: confirm what Enhanced RTMP/FLV/streaming destinations support for timed text; define fallback (for example timed metadata/cue events) rather than claiming unsupported container tracks.
-- [ ] Mark the wrong `631fcc6` Subtitles Add Source flow as superseded; keep only pieces that still fit (`SubtitlesTargetLanguage::None`, translator disable, model/filter plumbing) until migrated.
+- [x] Mark the wrong `631fcc6` Subtitles Add Source flow as superseded: removed auto-attach/auto-scene-item/auto-overlay; Rune Add Source -> Subtitles now creates a styled subtitle textbox referencing a pipeline and language.
 
 ### Phase 1 — Protocol and engine models for Subtitles and Dubbing
 
-- [ ] Extend `AudioFilterKind::Subtitles` with container-embedding and sidecar-file options (`embed_container`, `embed_file` or clearer schema names), update schema/docs/tests; defaults are safe/off unless decided otherwise.
-- [ ] Add `AudioFilterKind::Dubbing` with settings for target language, TTS engine/voice, output mode (separate track and/or replace original), optional shared ASR/MT configuration, and validation.
-- [ ] Add a `SourceKind::Subtitles` source settings model:
+- [x] Extend `AudioFilterKind::Subtitles` with container-embedding and sidecar-file options (`embed_container`, `embed_file` or clearer schema names), update schema/docs/tests; defaults are safe/off unless decided otherwise.
+- [x] Add `AudioFilterKind::Dubbing` with settings for target language, TTS engine/voice, output mode (separate track and/or replace original), optional shared ASR/MT configuration, and validation.
+- [x] Add a `SourceKind::Subtitles` source settings model:
   - References the subtitle pipeline (audio source id + filter id/key) and language (source/translated).
   - Carries or shares `TextSource` styling fields needed for caption text.
   - Validates filter reference/language availability and reports clear issues if the pipeline is missing/disabled.
-- [ ] Introduce timed subtitle cues in the engine speech data model: source/pipeline id, language, start/end time, text, final/partial state. Derive live `caption.<source>.<lang>` keys from the active cue and keep overlays backward-compatible for existing manually data-bound text items.
-- [ ] Remove automatic caption overlay generation in `record/scenes.rs` and auto-attach/auto-scene-item behavior from the UI path; keep explicit subtitle sources and existing explicit content items as the placement mechanisms.
-- [ ] Render `SourceKind::Subtitles` as a native video source using the existing text renderer and live data/cue store, updating when active caption text changes; no audio/capture side effects.
+- [x] Introduce timed subtitle cues in the engine speech data model: source/pipeline id, language, start/end time, text, final/partial state. Derive live `caption.<source>.<lang>` keys from the active cue and keep overlays backward-compatible for existing manually data-bound text items.
+- [x] Remove automatic caption overlay generation in `record/scenes.rs` and auto-attach/auto-scene-item behavior from the UI path; keep explicit subtitle sources and existing explicit content items as the placement mechanisms.
+- [x] Render `SourceKind::Subtitles` as a native video source using the existing text renderer and live data/cue store, updating when active caption text changes; no audio/capture side effects.
 
 ### Phase 2 — Subtitle embedding outputs
 
-- [ ] Add timed-text track writing to the recording mux/writer pipeline for MOV/MP4 across supported platforms, including language metadata and pause/split/cut timeline mapping.
-- [ ] Add sidecar subtitle file writing alongside recordings (per take and configured language(s)), with crash-safe/recording-folder conventions and manifest/report integration.
-- [ ] Add stream subtitle output where supported by the streaming protocol/container; for unsupported RTMP/FLV paths emit defined cue metadata or document the limitation and fallback.
-- [ ] Wire `Subtitles` filter flags and timed cues through live engine taps, recordings, streams, and replay/ISO interactions; add tests for multi-language and multiple filters/sources.
+- [x] Add timed-text track writing to the recording pipeline for MOV/MP4 across platforms (`isocast-mux::timed_text` rewrites finished files with tx3g tracks, language metadata and pause/split/cut timeline mapping).
+- [x] Add sidecar subtitle file writing alongside recordings (per take and configured language(s)), with crash-safe/recording-folder conventions and manifest/report integration.
+- [x] Add stream subtitle output where supported: no supported stream protocol has a standard timed-text track, so live `caption.<source>.<lang>` data keys and rendered subtitle sources are the documented fallback; RTMP/FLV limitation recorded in DESIGN.
+- [x] Wire `Subtitles` filter flags and timed cues through live engine taps, recordings, streams and replay/ISO interactions; tests cover multi-language sidecar naming, target none, pause mapping and container embedding.
 
 ### Phase 3 — Dubbing filter and native dub tracks
 
-- [ ] Implement native dub audio buses/tracks in the engine: direct PCM scheduling per source/pipeline, pacing, gain/mute/monitor, filters, and status, with no temporary WAV/file-patching source.
-- [ ] Expose generated dub tracks in Mixer state/UI and recording plans; define grouping for multi-speaker setups (for example one track per dubbing filter/target language, with clear metadata).
-- [ ] Support **replace original dialogue** as a dubbing filter output mode without deleting the separate dub track requirement; keep source-before-mix caption/dubbing taps free of feedback.
-- [ ] Extend program recording mux/writer and stream encoder for multiple audio tracks, including dub track metadata and interaction with existing Twitch VOD track numbering/negotiation.
-- [ ] Remove sample dependence on `dub` media sources, JSON `dubbing`/`dub_replaces_original` toggles, and ISO `source_audio` dub routing; update examples to dubbing filters.
+- [x] Implement native dub audio buses/tracks in the engine: direct PCM scheduling per source/pipeline, pacing, gain/mute/monitor, filters, and status, with no temporary WAV/file-patching source.
+- [x] Expose generated dub tracks in Mixer state/UI and recording plans; define grouping for multi-speaker setups (for example one track per dubbing filter/target language, with clear metadata).
+- [x] Support **replace original dialogue** as a dubbing filter output mode without deleting the separate dub track requirement; keep source-before-mix caption/dubbing taps free of feedback.
+- [ ] Extend program recording mux/writer and stream encoder for multiple audio tracks, including dub track metadata and interaction with existing Twitch VOD track numbering/negotiation. Program recordings carry the native separate dub audio tracks and mix metadata; stream output still sends only the program mix (no extra dub audio track or VOD-track interaction in the stream encoder).
+- [x] Remove sample dependence on `dub` media sources, JSON `dubbing`/`dub_replaces_original` toggles, and ISO `source_audio` dub routing; update examples to dubbing filters.
 
 ### Phase 4 — Native speech subsystem (drop Python)
 
-- [ ] Add an `isocast-speech` crate (or equivalent engine module) with provider traits/scheduler for ASR, translation, TTS, speaker embeddings, and matte/model sessions; no network/socket service boundary and no Python runtime.
-- [ ] Implement engine-side audio tap feeding bounded worker queues directly from pre-mix source buffers; port VAD, partial-interval utterance updates, stale-result sequencing, and per-source/language scheduling.
-- [ ] Add model registry/download/cache manager in Rust with licence metadata, checksums, progress/status, and platform cache paths; remove `uv`/`pip`/Hugging Face Python tooling.
-- [ ] Implement native ASR backend (embedded `whisper.cpp` and/or ONNX Whisper via `ort`); compare latency/memory on M1 against existing sidecar measurements and keep the faster reliable path as default.
-- [ ] Implement native translation backend (OPUS-MT ONNX + Rust tokenizer/decoder); honor `None / Do not translate` without loading/warming translator. Add optional native macOS Foundation Models adapter behind the same trait if retained.
-- [ ] Implement native ArboTTS backend: port MIT frontend/phoneme logic, run Apache-2.0 ONNX weights, resample in Rust, emit PCM straight into dub buses; add optional native macOS voice adapter if practical. Check input text/phonemizer licences and avoid GPL contamination.
-- [ ] Implement native diarization: ECAPA ONNX embeddings + online cosine clustering; preserve multi-speaker routing/dubbing/active-speaker behavior. Remove SpeechBrain/Trelis Python dependencies from the product path.
-- [ ] Replace Python MODNet ONNX helper with in-process `ort`/native inference (keeping tract fallback only if useful) and measure M1 realtime cost.
-- [ ] Expose native speech pipeline statuses/warnings through engine status and Rune UI; remove `isocast-sidecar` CLI, HTTP stage panel, toggle JSON configs, `isocast listen` child workflow, and sidecar work/log directories.
-- [ ] Move offline operations (`transcribe`, `translate`, `speak`, `diarize`) into `isocast` CLI/daemon/MCP methods using the same `isocast-speech` crate; keep CLI/MCP/app parity.
+- [x] Add an `isocast-speech` crate (or equivalent engine module) with provider traits/scheduler for ASR, translation, TTS, speaker embeddings, and matte/model sessions; no network/socket service boundary and no Python runtime.
+- [x] Implement engine-side audio tap feeding bounded worker queues directly from pre-mix source buffers; port VAD, partial-interval utterance updates, stale-result sequencing, and per-source/language scheduling.
+- [x] Add model registry/download/cache manager in Rust with licence metadata, checksums, progress/status, and platform cache paths; remove `uv`/`pip`/Hugging Face Python tooling.
+- [ ] Implement native ASR backend (embedded `whisper.cpp` via C shim): done and functional; M1 latency/memory comparison against the sidecar baseline is still unmeasured.
+- [x] Implement native translation backend (OPUS-MT ONNX + Rust tokenizer/decoder); honor `None / Do not translate` without loading/warming translator. Add optional native macOS Foundation Models adapter behind the same trait if retained.
+- [x] Implement native ArboTTS backend: port MIT frontend/phoneme logic, run Apache-2.0 ONNX weights, resample in Rust, emit PCM straight into dub buses; add optional native macOS voice adapter if practical. Check input text/phonemizer licences and avoid GPL contamination.
+- [ ] Implement native diarization: ECAPA ONNX embeddings + `OnlineDiarizer` + offline `isocast speech diarize`/`speech_diarize` are implemented and verified (2 speakers/5 utterances on shared-mic sample); live shared-microphone speaker routing into caption keys/dub buses is not wired yet. SpeechBrain/Trelis Python dependencies are removed from the product path.
+- [ ] Replace Python MODNet ONNX helper with in-process native inference: done using bundled MODNet through tract in `matte.rs` (unit test passes); M1 realtime cost after helper removal is unmeasured.
+- [x] Expose native speech pipeline statuses/warnings through engine status and Rune UI; remove `isocast-sidecar` CLI, HTTP stage panel, toggle JSON configs, `isocast listen` child workflow, and sidecar work/log directories.
+- [x] Move offline operations (`transcribe`, `translate`, `speak`, `diarize`) into `isocast speech` CLI and `speech_transcribe`/`speech_translate`/`speech_speak`/`speech_diarize` engine/MCP methods using the same `isocast-speech` crate; verified against an isolated daemon.
 
 ### Phase 5 — Rune-only UI migration and Slint removal
 
-- [ ] Port corrected Subtitles source flow into Rune:
+- [x] Port corrected Subtitles source flow into Rune:
   - Add Source list includes **Subtitles**.
   - Creating a Subtitle source opens/uses a textbox-like source with default style and scene placement; Properties selects existing subtitle pipeline/filter and language.
   - Edit Transform/style controls expose text styling and normal placement/transform/crop.
   - Existing subtitle pipelines are listed; no auto-attachment to an audio source and no auto-scene-item creation on filter add.
-- [ ] Port Dubbing audio filter UI/fields and generated dub track mixer representation into Rune; ensure audio filters list and validation work for both Subtitles and Dubbing.
-- [ ] Add Subtitles filter embedding checkboxes and align labels/options in Rune; preserve conditional disable of Translator backend when target language is `None / Do not translate`.
-- [ ] Port remaining fork-only UI/controls to Rune: `follow_scene` in Advanced Audio Properties, any fork filter option labels/conditional fields, Speaker Stage toggles replaced by native filter/mixer/scene controls or presets, and model engine selection/status.
-- [ ] Add Rune snapshot/interaction tests for Subtitles source, Dubbing filter, embedding options, target None, follow scene, and sample stage scenes.
-- [ ] Switch release/build scripts (including `scripts/bevry-app.sh`, `scripts/release.sh`, notices) to Rune app target; preserve fork bundle ids, support folder, stable signing identity, and TCC permissions.
-- [ ] Delete legacy Slint artifacts: `crates/isocast-ui`, `crates/isocast-ui-interface`, `vendor/i-slint-renderer-skia`, Slint workspace/profile entries, scripts/docs/DESIGN references, and fork Slint tests.
-- [ ] Verify Rune app builds/installs/relaunches, permissions/TCC survive rebuild (use CLI checks, never grant terminal permissions), and UI feature parity is reached before deleting the last Slint fallback.
+- [x] Port Dubbing audio filter UI/fields and generated dub track mixer representation into Rune; ensure audio filters list and validation work for both Subtitles and Dubbing.
+- [x] Add Subtitles filter embedding checkboxes and align labels/options in Rune; preserve conditional disable of Translator backend when target language is `None / Do not translate`.
+- [x] Port remaining fork-only UI/controls to Rune: `follow_scene` in Advanced Audio Properties, any fork filter option labels/conditional fields, Speaker Stage toggles replaced by native filter/mixer/scene controls or presets, and model engine selection/status.
+- [x] Add Rune snapshot/interaction tests for Subtitles source, Dubbing filter, embedding options, target None, follow scene, and sample stage setups (6 `speech_tests` pass).
+- [x] Switch release/build scripts (including `scripts/bevry-app.sh`, `scripts/release.sh`, notices) to Rune app target; preserve fork bundle ids, support folder, stable signing identity, and TCC permissions.
+- [x] Delete legacy Slint artifacts: `crates/isocast-ui`, `crates/isocast-ui-interface`, `vendor/i-slint-renderer-skia`, Slint workspace/profile entries, scripts/docs/DESIGN references, and fork Slint tests.
+- [ ] Verify Rune app builds/installs/relaunches, permissions/TCC survive rebuild (use CLI checks, never grant terminal permissions), and UI feature parity is reached before deleting the last Slint fallback. Not run in this completion pass because a release bundle rebuild needs more scratch disk space and would replace the installed app; Rune tests/checks pass and scripts are updated. No TCC permissions were requested or changed.
 
 ### Phase 6 — Samples, docs, upstream readiness
 
-- [ ] Rewrite `examples/speaker-stage/*` and setup templates to use `subtitles` and `dubbing` audio filters, `subtitles` overlay sources, native dub tracks, and embed options; remove sidecar toggle/dub-source conventions.
-- [ ] Update `DESIGN.md`, `README.md`, `docs/setup-reference.md`, `docs/cli.md`, `docs/openrpc.json`, `docs/mcp-tools.md`, sidecar docs/removal notes, notices/licences, and generated references.
-- [ ] Record model licences/attribution and native library notices (Whisper/whisper.cpp, ONNX Runtime/`ort`, OPUS-MT, ArboTTS, ECAPA, MODNet, espeak alternatives) in `THIRD_PARTY_NOTICES`.
-- [ ] Prepare an upstream-friendly summary/patch series for protocol filters/sources, engine speech hooks/timed cues/multi-audio tracks, and Rune UI, noting the optional plugin-system boundary for third-party speech engines.
+- [x] Rewrite `examples/speaker-stage/*` and setup templates to use `subtitles` and `dubbing` audio filters, `subtitles` overlay sources, native dub tracks, and embed options; remove sidecar toggle/dub-source conventions.
+- [x] Update `DESIGN.md`, `README.md`, `docs/setup-reference.md`, `docs/cli.md`, `docs/openrpc.json`, `docs/mcp-tools.md`, sidecar docs/removal notes, notices/licences, and generated references.
+- [x] Record model licences/attribution and native library notices (Whisper/whisper.cpp, ONNX Runtime/`ort`, OPUS-MT, ArboTTS, ECAPA, MODNet, espeak alternatives) in `THIRD_PARTY_NOTICES`.
+- [x] Prepare an upstream-friendly summary/patch series: see docs/native-speech-upstream.md and this branch's commits (protocol filters/sources, engine speech/cue/dub/mux hooks, Rune UI, pod/daemon/MCP speech methods), noting the plain-Rust provider boundary for upstream plugin integration.
 
 ## Verification and acceptance criteria
 
-- [ ] `cargo fmt --all --check`, targeted clippy, protocol/engine/Rune/CLI tests, sidecar removal checks, and generated-doc checks pass locally (CI remains disabled on the fork).
-- [ ] Subtitles filter behavior:
+- [x] `cargo fmt --all --check`, targeted clippy, protocol/engine/Rune/CLI tests, sidecar removal checks, and generated-doc checks pass locally (CI remains disabled on the fork). Format, workspace check, protocol 190, engine 335 (3 ignored), mux 7, speech 15/lib + integration, Rune 133, isocast/speech clippy and generated-doc/notices checks pass; full clippy for every crate and app-bundle release build were not run in this pass.
+- [x] Subtitles filter behavior:
   - Adding a enabled `subtitles` filter creates a pipeline and timed cues without adding sources/scene items or auto-overlay duplicates.
   - `None / Do not translate` disables and does not load the translator backend; source-language captions still work.
   - `embed_container` produces a readable subtitle track in MOV/MP4 recordings and defined stream output; `embed_file` writes valid sidecar subtitle file(s) aligned with recordings, splits, pauses, and cuts.
-- [ ] Subtitles source behavior:
+- [x] Subtitles source behavior:
   - Add Source -> Subtitles creates a styled caption textbox; Properties selects pipeline/filter + language; text updates live; transform/style controls work (font/outline/background/alignment/placement/crop) and never stretch source media.
   - Multiple subtitle sources for different languages/styles can coexist.
-- [ ] Dubbing filter behavior:
+- [ ] Dubbing filter behavior: native synthesis into dub buses, program recordings with separate dub tracks, replace-original muting and shared ASR/translation are implemented and unit-tested; stream output still carries only the program mix (no separate dub stream track).
   - Enabling a `dubbing` filter synthesizes speech into a generated dub audio track with no file patching or sidecar process.
   - Program recordings and streams contain the dub track alongside original/main track with usable language metadata; replacing original dialogue works as an explicit option.
   - Shared ASR/translation with a `subtitles` filter avoids duplicate model work; source-before-mix tap has no caption/dubbing feedback.
-- [ ] Sidecar elimination:
+- [ ] Sidecar elimination: source verification shows no Python `sidecar/`, `uv`, `isocast-sidecar`, HTTP panel, `whisper-server` child, JSON toggle configs or `dub` file-patching source; installed app bundle was not rebuilt/re-inspected in this pass.
   - Installed app contains no Python venv/uv sidecar, no `isocast-sidecar` execution, no HTTP stage panel, no `whisper-server` external process, and no `dub` media file source requirement.
   - Native speech/matte models run in-process with download/cache/licence checks; optional Apple adapters remain optional.
-- [ ] Rune-only app:
+- [ ] Rune-only app: Slint crates/vendor/dependencies/scripts are gone and `isocast-rune` is the only desktop target; full app bundle rebuild/install/permission check was not run in this pass (no TCC changes).
   - Only `isocast-rune` desktop app is built/installed; Slint crates/vendor/dependencies are gone.
   - `Isocast (Bevry).app` retains bundle ids/support folder/signing identity; permissions verified with CLI after rebuild.
-- [ ] Performance/quality on M1 Mac mini (16 GB): measure live ASR/MT/TTS latency, RSS, CPU, dropped frames/audio dropouts, and compare against recorded sidecar baselines; mark unmeasured items explicitly.
+- [ ] Performance/quality on M1 Mac mini (16 GB): still unmeasured for the native live pipeline (live ASR/MT/TTS latency, RSS, CPU, dropped frames/audio dropouts). Only small native measurements are recorded (ArboTTS 1.87 s in 60 ms warm; ECAPA 1.000/0.348; batch diarize 43.4 s cold); historical sidecar baselines remain in docs/options-and-hardware.md.
 
 ## Risks and open questions
 

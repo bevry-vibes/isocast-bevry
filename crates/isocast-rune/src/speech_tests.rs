@@ -68,6 +68,33 @@ fn key_with_text(desk: &Desk, prefix: &str, text: &str) -> Option<String> {
 }
 
 #[test]
+fn speaker_stage_sample_setups_validate() {
+    for (name, text) in [
+        (
+            "floating.toml",
+            include_str!("../../../examples/speaker-stage/floating.toml"),
+        ),
+        (
+            "multi.toml",
+            include_str!("../../../examples/speaker-stage/multi.toml"),
+        ),
+        (
+            "shared-mic.toml",
+            include_str!("../../../examples/speaker-stage/shared-mic.toml"),
+        ),
+        (
+            "dub.toml",
+            include_str!("../../../examples/speaker-stage/dub.toml"),
+        ),
+    ] {
+        let setup = isocast_protocol::Setup::from_toml(text)
+            .unwrap_or_else(|err| panic!("{name}: {err:?}"));
+        let issues = setup.validate();
+        assert!(issues.is_empty(), "{name}: {issues:?}");
+    }
+}
+
+#[test]
 fn add_source_lists_pipelines_and_creates_a_subtitle_textbox() {
     let mut desk = Desk::new();
     with_subtitles(&mut desk, "none", false);

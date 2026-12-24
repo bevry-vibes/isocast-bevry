@@ -4,6 +4,7 @@ use std::path::Path;
 
 use isocast_speech::{EcapaEmbedder, ModelRegistry, OnlineDiarizer, resample};
 
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn read_wav_mono(path: &Path) -> (u32, Vec<f32>) {
     let bytes = fs::read(path).expect("wav bytes");
     assert_eq!(&bytes[..4], b"RIFF");

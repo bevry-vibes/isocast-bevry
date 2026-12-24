@@ -14,6 +14,7 @@ use crate::tts::{ArboTts, ArboVoice, TtsAudio};
 use crate::vad::{EnergyVad, VadConfig, VadEvent, resample};
 
 /// Read a 16-bit PCM or 32-bit float WAV file, mixing channels to mono.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 pub fn read_wav_mono(path: &Path) -> Result<(u32, Vec<f32>)> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {

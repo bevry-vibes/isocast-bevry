@@ -225,11 +225,11 @@ impl ArboTts {
             if let Some(id) = self.id_map.get(&ch) {
                 ids.push(*id);
                 ids.push(0);
-            } else if ch.is_whitespace() {
-                if let Some(id) = self.id_map.get(&' ') {
-                    ids.push(*id);
-                    ids.push(0);
-                }
+            } else if ch.is_whitespace()
+                && let Some(id) = self.id_map.get(&' ')
+            {
+                ids.push(*id);
+                ids.push(0);
             }
         }
         ids.push(2);
@@ -327,7 +327,7 @@ pub fn split_chunks(text: &str) -> Vec<(String, f32)> {
             continue;
         }
         let clauses: Vec<String> = sentence
-            .split_inclusive(|c| matches!(c, ',' | ';' | ':'))
+            .split_inclusive([',', ';', ':'])
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty())
             .collect();
@@ -499,12 +499,10 @@ fn id_word_to_phonemes(word: &str) -> String {
     if let Some(prefix) = PEPET_PREFIXES
         .iter()
         .find(|prefix| original.starts_with(**prefix))
+        && let Some(index) = prefix.chars().position(|c| c == 'e')
+        && index < chars.len()
     {
-        if let Some(index) = prefix.chars().position(|c| c == 'e')
-            && index < chars.len()
-        {
-            chars[index] = 'ə';
-        }
+        chars[index] = 'ə';
     }
     for ch in &mut chars {
         if *ch == 'e' {

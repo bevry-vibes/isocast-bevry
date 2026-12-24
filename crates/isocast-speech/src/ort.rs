@@ -100,12 +100,12 @@ pub fn find_onnxruntime() -> Result<PathBuf> {
         &["libonnxruntime.so"]
     };
     let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            dirs.push(dir.join("Frameworks"));
-            dirs.push(dir.join("lib"));
-            dirs.push(dir.to_path_buf());
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        dirs.push(dir.join("Frameworks"));
+        dirs.push(dir.join("lib"));
+        dirs.push(dir.to_path_buf());
     }
     if let Ok(root) = std::env::var("ISOCAST_CACHE_DIR")
         && !root.is_empty()
@@ -269,7 +269,5 @@ impl Drop for OrtSession {
 
 /// Helper to check the library loads and reports a version, for diagnostics.
 pub fn probe_library() -> Result<PathBuf> {
-    find_onnxruntime()
-        .context("ONNX Runtime discovery failed")
-        .map(|path| if path.is_file() { path } else { path })
+    find_onnxruntime().context("ONNX Runtime discovery failed")
 }

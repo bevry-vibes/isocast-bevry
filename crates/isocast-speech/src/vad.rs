@@ -296,7 +296,7 @@ mod tests {
             })
             .expect("utterance");
         assert_eq!(start, 1000);
-        assert!(end >= 2100 && end <= 2250, "{end}");
+        assert!((2100..=2250).contains(&end), "{end}");
         assert!((samples.len() as i64 - 16_000 * 12 / 10).abs() < 2000);
     }
 

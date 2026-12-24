@@ -8,10 +8,9 @@ fn translates_english_to_indonesian_when_configured() {
         eprintln!("skip: ISOCAST_ONNXRUNTIME_LIB is not set");
         return;
     }
-    if ModelRegistry::default()
+    if !ModelRegistry::default()
         .path(ModelRegistry::spec("opus-mt-en-id-decoder").unwrap())
         .is_file()
-        == false
     {
         eprintln!("skip: OPUS-MT files are not cached");
         return;
