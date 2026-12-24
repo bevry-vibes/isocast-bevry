@@ -1441,6 +1441,7 @@ Plus one of these, chosen by its tag:
 - `kind = "image"`: [ImageSource](#imagesource)
 - `kind = "slideshow"`: [SlideshowSource](#slideshowsource)
 - `kind = "text"`: [TextSource](#textsource)
+- `kind = "subtitles"`: [SubtitlesSource](#subtitlessource)
 - `kind = "media"`: [MediaSource](#mediasource)
 - `kind = "browser"`: [BrowserSource](#browsersource)
 - `kind = "chat"`: [ChatSource](#chatsource)
@@ -1494,6 +1495,7 @@ Plus one of these, chosen by its tag:
 - `kind = "upward_compressor"`: [UpwardCompressor](#upwardcompressor)
 - `kind = "equalizer"`: [Equalizer](#equalizer)
 - `kind = "subtitles"`: [Subtitles](#subtitles)
+- `kind = "dubbing"`: [Dubbing](#dubbing)
 
 ## Gain
 
@@ -1596,11 +1598,13 @@ Turns the lows, mids and highs up or down (OBS's 3-Band Equalizer). The bands me
 
 ## Subtitles
 
-Live captions from this source's sound: speech recognition and optional translation publish live text to the program's `caption.en` and `caption.id` data keys. The audio itself passes through unchanged.
+Live captions from this source's sound: native speech recognition and optional translation publish timed cues and live text to the program's `caption.<source>.en` and `caption.<source>.id` data keys. The audio itself passes through unchanged.
 
 | Field | Type | Description |
 |---|---|---|
-| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local whisper.cpp `small.en`) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). Default `"whisper"`. |
+| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper) or `trelis` (Trelis streaming-transcription-1, 20 languages including Indonesian, slower to load). Default `"whisper"`. |
+| `embed_container` | boolean | Embed subtitle cues in the recording container and stream where the protocol or container supports a timed-text track. Default `false`. |
+| `embed_file` | boolean | Write a subtitle sidecar file (for example `.srt`) alongside each recording file. Default `false`. |
 | `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in this source's sound: `en` (default) or `id`. Default `"en"`. |
 | `target_language` | [SubtitlesTargetLanguage](#subtitlestargetlanguage) | Language the captions are translated into: `id` (default), `en`, or `none` to show only the original-language captions without a translator backend. Default `"id"`. |
 | `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence, slower but cleaner). Default `"opus"`. |
@@ -1637,6 +1641,31 @@ One of:
 
 - `"opus"`: Local OPUS-MT (fast, default).
 - `"foundation"`: Apple Foundation Models (macOS 26+, slower, cleaner).
+
+## Dubbing
+
+Speech recognition and synthesis that produce a native dub audio track from this source's sound. Shares cached recognition and translation with a `subtitles` filter on the same source and language.
+
+| Field | Type | Description |
+|---|---|---|
+| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default) or `trelis`. Default `"whisper"`. |
+| `replace_original` | boolean | Replace (mute) the original dialogue in the program mix while the dub track plays. Default `false`. |
+| `separate_track` | boolean | Mix the synthesized speech into a separate native dub audio track. Default `true`. |
+| `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in this source's sound: `en` (default) or `id`. Default `"en"`. |
+| `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the dub speaks: `id` (default) or `en`. Default `"id"`. |
+| `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default) or `foundation`. Default `"opus"`. |
+| `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), or `siri` (optional macOS voice). Default `"arbo"`. |
+| `voice` | string | Voice name for the selected synthesis engine, such as `nina` or `omar` for ArboTTS. Default `"nina"`. |
+
+## DubbingTts
+
+Speech synthesis engine for the `dubbing` audio filter.
+
+One of:
+
+- `"arbo"`: Local open-weight ArboTTS (default).
+- `"say"`: Optional macOS `say` voice adapter.
+- `"siri"`: Optional macOS Siri voice adapter.
 
 ## SourceEncoder
 
@@ -1765,6 +1794,30 @@ Images shown one after another (OBS's Image Slide Show), each fitted inside the 
 | `slide_ms` | integer | How long each image shows, in milliseconds. Default `8000`. |
 | `transition` | [Transition](#transition) | How one image changes to the next (a fade by default). Default `{"duration_ms": 700, "kind": "fade"}`. |
 | `width` | integer (optional) | Size in pixels; the first image's size if absent. |
+
+## SubtitlesSource
+
+Live caption textbox: shows one subtitle pipeline's active cue in a chosen language, styled like a text source. Unlike a text source it is data-bound to the pipeline's cue store, so it draws nothing while no caption is active. Placement and transform belong to its scene item(s).
+
+| Field | Type | Description |
+|---|---|---|
+| `align` | [TextAlign](#textalign) |  Default `"left"`. |
+| `background` | [Color](#color) (optional) | A colour behind the text box. |
+| `color` | [Color](#color) |  Default `"#ffffff"`. |
+| `filter` | string | The filter id (or `subtitles` when unnamed) of that source's subtitle pipeline. Default `"subtitles"`. |
+| `font` | string | A font family installed on this Mac, like "Helvetica Neue" or "Menlo". Default `"Helvetica Neue"`. |
+| `height` | integer (optional) | A fixed height in pixels; defaults to 120 for a subtitle textbox. Default `120`. |
+| `italic` | boolean |  Default `false`. |
+| `language` | [SubtitlesLanguage](#subtitleslanguage) | Which caption language this textbox shows. Default `"en"`. |
+| `line_height` | number | Line spacing, as a multiple of the font size. Default `1.2`. |
+| `outline` | [TextOutline](#textoutline) (optional) | |
+| `padding` | integer | Space around the text, in pixels. Default `0`. |
+| `shadow` | [TextShadow](#textshadow) (optional) | |
+| `size` | number | Font size in pixels. Default `72.0`. |
+| `source` | string | The audio source whose `subtitles` audio filter provides the cues. Default `""`. |
+| `weight` | integer | 100 (thin) to 900 (black); 400 is regular, 700 bold. Default `400`. Max 65535. |
+| `width` | integer (optional) | A fixed width in pixels; defaults to 960 for a subtitle textbox. Default `960`. |
+| `wrap_width` | integer (optional) | Wrap lines at this width in pixels; otherwise each line of the text is one line. |
 
 ## MediaSource
 

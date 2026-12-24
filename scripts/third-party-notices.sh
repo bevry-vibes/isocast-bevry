@@ -283,6 +283,47 @@ print((xaac_dir / "libxaac" / "NOTICE").read_text().rstrip())
 print()
 print((xaac_dir / "libxaac" / "LICENSE").read_text().rstrip())
 
+section("Native speech and matte models")
+print("""The native speech subsystem (isocast-speech) links whisper.cpp / ggml
+(MIT, https://github.com/ggerganov/whisper.cpp) when available and loads
+ONNX Runtime (MIT, https://github.com/microsoft/onnxruntime) dynamically for
+translation, synthesis and speaker embeddings. ONNX Runtime's licence text
+follows.
+""")
+print((root / "crates/isocast-speech/third_party/LICENSE-onnxruntime").read_text().rstrip())
+print()
+print("""Bundled open-weight models in crates/isocast-engine/models (copied into the
+engine binary, licences included there):
+- YuNet face detection (MIT, OpenCV Zoo), face_detection_yunet_2026may.onnx
+- PP-HumanSeg (Apache-2.0, OpenCV Zoo), human_segmentation_pphumanseg_2023mar.onnx
+- MODNet photographic matting (Apache-2.0), modnet_photographic.onnx
+""")
+for name, path in [
+    ("YuNet", root / "crates/isocast-engine/models/yunet/LICENSE"),
+    ("PP-HumanSeg", root / "crates/isocast-engine/models/pphumanseg/LICENSE"),
+    ("MODNet", root / "crates/isocast-engine/models/modnet/LICENSE"),
+]:
+    print(f"--- {name} ---")
+    print(path.read_text().rstrip())
+    print()
+print("""Models downloaded on demand into the user's cache (never bundled with the
+app, verified by SHA-256 by isocast-speech's registry):
+- Whisper small.en / multilingual small GGML q5_1 conversions (OpenAI Whisper
+  weights MIT, whisper.cpp conversions MIT; https://github.com/openai/whisper
+  and https://huggingface.co/ggerganov/whisper.cpp)
+- OPUS-MT en->id / id->en encoder, decoder and tokenizer (Helsinki-NLP,
+  Apache-2.0; Xenova ONNX quantized conversions,
+  https://huggingface.co/Xenova/opus-mt-en-id and opus-mt-id-en)
+- ArboTTS Nina v3.0.0 and Omar v3.1.0 ONNX weights (Apache-2.0,
+  https://github.com/ARBO-TEAM/arboTTS); its MIT English/Indonesian frontend
+  rules were ported to Rust in isocast-speech/src/tts.rs
+- ECAPA-TDNN VoxCeleb speaker embeddings (SpeechBrain Apache-2.0 base;
+  kenrunio/transcriber-speaker-onnx Apache-2.0 ONNX conversion,
+  https://huggingface.co/kenrunio/transcriber-speaker-onnx)
+Optional macOS voices use the operating system's /usr/bin/say voices and ship
+no model weights with Isocast.
+""")
+
 section(f"Rust crates ({len(rows)})")
 print("Crate, version, licence, link.")
 print()

@@ -12,7 +12,7 @@ By default it offers seven tools; see
 [Let an AI agent run Isocast](agents.md). With `isocast mcp --tools all`,
 each method of the API the app and the CLI use is its own tool:
 
-123 tools. Arguments marked required must be given; ids, not names,
+127 tools. Arguments marked required must be given; ids, not names,
 address sources, scenes and clips. Errors name the field and list the
 valid options.
 
@@ -840,6 +840,47 @@ List recent show logs (newest first). A show begins when the first stream or rec
 ## shutdown_idle_daemon
 
 Shut down the recording daemon only if its atomic idle check permits it. Refuses active recording, streaming, exports, replay or camera work; cancels an idle calibration. Never launches or force-terminates a daemon; use before updating or uninstalling after closing the app.
+
+## speech_diarize
+
+Diarize a WAV file offline: VAD slices utterances, ECAPA ONNX embeddings cluster speakers online, and Whisper transcribes each utterance.
+
+| Argument | Type | Description |
+|---|---|---|
+| `language` | string | Spoken language code: `en` (default) or `id`. |
+| `path` (required) | string | WAV file path (16-bit PCM or 32-bit float, any channel count). |
+| `threshold` | number | Cosine similarity threshold for an existing speaker slot (0..=1). |
+
+## speech_speak
+
+Synthesize speech offline with ArboTTS (voice nina or omar) into a 48 kHz mono WAV file.
+
+| Argument | Type | Description |
+|---|---|---|
+| `output` (required) | string | Output WAV path (48 kHz mono 16-bit PCM). |
+| `speed` | number | Speaking speed multiplier (default 1.0). |
+| `text` (required) | string |  |
+| `voice` | string | ArboTTS voice: `nina` (default) or `omar`. |
+
+## speech_transcribe
+
+Transcribe a WAV file offline with native Whisper. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.
+
+| Argument | Type | Description |
+|---|---|---|
+| `language` | string | Spoken language code: `en` (default) or `id`. |
+| `path` (required) | string | WAV file path (16-bit PCM or 32-bit float, any channel count). |
+| `translate` | boolean | Ask Whisper for an English translation of the speech. |
+
+## speech_translate
+
+Translate text offline between English and Indonesian with native OPUS-MT.
+
+| Argument | Type | Description |
+|---|---|---|
+| `from` | string | Source language code (`en` or `id`). |
+| `text` (required) | string |  |
+| `to` | string | Target language code (`id` or `en`). |
 
 ## split_take
 

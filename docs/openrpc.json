@@ -1039,6 +1039,23 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Dubbing"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "dubbing",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           }
         ],
         "properties": {
@@ -1221,6 +1238,23 @@
             "properties": {
               "kind": {
                 "const": "subtitles",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DubbingResult"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "dubbing",
                 "type": "string"
               }
             },
@@ -6343,6 +6377,168 @@
         },
         "type": "object"
       },
+      "Dubbing": {
+        "description": "Speech recognition and synthesis that produce a native dub audio track\nfrom this source's sound. Shares cached recognition and translation\nwith a `subtitles` filter on the same source and language.",
+        "properties": {
+          "asr_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesAsr"
+              }
+            ],
+            "default": "whisper",
+            "description": "Speech recognition engine: `whisper` (default) or `trelis`."
+          },
+          "replace_original": {
+            "default": false,
+            "description": "Replace (mute) the original dialogue in the program mix while the\ndub track plays.",
+            "type": "boolean"
+          },
+          "separate_track": {
+            "default": true,
+            "description": "Mix the synthesized speech into a separate native dub audio track.",
+            "type": "boolean"
+          },
+          "source_language": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesLanguage"
+              }
+            ],
+            "default": "en",
+            "description": "Spoken language in this source's sound: `en` (default) or `id`."
+          },
+          "target_language": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesLanguage"
+              }
+            ],
+            "default": "id",
+            "description": "Language the dub speaks: `id` (default) or `en`."
+          },
+          "translator_backend": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesTranslator"
+              }
+            ],
+            "default": "opus",
+            "description": "Translation engine: `opus` (default) or `foundation`."
+          },
+          "tts_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DubbingTts"
+              }
+            ],
+            "default": "arbo",
+            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), or `siri` (optional\nmacOS voice)."
+          },
+          "voice": {
+            "default": "nina",
+            "description": "Voice name for the selected synthesis engine, such as `nina` or\n`omar` for ArboTTS.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DubbingResult": {
+        "description": "Speech recognition and synthesis that produce a native dub audio track\nfrom this source's sound. Shares cached recognition and translation\nwith a `subtitles` filter on the same source and language.",
+        "properties": {
+          "asr_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesAsr"
+              }
+            ],
+            "default": "whisper",
+            "description": "Speech recognition engine: `whisper` (default) or `trelis`."
+          },
+          "replace_original": {
+            "default": false,
+            "description": "Replace (mute) the original dialogue in the program mix while the\ndub track plays.",
+            "type": "boolean"
+          },
+          "separate_track": {
+            "default": true,
+            "description": "Mix the synthesized speech into a separate native dub audio track.",
+            "type": "boolean"
+          },
+          "source_language": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesLanguage"
+              }
+            ],
+            "default": "en",
+            "description": "Spoken language in this source's sound: `en` (default) or `id`."
+          },
+          "target_language": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesLanguage"
+              }
+            ],
+            "default": "id",
+            "description": "Language the dub speaks: `id` (default) or `en`."
+          },
+          "translator_backend": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesTranslator"
+              }
+            ],
+            "default": "opus",
+            "description": "Translation engine: `opus` (default) or `foundation`."
+          },
+          "tts_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DubbingTts"
+              }
+            ],
+            "default": "arbo",
+            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), or `siri` (optional\nmacOS voice)."
+          },
+          "voice": {
+            "default": "nina",
+            "description": "Voice name for the selected synthesis engine, such as `nina` or\n`omar` for ArboTTS.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asr_engine",
+          "translator_backend",
+          "source_language",
+          "target_language",
+          "tts_engine",
+          "voice",
+          "separate_track",
+          "replace_original"
+        ],
+        "type": "object"
+      },
+      "DubbingTts": {
+        "description": "Speech synthesis engine for the `dubbing` audio filter.",
+        "oneOf": [
+          {
+            "const": "arbo",
+            "description": "Local open-weight ArboTTS (default).",
+            "type": "string"
+          },
+          {
+            "const": "say",
+            "description": "Optional macOS `say` voice adapter.",
+            "type": "string"
+          },
+          {
+            "const": "siri",
+            "description": "Optional macOS Siri voice adapter.",
+            "type": "string"
+          }
+        ]
+      },
       "Easing": {
         "anyOf": [
           {
@@ -6781,6 +6977,17 @@
               "$ref": "#/components/schemas/SourceStatus"
             },
             "type": "array"
+          },
+          "speech": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpeechStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Native speech models, subtitle/dubbing pipelines and warnings."
           },
           "uptime_seconds": {
             "description": "Seconds since it started.",
@@ -23304,6 +23511,23 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/SubtitlesSource"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "subtitles",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/MediaSource"
               }
             ],
@@ -23860,6 +24084,23 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/SubtitlesSourceResult"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "subtitles",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/MediaSourceResult"
               }
             ],
@@ -24277,6 +24518,391 @@
           "color_low",
           "color_high",
           "opacity"
+        ],
+        "type": "object"
+      },
+      "SpeechDiarization": {
+        "description": "Result of `speech_diarize`.",
+        "properties": {
+          "elapsed_ms": {
+            "format": "double",
+            "type": "number"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/SpeechDiarizedSegment"
+            },
+            "type": "array"
+          },
+          "speakers": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "speakers",
+          "segments",
+          "elapsed_ms"
+        ],
+        "type": "object"
+      },
+      "SpeechDiarizeParams": {
+        "additionalProperties": false,
+        "description": "Parameters of `speech_diarize`: cluster speakers and transcribe a WAV.",
+        "properties": {
+          "language": {
+            "default": "en",
+            "description": "Spoken language code: `en` (default) or `id`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "WAV file path (16-bit PCM or 32-bit float, any channel count).",
+            "type": "string"
+          },
+          "threshold": {
+            "default": 0.45,
+            "description": "Cosine similarity threshold for an existing speaker slot (0..=1).",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "SpeechDiarizedSegment": {
+        "description": "One diarized utterance.",
+        "properties": {
+          "end_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "speaker": {
+            "description": "Zero-based speaker slot, assigned in first-heard order.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "speaker",
+          "start_ms",
+          "end_ms",
+          "text"
+        ],
+        "type": "object"
+      },
+      "SpeechModelStatus": {
+        "description": "Status of one native speech model, for CLI, daemon and UI reporting.",
+        "properties": {
+          "error": {
+            "description": "Last error while preparing the model, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Registry model id, such as `whisper-small`.",
+            "type": "string"
+          },
+          "installed": {
+            "description": "Whether the model file is cached locally and verified.",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "What the model does: `asr`, `translate`, `tts`, `speaker`, or `matte`.",
+            "type": "string"
+          },
+          "license": {
+            "description": "Licence name, such as `MIT` or `Apache-2.0`.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Human-readable model name.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Local cache path when installed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "description": "Download progress from 0 to 1 while a download runs.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "license",
+          "installed"
+        ],
+        "type": "object"
+      },
+      "SpeechPipelineStatus": {
+        "description": "Status of one source's subtitle or dubbing pipeline.",
+        "properties": {
+          "detail": {
+            "description": "Current state or warning, for people.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "Whether the pipeline is enabled and running.",
+            "type": "boolean"
+          },
+          "filter": {
+            "description": "Filter id or kind of the pipeline.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`subtitles` or `dubbing`.",
+            "type": "string"
+          },
+          "models": {
+            "description": "Warm model names currently loaded for this pipeline.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "source": {
+            "description": "Audio source id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "filter",
+          "kind",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "SpeechSegment": {
+        "description": "One recognized segment of a transcription.",
+        "properties": {
+          "end_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_ms",
+          "end_ms",
+          "text"
+        ],
+        "type": "object"
+      },
+      "SpeechSpeakParams": {
+        "additionalProperties": false,
+        "description": "Parameters of `speech_speak`: synthesize text into a WAV file.",
+        "properties": {
+          "output": {
+            "description": "Output WAV path (48 kHz mono 16-bit PCM).",
+            "type": "string"
+          },
+          "speed": {
+            "default": 1.0,
+            "description": "Speaking speed multiplier (default 1.0).",
+            "format": "float",
+            "type": "number"
+          },
+          "text": {
+            "type": "string"
+          },
+          "voice": {
+            "default": "nina",
+            "description": "ArboTTS voice: `nina` (default) or `omar`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "output"
+        ],
+        "type": "object"
+      },
+      "SpeechSpoken": {
+        "description": "Result of `speech_speak`.",
+        "properties": {
+          "duration_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "elapsed_ms": {
+            "format": "double",
+            "type": "number"
+          },
+          "path": {
+            "type": "string"
+          },
+          "samples": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "voice": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "voice",
+          "samples",
+          "duration_seconds",
+          "elapsed_ms"
+        ],
+        "type": "object"
+      },
+      "SpeechStatus": {
+        "description": "Overall native speech subsystem status, for status and UI reporting.",
+        "properties": {
+          "models": {
+            "description": "Every known model and whether it is ready.",
+            "items": {
+              "$ref": "#/components/schemas/SpeechModelStatus"
+            },
+            "type": "array"
+          },
+          "pipelines": {
+            "description": "Every configured subtitle or dubbing pipeline.",
+            "items": {
+              "$ref": "#/components/schemas/SpeechPipelineStatus"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "description": "Non-fatal warnings, such as an optional platform voice not installed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "SpeechTranscribeParams": {
+        "additionalProperties": false,
+        "description": "Parameters of `speech_transcribe`: a WAV file to recognize with Whisper.",
+        "properties": {
+          "language": {
+            "default": "en",
+            "description": "Spoken language code: `en` (default) or `id`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "WAV file path (16-bit PCM or 32-bit float, any channel count).",
+            "type": "string"
+          },
+          "translate": {
+            "default": false,
+            "description": "Ask Whisper for an English translation of the speech.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "SpeechTranscription": {
+        "description": "Result of `speech_transcribe`.",
+        "properties": {
+          "elapsed_ms": {
+            "format": "double",
+            "type": "number"
+          },
+          "language": {
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/SpeechSegment"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "language",
+          "elapsed_ms"
+        ],
+        "type": "object"
+      },
+      "SpeechTranslateParams": {
+        "additionalProperties": false,
+        "description": "Parameters of `speech_translate`: text to translate locally.",
+        "properties": {
+          "from": {
+            "default": "en",
+            "description": "Source language code (`en` or `id`).",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "to": {
+            "default": "id",
+            "description": "Target language code (`id` or `en`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "SpeechTranslation": {
+        "description": "Result of `speech_translate`.",
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "from",
+          "to"
         ],
         "type": "object"
       },
@@ -26264,7 +26890,7 @@
         "type": "object"
       },
       "Subtitles": {
-        "description": "Live captions from this source's sound: speech recognition and\noptional translation publish live text to the program's `caption.en`\nand `caption.id` data keys. The audio itself passes through unchanged.",
+        "description": "Live captions from this source's sound: native speech recognition and\noptional translation publish timed cues and live text to the program's\n`caption.<source>.en` and `caption.<source>.id` data keys. The audio\nitself passes through unchanged.",
         "properties": {
           "asr_engine": {
             "allOf": [
@@ -26273,7 +26899,17 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local whisper.cpp\n`small.en`) or `trelis` (Trelis streaming-transcription-1, 20\nlanguages including Indonesian, slower to load)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20\nlanguages including Indonesian, slower to load)."
+          },
+          "embed_container": {
+            "default": false,
+            "description": "Embed subtitle cues in the recording container and stream where\nthe protocol or container supports a timed-text track.",
+            "type": "boolean"
+          },
+          "embed_file": {
+            "default": false,
+            "description": "Write a subtitle sidecar file (for example `.srt`) alongside\neach recording file.",
+            "type": "boolean"
           },
           "source_language": {
             "allOf": [
@@ -26329,7 +26965,7 @@
         "type": "string"
       },
       "SubtitlesResult": {
-        "description": "Live captions from this source's sound: speech recognition and\noptional translation publish live text to the program's `caption.en`\nand `caption.id` data keys. The audio itself passes through unchanged.",
+        "description": "Live captions from this source's sound: native speech recognition and\noptional translation publish timed cues and live text to the program's\n`caption.<source>.en` and `caption.<source>.id` data keys. The audio\nitself passes through unchanged.",
         "properties": {
           "asr_engine": {
             "allOf": [
@@ -26338,7 +26974,17 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local whisper.cpp\n`small.en`) or `trelis` (Trelis streaming-transcription-1, 20\nlanguages including Indonesian, slower to load)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper) or `trelis` (Trelis streaming-transcription-1, 20\nlanguages including Indonesian, slower to load)."
+          },
+          "embed_container": {
+            "default": false,
+            "description": "Embed subtitle cues in the recording container and stream where\nthe protocol or container supports a timed-text track.",
+            "type": "boolean"
+          },
+          "embed_file": {
+            "default": false,
+            "description": "Write a subtitle sidecar file (for example `.srt`) alongside\neach recording file.",
+            "type": "boolean"
           },
           "source_language": {
             "allOf": [
@@ -26372,7 +27018,296 @@
           "asr_engine",
           "translator_backend",
           "source_language",
-          "target_language"
+          "target_language",
+          "embed_container",
+          "embed_file"
+        ],
+        "type": "object"
+      },
+      "SubtitlesSource": {
+        "description": "Live caption textbox: shows one subtitle pipeline's active cue in a\nchosen language, styled like a text source. Unlike a text source it is\ndata-bound to the pipeline's cue store, so it draws nothing while no\ncaption is active. Placement and transform belong to its scene item(s).",
+        "properties": {
+          "align": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TextAlign"
+              }
+            ],
+            "default": "left"
+          },
+          "background": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A colour behind the text box."
+          },
+          "color": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#ffffff"
+          },
+          "filter": {
+            "default": "subtitles",
+            "description": "The filter id (or `subtitles` when unnamed) of that source's\nsubtitle pipeline.",
+            "type": "string"
+          },
+          "font": {
+            "default": "Helvetica Neue",
+            "description": "A font family installed on this Mac, like \"Helvetica Neue\" or \"Menlo\".",
+            "type": "string"
+          },
+          "height": {
+            "default": 120,
+            "description": "A fixed height in pixels; defaults to 120 for a subtitle textbox.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "italic": {
+            "default": false,
+            "type": "boolean"
+          },
+          "language": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesLanguage"
+              }
+            ],
+            "default": "en",
+            "description": "Which caption language this textbox shows."
+          },
+          "line_height": {
+            "default": 1.2,
+            "description": "Line spacing, as a multiple of the font size.",
+            "format": "float",
+            "type": "number"
+          },
+          "outline": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextOutline"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "padding": {
+            "default": 0,
+            "description": "Space around the text, in pixels.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shadow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextShadow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "default": 72.0,
+            "description": "Font size in pixels.",
+            "format": "float",
+            "type": "number"
+          },
+          "source": {
+            "default": "",
+            "description": "The audio source whose `subtitles` audio filter provides the cues.",
+            "type": "string"
+          },
+          "weight": {
+            "default": 400,
+            "description": "100 (thin) to 900 (black); 400 is regular, 700 bold.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "width": {
+            "default": 960,
+            "description": "A fixed width in pixels; defaults to 960 for a subtitle textbox.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "wrap_width": {
+            "description": "Wrap lines at this width in pixels; otherwise each line of the text\nis one line.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SubtitlesSourceResult": {
+        "description": "Live caption textbox: shows one subtitle pipeline's active cue in a\nchosen language, styled like a text source. Unlike a text source it is\ndata-bound to the pipeline's cue store, so it draws nothing while no\ncaption is active. Placement and transform belong to its scene item(s).",
+        "properties": {
+          "align": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TextAlign"
+              }
+            ],
+            "default": "left"
+          },
+          "background": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A colour behind the text box."
+          },
+          "color": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Color"
+              }
+            ],
+            "default": "#ffffff"
+          },
+          "filter": {
+            "default": "subtitles",
+            "description": "The filter id (or `subtitles` when unnamed) of that source's\nsubtitle pipeline.",
+            "type": "string"
+          },
+          "font": {
+            "default": "Helvetica Neue",
+            "description": "A font family installed on this Mac, like \"Helvetica Neue\" or \"Menlo\".",
+            "type": "string"
+          },
+          "height": {
+            "default": 120,
+            "description": "A fixed height in pixels; defaults to 120 for a subtitle textbox.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "italic": {
+            "default": false,
+            "type": "boolean"
+          },
+          "language": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SubtitlesLanguage"
+              }
+            ],
+            "default": "en",
+            "description": "Which caption language this textbox shows."
+          },
+          "line_height": {
+            "default": 1.2,
+            "description": "Line spacing, as a multiple of the font size.",
+            "format": "float",
+            "type": "number"
+          },
+          "outline": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextOutline"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "padding": {
+            "default": 0,
+            "description": "Space around the text, in pixels.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shadow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TextShadowResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "default": 72.0,
+            "description": "Font size in pixels.",
+            "format": "float",
+            "type": "number"
+          },
+          "source": {
+            "default": "",
+            "description": "The audio source whose `subtitles` audio filter provides the cues.",
+            "type": "string"
+          },
+          "weight": {
+            "default": 400,
+            "description": "100 (thin) to 900 (black); 400 is regular, 700 bold.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "width": {
+            "default": 960,
+            "description": "A fixed width in pixels; defaults to 960 for a subtitle textbox.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "wrap_width": {
+            "description": "Wrap lines at this width in pixels; otherwise each line of the text\nis one line.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "filter",
+          "language",
+          "font",
+          "size",
+          "weight",
+          "italic",
+          "color",
+          "align",
+          "padding",
+          "line_height"
         ],
         "type": "object"
       },
@@ -35389,6 +36324,189 @@
             "type": "null"
           }
         ]
+      }
+    },
+    {
+      "description": "Transcribe a WAV file offline with native Whisper. Returns\n[`SpeechTranscription`](crate::speech::SpeechTranscription).",
+      "name": "speech_transcribe",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Spoken language code: `en` (default) or `id`.",
+          "name": "language",
+          "schema": {
+            "default": "en",
+            "description": "Spoken language code: `en` (default) or `id`.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "WAV file path (16-bit PCM or 32-bit float, any channel count).",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "WAV file path (16-bit PCM or 32-bit float, any channel count).",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Ask Whisper for an English translation of the speech.",
+          "name": "translate",
+          "schema": {
+            "default": false,
+            "description": "Ask Whisper for an English translation of the speech.",
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "SpeechTranscription",
+        "schema": {
+          "$ref": "#/components/schemas/SpeechTranscription"
+        }
+      },
+      "summary": "Transcribe a WAV file offline with native Whisper.",
+      "x-isocast-params": {
+        "$ref": "#/components/schemas/SpeechTranscribeParams"
+      }
+    },
+    {
+      "description": "Translate text offline with the native OPUS-MT pair. Returns\n[`SpeechTranslation`](crate::speech::SpeechTranslation).",
+      "name": "speech_translate",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Source language code (`en` or `id`).",
+          "name": "from",
+          "schema": {
+            "default": "en",
+            "description": "Source language code (`en` or `id`).",
+            "type": "string"
+          }
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Target language code (`id` or `en`).",
+          "name": "to",
+          "schema": {
+            "default": "id",
+            "description": "Target language code (`id` or `en`).",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "SpeechTranslation",
+        "schema": {
+          "$ref": "#/components/schemas/SpeechTranslation"
+        }
+      },
+      "summary": "Translate text offline with the native OPUS-MT pair.",
+      "x-isocast-params": {
+        "$ref": "#/components/schemas/SpeechTranslateParams"
+      }
+    },
+    {
+      "description": "Synthesize speech offline with ArboTTS into a 48 kHz WAV file. Returns\n[`SpeechSpoken`](crate::speech::SpeechSpoken).",
+      "name": "speech_speak",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Output WAV path (48 kHz mono 16-bit PCM).",
+          "name": "output",
+          "required": true,
+          "schema": {
+            "description": "Output WAV path (48 kHz mono 16-bit PCM).",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Speaking speed multiplier (default 1.0).",
+          "name": "speed",
+          "schema": {
+            "default": 1.0,
+            "description": "Speaking speed multiplier (default 1.0).",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "ArboTTS voice: `nina` (default) or `omar`.",
+          "name": "voice",
+          "schema": {
+            "default": "nina",
+            "description": "ArboTTS voice: `nina` (default) or `omar`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "SpeechSpoken",
+        "schema": {
+          "$ref": "#/components/schemas/SpeechSpoken"
+        }
+      },
+      "summary": "Synthesize speech offline with ArboTTS into a 48 kHz WAV file.",
+      "x-isocast-params": {
+        "$ref": "#/components/schemas/SpeechSpeakParams"
+      }
+    },
+    {
+      "description": "Slice speech with VAD, cluster speakers with native ECAPA embeddings\nand transcribe each utterance with Whisper. Returns\n[`SpeechDiarization`](crate::speech::SpeechDiarization).",
+      "name": "speech_diarize",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Spoken language code: `en` (default) or `id`.",
+          "name": "language",
+          "schema": {
+            "default": "en",
+            "description": "Spoken language code: `en` (default) or `id`.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "WAV file path (16-bit PCM or 32-bit float, any channel count).",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "WAV file path (16-bit PCM or 32-bit float, any channel count).",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Cosine similarity threshold for an existing speaker slot (0..=1).",
+          "name": "threshold",
+          "schema": {
+            "default": 0.45,
+            "description": "Cosine similarity threshold for an existing speaker slot (0..=1).",
+            "format": "float",
+            "type": "number"
+          }
+        }
+      ],
+      "result": {
+        "name": "SpeechDiarization",
+        "schema": {
+          "$ref": "#/components/schemas/SpeechDiarization"
+        }
+      },
+      "summary": "Slice speech with VAD, cluster speakers with native ECAPA embeddings and transcribe each utterance with Whisper.",
+      "x-isocast-params": {
+        "$ref": "#/components/schemas/SpeechDiarizeParams"
       }
     }
   ],

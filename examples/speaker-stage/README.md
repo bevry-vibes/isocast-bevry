@@ -6,7 +6,7 @@ These setups use the files in `samples/` with the native Bevry fork filters and 
 - `shape_mask`: a pixel-space circle in a square scene item with `fit = "cover"`; cover scaling is uniform, so the circle stays circular.
 - `spectrum`: mixer FFT bars around the face or avatar.
 - `matte`: in-process native MODNet background removal through the engine's ONNX runtime (tract); PP-HumanSeg remains available as `backend = "pphumanseg"`. The default is MODNet at 30 fps with temporal smoothing 1.0; the samples use threshold 0.60 and feather 0.06.
-- `subtitles` audio filter: the engine-side caption pipeline. `source_language`, `target_language` (`en`, `id`, or `none` to skip translation), `asr_engine`, `translator_backend`, plus `embed_container` and `embed_file` for subtitle outputs. It writes timed cues and live `caption.<source>.<language>` keys.
+- `subtitles` audio filter: the engine-side caption pipeline. `source_language`, `target_language` (`en`, `id`, or `none` to skip translation), `asr_engine`, `translator_backend`, plus `embed_container` (embedded tx3g timed-text tracks in MOV/MP4/M4V recordings) and `embed_file` (SRT sidecars named `<stem>.srt` or `<stem>.<lang>.srt`). It writes timed cues and live `caption.<source>.<language>` keys.
 - `dubbing` audio filter: ASR, optional translation and native ArboTTS synthesis into the engine's dub bus. `separate_track = true` adds a native dub audio track to recordings; `replace_original = true` mutes the source's original dialogue in the program mix while keeping the separate track.
 - `subtitles` source kind (Add Source -> Subtitles, or `kind = "subtitles"` in TOML): a styled live caption textbox referencing an audio source and filter plus a language. Position, size and crop belong to its scene item; font, outline, shadow, background, alignment, wrap width, padding and line height belong to the source.
 
@@ -40,6 +40,7 @@ isocast speech models
 isocast speech transcribe clip.wav --language en
 isocast speech translate "Hello everyone" --from en --to id
 isocast speech speak "Halo semua" --voice nina --output hello.wav
+isocast speech diarize ../../samples/shared-mic-conversation.wav --language id
 ```
 
-The dubbing and caption filters tap the source before the program mix, so replacing the original dialogue or adding a dub track never feeds back into recognition. Captions are published as timed cues and `caption.<source>.en` / `.id` keys; explicit `subtitles` sources draw them without auto-creating scene items or overlay duplicates.
+The dubbing and caption filters tap the source before the program mix, so replacing the original dialogue or adding a dub track never feeds back into recognition. Captions are published as timed cues and `caption.<source>.en` / `.id` keys; explicit `subtitles` sources draw them without auto-creating scene items or overlay duplicates. `isocast speech diarize` and the `speech_diarize` method use the native ECAPA embedder and online clustering; live shared-microphone speaker routing into separate caption keys is not yet wired into the engine pipeline.
