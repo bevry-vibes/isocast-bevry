@@ -287,6 +287,7 @@ pub(crate) fn words_for(kind: &str) -> &'static [&'static str] {
         "slideshow" => &["image slide show", "slideshow"],
         "media" => &["media source", "video file", "music"],
         "text" => &["text", "title", "countdown", "timer", "clock"],
+        "subtitles" => &["subtitles", "captions", "caption"],
         "browser" => &["browser source", "web page", "alerts", "overlay"],
         "chat" => &["chat"],
         "color" => &["color source", "colour", "background"],

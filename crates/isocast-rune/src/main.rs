@@ -32,6 +32,8 @@ mod scenes;
 mod settings;
 mod shows;
 mod sources;
+#[cfg(test)]
+mod speech_tests;
 #[allow(dead_code, unused_imports)]
 mod update;
 #[cfg(any(target_os = "macos", windows))]

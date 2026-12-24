@@ -189,6 +189,26 @@ fn toggle_iso(s: &mut App, id: &str) {
     s.edit(patch);
 }
 
+fn follow_toggle(src: &Source) -> El {
+    let id = src.id.clone();
+    let name = model::source_name(src);
+    let label = format!("Follow scene for {name}");
+    let toggle = kit::toggle(
+        format!("mixer:follow:{id}"),
+        "",
+        src.audio.follow_scene,
+        move |s| {
+            if let Some(src) = source(s, &id) {
+                let on = !src.audio.follow_scene;
+                edit_audio(s, &id, json!({"follow_scene": on}));
+            }
+        },
+    )
+    .label(&label)
+    .help("Hear this source only while a scene shows it");
+    row().center().child(toggle)
+}
+
 fn tracks(setup: &Setup, src: &Source) -> El {
     let name = model::source_name(src);
     let id = &src.id;
@@ -416,7 +436,7 @@ fn check(src: &Source, mono: bool) -> El {
     row().center().child(check)
 }
 
-const HEAD: [&str; 8] = [
+const HEAD: [&str; 9] = [
     "Name",
     "Volume",
     "Mute",
@@ -425,15 +445,16 @@ const HEAD: [&str; 8] = [
     "Sync Offset",
     "Audio Monitoring",
     "Tracks",
+    "Follow scene",
 ];
 const ROW: f32 = 46.;
 const PICKER: f32 = 3. * 28. + 2.;
 
-fn columns(width: f32, cells: [El; 8]) -> El {
+fn columns(width: f32, cells: [El; 9]) -> El {
     // Name yields first, then the balance slider and the picker. At the
     // minimum width the viewport scrolls instead of clipping controls.
-    let mut widths = [0., 104., 40., 44., 166., 106., 200., 148.];
-    let space = width - 24. - 7. * 10.;
+    let mut widths = [0., 104., 40., 44., 166., 106., 200., 148., 94.];
+    let space = width - 24. - 8. * 10.;
     let spare = space - widths.iter().sum::<f32>();
     let deficit = (90. - spare).max(0.);
     widths[0] = spare.max(90.);
@@ -475,6 +496,7 @@ fn audio_row(s: &App, setup: &Setup, src: &Source, width: f32) -> El {
             number(s, src, Param::Offset),
             monitor(src, open),
             tracks(setup, src),
+            follow_toggle(src),
         ],
     )
     .key(format!("mixer:properties:{}", src.id))
@@ -494,7 +516,7 @@ fn close() -> El {
 
 pub(super) fn sheet(s: &App) -> El {
     let width = (s.width - 40.).clamp(320., 1116.);
-    let table = (width - 42.).max(900.);
+    let table = (width - 42.).max(1004.);
     let header = columns(
         table,
         HEAD.map(|title| {
@@ -596,7 +618,8 @@ pub(super) fn actions(s: &App) -> El {
                     let id = id.clone();
                     move |s| toggle_mono(s, &id)
                 }))
-                .child(tracks(setup, src)),
+                .child(tracks(setup, src))
+                .child(follow_toggle(src)),
         )
         .children(vod(s, setup, src))
         .child(visibility)

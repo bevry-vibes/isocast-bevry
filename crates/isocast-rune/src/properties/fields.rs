@@ -325,7 +325,51 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
         format!("{} ({})", f.label, f.unit)
     };
     let kind = obj["kind"].as_str().unwrap_or_default();
-    let control = if f.name == "transition" && kind == "slideshow" {
+    let control = if s.properties.tab == Tab::Properties
+        && kind == "subtitles"
+        && matches!(path, "source" | "filter")
+    {
+        let setup = s.session.setup.as_deref();
+        let mut options: Options = Vec::new();
+        if let Some(setup) = setup {
+            if path == "source" {
+                for src in &setup.sources {
+                    if src.audio_filters.iter().any(|filter| {
+                        matches!(filter.kind, isocast_protocol::AudioFilterKind::Subtitles(_))
+                    }) {
+                        options.push((json!(src.id), model::source_name(src).to_owned()));
+                    }
+                }
+            } else if let Some(selected) = obj["source"].as_str().and_then(|id| setup.source(id)) {
+                for filter in &selected.audio_filters {
+                    if let isocast_protocol::AudioFilterKind::Subtitles(subtitles) = &filter.kind {
+                        let target = match subtitles.target_language {
+                            isocast_protocol::SubtitlesTargetLanguage::None => "none",
+                            isocast_protocol::SubtitlesTargetLanguage::English => "en",
+                            isocast_protocol::SubtitlesTargetLanguage::Indonesian => "id",
+                        };
+                        options.push((
+                            json!(filter.key()),
+                            format!(
+                                "{} · {} → {target}{}",
+                                filter.key(),
+                                subtitles.source_language.code(),
+                                if filter.enabled { "" } else { " (disabled)" }
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        let label = if path == "source" {
+            "Subtitle pipeline source"
+        } else {
+            "Subtitle pipeline filter"
+        };
+        choice(s, path, label, v, options, move |s, value| {
+            write(&mut s.properties, &dest, value)
+        })
+    } else if f.name == "transition" && kind == "slideshow" {
         let kinds = vec![(json!("cut"), "Cut".into()), (json!("fade"), "Fade".into())];
         let kind = v["kind"].as_str().unwrap_or("fade");
         let picker = choice(
@@ -409,7 +453,20 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             FieldType::Enum(options) => {
                 let opts = options
                     .iter()
-                    .map(|o| (o.clone(), schema::humanize(&text(o))))
+                    .map(|o| {
+                        let value = o.as_str().unwrap_or_default();
+                        let language = matches!(
+                            f.name.as_str(),
+                            "language" | "source_language" | "target_language"
+                        );
+                        let label = match (language, value) {
+                            (true, "en") => "English".to_owned(),
+                            (true, "id") => "Indonesian".to_owned(),
+                            (true, "none") => "None / Do not translate".to_owned(),
+                            _ => schema::humanize(&text(o)),
+                        };
+                        (o.clone(), label)
+                    })
                     .collect();
                 choice(s, path, &label, v, opts, move |s, value| {
                     write(&mut s.properties, &dest, value)
@@ -516,12 +573,28 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             }
         }
     };
+    let disabled_translator = kind == "subtitles"
+        && f.name == "translator_backend"
+        && obj["target_language"].as_str() == Some("none");
+    let control = if disabled_translator {
+        control.disabled(true).opacity(0.45).inert()
+    } else {
+        control
+    };
+    let description = if disabled_translator {
+        format!(
+            "{} Not used while the target language is None / Do not translate.",
+            f.description
+        )
+    } else {
+        f.description.clone()
+    };
     let caption = if matches!(f.ty, FieldType::Boolean) {
         ""
     } else {
         &label
     };
-    body.child(line(caption, control).help(&f.description))
+    body.child(line(caption, control).help(&description))
 }
 
 pub(super) fn color(

@@ -54,6 +54,7 @@ fn word(w: &str) -> &str {
         "url" => "address",
         "css" => "CSS",
         "asr" => "ASR",
+        "tts" => "TTS",
         "id" => "ID",
         "lut" => "LUT",
         "rgb" => "RGB",
