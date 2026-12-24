@@ -12,6 +12,7 @@ isocast-diagnostics = { path = "../isocast-diagnostics" }
 anyhow = "1.0.104"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 isocast-protocol = { path = "../isocast-protocol" }
+isocast-speech = { path = "../isocast-speech" }
 serde = { version = "1.0.229", features = ["derive"] }
 # Machine profiles compare the saved hardware identity exactly, including RAM.
 # The default float parser can shift fractional Windows RAM by one ULP.

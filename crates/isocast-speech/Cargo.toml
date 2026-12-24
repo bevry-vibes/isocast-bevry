@@ -1,0 +1,20 @@
+[package]
+name = "isocast-speech"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native open-weight speech recognition, translation, dubbing and speaker models for Isocast."
+
+[lib]
+name = "isocast_speech"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+isocast-protocol = { path = "../isocast-protocol" }
+parking_lot = "0.12"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+ureq = { version = "=3.5.0", default-features = false, features = ["native-tls-no-default"] }

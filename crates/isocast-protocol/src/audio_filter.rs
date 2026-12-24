@@ -724,7 +724,7 @@ pub enum SubtitlesTranslator {
 }
 
 /// Spoken or caption language for the `subtitles` audio filter.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitlesLanguage {
     #[default]

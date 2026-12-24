@@ -56,7 +56,7 @@ mod virtual_camera;
 pub use virtual_camera::{CameraSink, OnCameraChange, VirtualCamera};
 
 pub use engine::{Engine, EngineEvent, JpegFrame, OnEngineEvent, ProgramTap};
-pub(crate) use engine::{ProgramTapSource, canvas_off};
+pub(crate) use engine::{ProgramTapSource, Routes, canvas_off};
 pub use engine::{compositor_canvas, compositor_worker, needed_source_ids};
 pub use frame_stream::{FeedRate, FrameFeed};
 pub use iso_frames::ProgramScaler;

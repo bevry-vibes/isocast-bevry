@@ -5,6 +5,7 @@ default-members = [
     "crates/isocast-chat",
     "crates/isocast-cli",
     "crates/isocast-client",
+    "crates/isocast-speech",
     "crates/isocast-daemon",
     "crates/isocast-discovery",
     "crates/isocast-engine",

@@ -2,17 +2,25 @@
 //! `caption.<source>.<language>` data keys derived from them, and the
 //! pre-mix audio taps that feed speech workers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use isocast_protocol::{SubtitleCue, SubtitleCueState};
+use isocast_protocol::{
+    AudioFilterKind, Dubbing, Setup, SpeechPipelineStatus, SpeechStatus, SubtitleCue,
+    SubtitleCueState, Subtitles, SubtitlesLanguage, SubtitlesTargetLanguage,
+};
+use isocast_speech::{
+    EnergyVad, ModelRegistry, VadConfig, VadEvent, WhisperAsr, clean_transcript, whisper_available,
+};
 use parking_lot::{Condvar, Mutex};
 use serde_json::json;
 
 use crate::data::DataStore;
+use crate::record::{PcmFeed, Routes};
 
 /// How often the ticker checks whether a cue became active or expired.
 const TICK: Duration = Duration::from_millis(20);
@@ -291,6 +299,492 @@ impl Drop for CueStore {
             let _ = handle.join();
         }
     }
+}
+
+/// One enabled subtitles pipeline on a source.
+#[derive(Clone, PartialEq)]
+struct SubtitlePipeline {
+    filter: String,
+    settings: Subtitles,
+}
+
+/// One enabled dubbing pipeline on a source.
+#[derive(Clone, PartialEq)]
+struct DubbingPipeline {
+    filter: String,
+    settings: Dubbing,
+}
+
+/// All speech pipelines fed by one source's pre-mix sound.
+#[derive(Clone, PartialEq)]
+struct WorkerConfig {
+    source: String,
+    subtitles: Vec<SubtitlePipeline>,
+    dubbing: Vec<DubbingPipeline>,
+}
+
+fn worker_configs(setup: &Setup) -> Vec<WorkerConfig> {
+    let mut out = Vec::new();
+    for source in &setup.sources {
+        if !source.kind.has_audio() {
+            continue;
+        }
+        let mut subtitles = Vec::new();
+        let mut dubbing = Vec::new();
+        for filter in &source.audio_filters {
+            if !filter.enabled {
+                continue;
+            }
+            match &filter.kind {
+                AudioFilterKind::Subtitles(settings) => subtitles.push(SubtitlePipeline {
+                    filter: filter.key().to_string(),
+                    settings: settings.clone(),
+                }),
+                AudioFilterKind::Dubbing(settings) => dubbing.push(DubbingPipeline {
+                    filter: filter.key().to_string(),
+                    settings: settings.clone(),
+                }),
+                _ => {}
+            }
+        }
+        if !subtitles.is_empty() || !dubbing.is_empty() {
+            out.push(WorkerConfig {
+                source: source.id.clone(),
+                subtitles,
+                dubbing,
+            });
+        }
+    }
+    out
+}
+
+fn whisper_model_id(language: SubtitlesLanguage) -> &'static str {
+    match language {
+        SubtitlesLanguage::English => "whisper-small-en",
+        SubtitlesLanguage::Indonesian => "whisper-small",
+    }
+}
+
+struct Shared {
+    cues: Arc<CueStore>,
+    registry: ModelRegistry,
+    epoch: Arc<AtomicI64>,
+    asr: Mutex<Option<(PathBuf, Arc<WhisperAsr>)>>,
+    warnings: Mutex<Vec<String>>,
+}
+
+impl Shared {
+    fn warn(&self, message: String) {
+        let mut warnings = self.warnings.lock();
+        if !warnings.contains(&message) {
+            warnings.push(message);
+        }
+    }
+
+    fn epoch_ms(&self, pts: crate::Time) -> u64 {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        if epoch == i64::MIN {
+            0
+        } else {
+            pts.saturating_since(crate::Time::from_nanos(epoch))
+                .as_millis() as u64
+        }
+    }
+
+    fn asr(&self, language: SubtitlesLanguage) -> Arc<WhisperAsr> {
+        let model_id = whisper_model_id(language);
+        let path = ModelRegistry::spec(model_id)
+            .map(|spec| self.registry.path(spec))
+            .unwrap_or_else(|_| PathBuf::from("missing-whisper-model"));
+        let mut guard = self.asr.lock();
+        if let Some((existing, asr)) = guard.as_ref()
+            && *existing == path
+        {
+            return asr.clone();
+        }
+        let asr = Arc::new(WhisperAsr::new(path.clone(), 4, false));
+        *guard = Some((path, asr.clone()));
+        asr
+    }
+}
+
+struct WorkerHandle {
+    config: WorkerConfig,
+    route: usize,
+    stop: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl WorkerHandle {
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Owns the native speech workers, their pre-mix source taps, and status.
+pub(crate) struct SpeechRuntime {
+    shared: Arc<Shared>,
+    workers: Mutex<HashMap<String, WorkerHandle>>,
+    statuses: Mutex<Vec<SpeechPipelineStatus>>,
+}
+
+impl SpeechRuntime {
+    pub(crate) fn new(
+        cues: Arc<CueStore>,
+        registry: ModelRegistry,
+        epoch: Arc<AtomicI64>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            shared: Arc::new(Shared {
+                cues,
+                registry,
+                epoch,
+                asr: Mutex::new(None),
+                warnings: Mutex::new(Vec::new()),
+            }),
+            workers: Mutex::new(HashMap::new()),
+            statuses: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(crate) fn cues(&self) -> &Arc<CueStore> {
+        &self.shared.cues
+    }
+
+    /// Reconcile workers with the setup and the currently running sources.
+    /// A source's tap is created only when a worker needs (re)starting.
+    pub(crate) fn sync<F: Clone + Send + 'static>(
+        &self,
+        setup: &Setup,
+        routes: &HashMap<String, (Arc<Routes<F>>, u32)>,
+        from: crate::Time,
+    ) {
+        let configs = worker_configs(setup);
+        let by_source: HashMap<String, WorkerConfig> = configs
+            .iter()
+            .cloned()
+            .map(|config| (config.source.clone(), config))
+            .collect();
+        let mut workers = self.workers.lock();
+        let mut removed = Vec::new();
+        let existing_sources: Vec<String> = workers.keys().cloned().collect();
+        for source in existing_sources {
+            let should_remove = by_source.contains_key(&source) && {
+                let handle = workers.get(&source).unwrap();
+                let route = routes.get(&source).map(|(r, _)| Arc::as_ptr(r) as usize);
+                let same = handle.config == by_source[&source]
+                    && route == Some(handle.route)
+                    && handle.alive.load(Ordering::SeqCst);
+                !same
+            };
+            if should_remove {
+                if let Some(mut old) = workers.remove(&source) {
+                    old.stop();
+                    removed.push(old.config);
+                }
+            } else if !by_source.contains_key(&source)
+                && let Some(mut old) = workers.remove(&source)
+            {
+                old.stop();
+                removed.push(old.config);
+            }
+        }
+        for config in &configs {
+            if workers
+                .get(&config.source)
+                .is_some_and(|handle| handle.alive.load(Ordering::SeqCst))
+            {
+                continue;
+            }
+            let Some((route, channels)) = routes.get(&config.source) else {
+                continue;
+            };
+            match route.tap_pcm(*channels, from) {
+                Ok(feed) => {
+                    let shared = self.shared.clone();
+                    let worker_config = config.clone();
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let alive = Arc::new(AtomicBool::new(true));
+                    let thread_stop = stop.clone();
+                    let thread_alive = alive.clone();
+                    let thread_config = worker_config.clone();
+                    let thread_shared = shared;
+                    let thread = thread::Builder::new()
+                        .name(format!("speech:{}", config.source))
+                        .spawn(move || {
+                            run_worker(thread_shared, thread_config, feed, thread_stop);
+                            thread_alive.store(false, Ordering::SeqCst);
+                        })
+                        .ok();
+                    workers.insert(
+                        config.source.clone(),
+                        WorkerHandle {
+                            config: config.clone(),
+                            route: Arc::as_ptr(route) as usize,
+                            stop,
+                            alive,
+                            thread,
+                        },
+                    );
+                }
+                Err(err) => {
+                    self.shared
+                        .warn(format!("speech: could not tap {}: {err:#}", config.source));
+                }
+            }
+        }
+        drop(workers);
+        let now = self.shared.epoch_ms(from);
+        for config in removed {
+            for pipeline in &config.subtitles {
+                self.shared
+                    .cues
+                    .clear_pipeline(&config.source, &pipeline.filter, now);
+            }
+            for pipeline in &config.dubbing {
+                self.shared
+                    .cues
+                    .clear_pipeline(&config.source, &pipeline.filter, now);
+            }
+        }
+        self.shared.warnings.lock().clear();
+        let mut statuses = Vec::new();
+        for config in &configs {
+            let running = self
+                .workers
+                .lock()
+                .get(&config.source)
+                .is_some_and(|handle| handle.alive.load(Ordering::SeqCst));
+            for pipeline in &config.subtitles {
+                let model_id = whisper_model_id(pipeline.settings.source_language);
+                let model = ModelRegistry::spec(model_id)
+                    .map(|spec| self.shared.registry.status(spec))
+                    .ok();
+                let installed = model.as_ref().is_some_and(|m| m.installed);
+                let mut detail = if !whisper_available() {
+                    "whisper.cpp is not linked in this build".to_string()
+                } else if !installed {
+                    format!(
+                        "waiting for {}: not cached",
+                        model.as_ref().map_or(model_id, |m| m.name.as_str())
+                    )
+                } else if running {
+                    "listening".to_string()
+                } else {
+                    "source audio is not running yet".to_string()
+                };
+                if pipeline.settings.target_language != SubtitlesTargetLanguage::None
+                    && !target_matches(
+                        pipeline.settings.source_language,
+                        pipeline.settings.target_language,
+                    )
+                {
+                    detail.push_str("; translation backend not available yet");
+                }
+                statuses.push(SpeechPipelineStatus {
+                    source: config.source.clone(),
+                    filter: pipeline.filter.clone(),
+                    kind: "subtitles".into(),
+                    enabled: true,
+                    models: installed
+                        .then(|| vec![model_id.to_string()])
+                        .unwrap_or_default(),
+                    detail: Some(detail),
+                });
+            }
+            for pipeline in &config.dubbing {
+                let model_id = whisper_model_id(pipeline.settings.source_language);
+                let model = ModelRegistry::spec(model_id)
+                    .map(|spec| self.shared.registry.status(spec))
+                    .ok();
+                let installed = model.as_ref().is_some_and(|m| m.installed);
+                let mut detail = if !installed {
+                    format!("waiting for {}: not cached", model_id)
+                } else if running {
+                    "listening; dubbing synthesis pending".to_string()
+                } else {
+                    "source audio is not running yet".to_string()
+                };
+                if pipeline.settings.target_language != pipeline.settings.source_language {
+                    detail.push_str("; translation backend not available yet");
+                }
+                statuses.push(SpeechPipelineStatus {
+                    source: config.source.clone(),
+                    filter: pipeline.filter.clone(),
+                    kind: "dubbing".into(),
+                    enabled: true,
+                    models: installed
+                        .then(|| vec![model_id.to_string()])
+                        .unwrap_or_default(),
+                    detail: Some(detail),
+                });
+            }
+        }
+        *self.statuses.lock() = statuses;
+    }
+
+    pub(crate) fn status(&self) -> SpeechStatus {
+        SpeechStatus {
+            models: self.shared.registry.statuses(),
+            pipelines: self.statuses.lock().clone(),
+            warnings: self.shared.warnings.lock().clone(),
+        }
+    }
+
+    /// Stop every worker and remove its tap.
+    pub(crate) fn stop(&self) {
+        let mut workers = self.workers.lock();
+        for (_, mut worker) in workers.drain() {
+            worker.stop();
+        }
+        self.statuses.lock().clear();
+    }
+}
+
+impl Drop for SpeechRuntime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn target_matches(source: SubtitlesLanguage, target: SubtitlesTargetLanguage) -> bool {
+    match target {
+        SubtitlesTargetLanguage::None => false,
+        SubtitlesTargetLanguage::English => source == SubtitlesLanguage::English,
+        SubtitlesTargetLanguage::Indonesian => source == SubtitlesLanguage::Indonesian,
+    }
+}
+
+fn target_language(target: SubtitlesTargetLanguage) -> Option<SubtitlesLanguage> {
+    match target {
+        SubtitlesTargetLanguage::None => None,
+        SubtitlesTargetLanguage::English => Some(SubtitlesLanguage::English),
+        SubtitlesTargetLanguage::Indonesian => Some(SubtitlesLanguage::Indonesian),
+    }
+}
+
+fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Arc<AtomicBool>) {
+    let mut vad = EnergyVad::new(crate::SAMPLE_RATE, VadConfig::default());
+    while !stop.load(Ordering::SeqCst) {
+        let chunk = match feed_chunks(&feed).recv_timeout(Duration::from_millis(50)) {
+            Ok(chunk) => chunk,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let mono: Vec<f32> = chunk
+            .samples
+            .chunks_exact(2)
+            .map(|frame| (frame[0] + frame[1]) * 0.5)
+            .collect();
+        let start_ms = shared.epoch_ms(chunk.pts);
+        let current_ms = start_ms + (mono.len() as u64 * 1000 / u64::from(crate::SAMPLE_RATE));
+        let events = vad.push(&mono, start_ms);
+        for event in events {
+            let (samples, start_ms, end_ms, state) = match event {
+                VadEvent::Partial {
+                    samples_16k,
+                    start_ms,
+                    end_ms,
+                } => (samples_16k, start_ms, end_ms, SubtitleCueState::Partial),
+                VadEvent::Utterance {
+                    samples_16k,
+                    start_ms,
+                    end_ms,
+                    ..
+                } => (samples_16k, start_ms, end_ms, SubtitleCueState::Final),
+                VadEvent::Started { .. } | VadEvent::Ended { .. } => continue,
+            };
+            let languages: HashSet<SubtitlesLanguage> = config
+                .subtitles
+                .iter()
+                .map(|pipeline| pipeline.settings.source_language)
+                .chain(
+                    config
+                        .dubbing
+                        .iter()
+                        .map(|pipeline| pipeline.settings.source_language),
+                )
+                .collect();
+            for language in languages {
+                let asr = shared.asr(language);
+                let transcript = match asr.transcribe(&samples, language.code(), false) {
+                    Ok(transcript) => transcript,
+                    Err(err) => {
+                        shared.warn(format!(
+                            "speech: {} ({}): {err:#}",
+                            config.source,
+                            language.code()
+                        ));
+                        continue;
+                    }
+                };
+                let text = clean_transcript(&transcript.text());
+                if text.is_empty() {
+                    continue;
+                }
+                let end_at = current_ms.max(end_ms);
+                let duration = end_ms.saturating_sub(start_ms);
+                let hold = match state {
+                    SubtitleCueState::Partial => 1_500,
+                    SubtitleCueState::Final => (duration + 1_200).clamp(2_000, 6_000),
+                };
+                let start = start_ms.min(current_ms);
+                for pipeline in &config.subtitles {
+                    if pipeline.settings.source_language != language {
+                        continue;
+                    }
+                    shared.cues.publish(
+                        SubtitleCue {
+                            source: config.source.clone(),
+                            filter: pipeline.filter.clone(),
+                            language,
+                            start_ms: start,
+                            end_ms: end_at + hold,
+                            text: text.clone(),
+                            state,
+                        },
+                        current_ms,
+                    );
+                    if let Some(target) = target_language(pipeline.settings.target_language)
+                        && target != language
+                    {
+                        shared.warn(format!(
+                            "speech: {} ({}): translation to {} is not available yet",
+                            config.source,
+                            pipeline.filter,
+                            target.code()
+                        ));
+                    }
+                }
+                for pipeline in &config.dubbing {
+                    if pipeline.settings.source_language != language {
+                        continue;
+                    }
+                    if pipeline.settings.target_language != language {
+                        shared.warn(format!(
+                            "speech: {} ({}): translation to {} is not available yet",
+                            config.source,
+                            pipeline.filter,
+                            pipeline.settings.target_language.code()
+                        ));
+                    } else {
+                        shared.warn(format!(
+                            "speech: {} ({}): dubbing synthesis is not available yet",
+                            config.source, pipeline.filter
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn feed_chunks(feed: &PcmFeed) -> &std::sync::mpsc::Receiver<crate::record::PcmChunk> {
+    &feed.chunks
 }
 
 #[cfg(test)]

@@ -155,6 +155,61 @@ impl<F> Default for Routes<F> {
     }
 }
 
+impl<F: Clone + Send + 'static> Routes<F> {
+    /// Tap one source's pre-mix audio as raw stereo 48 kHz chunks.
+    /// Dropping the returned feed stops its thread and removes its route.
+    pub(crate) fn tap_pcm(self: &Arc<Self>, channels: u32, from: Time) -> Result<super::PcmFeed> {
+        let (tx, packets) = super::tap::channel(96, Arc::new(AtomicU64::new(0)));
+        let key = self.add_counted(super::tap::Output::Queued(tx), 0, from, None, None, false);
+        let (chunk_tx, chunks) = mpsc::sync_channel::<super::PcmChunk>(64);
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
+        let thread_routes = self.clone();
+        let thread = thread::Builder::new()
+            .name("source-pcm".into())
+            .spawn(move || {
+                while !thread_stop.load(Ordering::SeqCst) {
+                    match packets.recv_timeout(Duration::from_millis(100)) {
+                        Ok(Packet::Audio { samples, pts, .. }) => {
+                            let stereo: Vec<f32> = match channels {
+                                1 => samples.iter().flat_map(|&s| [s, s]).collect(),
+                                2 => samples.to_vec(),
+                                count => {
+                                    let count = count.max(1) as usize;
+                                    let mut out = Vec::with_capacity(samples.len() / count * 2);
+                                    for frame in samples.chunks_exact(count) {
+                                        let left = frame[0];
+                                        let right = frame[count - 1];
+                                        out.extend_from_slice(&[left, right]);
+                                    }
+                                    out
+                                }
+                            };
+                            if chunk_tx
+                                .send(super::PcmChunk {
+                                    pts,
+                                    samples: stereo,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                thread_routes.remove(key);
+            })
+            .ok();
+        Ok(super::PcmFeed {
+            chunks,
+            stop,
+            thread,
+        })
+    }
+}
+
 impl<F: Clone> Routes<F> {
     /// Send packets from `from` on to `output` (as `track`, for audio),
     /// through `filter` if given. Returns a key to remove it with.
@@ -740,6 +795,8 @@ struct Inner<P: Platform> {
     speeds: Mutex<HashMap<PathBuf, (Time, f64)>>,
     /// Timed subtitle cues and the caption data keys derived from them.
     cues: Arc<crate::speech::CueStore>,
+    /// Native speech workers, source taps and status.
+    speech: Arc<crate::speech::SpeechRuntime>,
 }
 
 /// The most extra canvases an engine makes outputs for in its life (a
@@ -1333,6 +1390,11 @@ impl<P: Platform> Engine<P> {
                 }
             });
         }
+        let speech = crate::speech::SpeechRuntime::new(
+            cues.clone(),
+            isocast_speech::ModelRegistry::default(),
+            cue_epoch.clone(),
+        );
         let monitor = Arc::new(Monitor::new(
             &setup.audio.monitoring_device,
             control.cover().clone(),
@@ -1387,6 +1449,7 @@ impl<P: Platform> Engine<P> {
             audio_stop_changes: AtomicU64::new(0),
             speeds: Mutex::new(HashMap::new()),
             cues,
+            speech,
         });
         reconcile(&inner, setup);
 
@@ -1561,6 +1624,7 @@ impl<P: Platform> Engine<P> {
         drop(Closing(inner.monitor.lock().clone()));
         // A tap holds these routes itself, so they outlive the engine:
         // dropping the outputs is what tells a stream the program ended.
+        inner.speech.stop();
         inner.main.program_video.clear();
         inner.main.program_audio.routes.clear();
     }
@@ -2508,6 +2572,11 @@ impl<P: Platform> Engine<P> {
     /// Timed subtitle cues and the caption data keys derived from them.
     pub fn cues(&self) -> &Arc<crate::speech::CueStore> {
         &self.inner.cues
+    }
+
+    /// Native speech model, pipeline and warning status.
+    pub fn speech_status(&self) -> isocast_protocol::SpeechStatus {
+        self.inner.speech.status()
     }
 
     /// A read-only live monitor of the program mix as raw 48 kHz stereo f32 chunks.
@@ -3905,6 +3974,19 @@ fn publish<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
     control.set_audio_from(&setup, &microphones);
     control.set_filters(&setup);
     control.zooms().follow(&setup);
+    {
+        let speech_routes: HashMap<String, (Arc<Routes<P::Frame>>, u32)> = state
+            .sources
+            .iter()
+            .filter_map(|(id, live)| {
+                let audio = live.audio.as_ref()?;
+                Some((id.clone(), (audio.routes.clone(), audio.channels)))
+            })
+            .collect();
+        inner
+            .speech
+            .sync(&setup, &speech_routes, inner.platform.now());
+    }
 
     // Another monitoring device: sources heard switch to it.
     let monitor = inner.monitor.lock().clone();

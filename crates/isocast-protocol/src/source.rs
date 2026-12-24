@@ -792,13 +792,20 @@ pub struct CaptionStyle {
     /// Line spacing, as a multiple of the font size.
     #[serde(default = "line_height")]
     pub line_height: f32,
-    /// A fixed width in pixels; the text's own width if absent. Set it so
-    /// captions that change keep one size.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A fixed width in pixels; defaults to 960 for a subtitle textbox.
+    #[serde(default = "caption_width", skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
-    /// A fixed height in pixels; the text's own height if absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A fixed height in pixels; defaults to 120 for a subtitle textbox.
+    #[serde(default = "caption_height", skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+}
+
+fn caption_width() -> Option<u32> {
+    Some(960)
+}
+
+fn caption_height() -> Option<u32> {
+    Some(120)
 }
 
 impl Default for CaptionStyle {
