@@ -3300,12 +3300,12 @@ impl Setup {
                 ),
                 Some(other) if other.id == source.id => issues.add(
                     format!("{path}.source"),
-                    "a Floating Face source cannot use its own picture",
+                    "a Face Video source cannot use its own picture",
                 ),
                 Some(other) if !other.kind.can_feed_floating_face() => issues.add(
                     format!("{path}.source"),
                     format!(
-                        "{:?} is a {} source and cannot feed a Floating Face source; select an existing video source",
+                        "{:?} is a {} source and cannot feed a Face Video source; select an existing video source",
                         other.id,
                         other.kind.label()
                     ),

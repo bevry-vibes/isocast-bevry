@@ -1793,14 +1793,14 @@ impl Kind for AudioSpectrumSource {
     }
 }
 
-/// Floating Face source: a square derived video source that displays a
+/// Face Video source: a square derived video source that displays a
 /// floating face/avatar inside a circle with the live audio spectrum ring,
 /// using one combined pipeline over an existing video source. It has the
-/// same settings as the combined Floating Face filter plus the source it
+/// same settings as the combined Face Video filter plus the source it
 /// derives from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FloatingFaceSource {
-    /// Existing video source whose frames feed this Floating Face source.
+    /// Existing video source whose frames feed this Face Video source.
     pub source: String,
     /// Enable face detection. When off, the Face Avatar picture fills the circle.
     #[serde(default = "yes")]
@@ -1808,7 +1808,7 @@ pub struct FloatingFaceSource {
     /// Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching).
     #[serde(default)]
     pub face_model: crate::FaceModel,
-    /// Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.
+    /// Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Face Video sources can follow separate people.
     #[serde(default)]
     pub face_lookup: bool,
     /// Crop the picture to the detected face. When off, the full frame fills the circle.
@@ -1838,6 +1838,9 @@ pub struct FloatingFaceSource {
     /// Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000.
     #[serde(default = "floating_face_hold_ms")]
     pub hold_ms: u32,
+    /// Time without a detected face before switching to the Face Avatar, in milliseconds, 0 to 10000. Default 3000 gives a few seconds of grace so brief detector misses never flash the avatar.
+    #[serde(default = "floating_face_fallback_hold_ms")]
+    pub fallback_hold_ms: u32,
     /// Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled.
     #[serde(default)]
     pub avatar: String,
@@ -1906,6 +1909,9 @@ fn floating_face_deadband() -> f32 {
 fn floating_face_hold_ms() -> u32 {
     500
 }
+fn floating_face_fallback_hold_ms() -> u32 {
+    3000
+}
 fn floating_face_audio_source() -> String {
     "program".into()
 }
@@ -1956,6 +1962,7 @@ impl Default for FloatingFaceSource {
             smoothing: floating_face_smoothing(),
             deadband: floating_face_deadband(),
             hold_ms: floating_face_hold_ms(),
+            fallback_hold_ms: floating_face_fallback_hold_ms(),
             avatar: String::new(),
             circle_crop: true,
             radius: floating_face_radius(),
@@ -1977,7 +1984,7 @@ impl Default for FloatingFaceSource {
 }
 
 impl FloatingFaceSource {
-    /// The combined Floating Face filter settings represented by this source.
+    /// The combined Face Video filter settings represented by this source.
     pub fn filter_settings(&self) -> crate::FloatingFaceFilter {
         crate::FloatingFaceFilter {
             face_detection: self.face_detection,
@@ -1992,6 +1999,7 @@ impl FloatingFaceSource {
             smoothing: self.smoothing,
             deadband: self.deadband,
             hold_ms: self.hold_ms,
+            fallback_hold_ms: self.fallback_hold_ms,
             avatar: self.avatar.clone(),
             circle_crop: self.circle_crop,
             radius: self.radius,
@@ -2030,7 +2038,7 @@ impl Kind for FloatingFaceSource {
         if self.source.trim().is_empty() {
             issues.add(
                 format!("{path}.source"),
-                "select an existing video source for this Floating Face source",
+                "select an existing video source for this Face Video source",
             );
         }
         crate::filter::Check::check(&self.filter_settings(), path, issues);

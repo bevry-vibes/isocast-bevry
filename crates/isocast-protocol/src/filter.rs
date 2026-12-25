@@ -843,10 +843,18 @@ impl Check for RenderDelay {
     }
 }
 
-/// Background Removal: a native human matte backed by MODNet (default) or
-/// PP-HumanSeg. Older setups using `kind = "matte"` still load.
+/// Background Processing: native person matting backed by MODNet (default)
+/// or PP-HumanSeg, with a mode for removing or blurring the background.
+/// Older setups using `kind = "background_removal"` or `kind = "matte"`
+/// still load.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct BackgroundRemovalFilter {
+pub struct BackgroundProcessingFilter {
+    /// How to process the background: `remove` (default) cuts the person out over transparent alpha, `blur` keeps the full frame with a blurred background behind the sharp person.
+    #[serde(default)]
+    pub mode: BackgroundProcessingMode,
+    /// Background blur strength as a fraction of the frame width, 0.0 to 0.5 (used when mode is `blur`).
+    #[serde(default = "matte_blur")]
+    pub blur: f32,
     /// Detections per second, 1 to 30.
     #[serde(default = "matte_fps")]
     pub fps: u32,
@@ -867,7 +875,18 @@ pub struct BackgroundRemovalFilter {
     pub backend: BackgroundRemovalBackend,
 }
 
-/// Person segmentation backend for the native Background Removal filter.
+/// What Background Processing does with the background.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundProcessingMode {
+    /// Cut the person out over transparent alpha (default; Background Removal).
+    #[default]
+    Remove,
+    /// Keep the full frame with a blurred background behind the sharp person (Background Blur).
+    Blur,
+}
+
+/// Person segmentation backend for the native Background Processing filter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum BackgroundRemovalBackend {
     /// PP-HumanSeg via tract, bundled and cross-platform legacy fallback.
@@ -892,10 +911,15 @@ fn matte_feather() -> f32 {
 fn matte_threshold() -> f32 {
     0.5
 }
+fn matte_blur() -> f32 {
+    0.06
+}
 
-impl Default for BackgroundRemovalFilter {
+impl Default for BackgroundProcessingFilter {
     fn default() -> Self {
         Self {
+            mode: BackgroundProcessingMode::Remove,
+            blur: matte_blur(),
             fps: matte_fps(),
             temporal: matte_temporal(),
             feather: matte_feather(),
@@ -905,8 +929,9 @@ impl Default for BackgroundRemovalFilter {
     }
 }
 
-impl Check for BackgroundRemovalFilter {
+impl Check for BackgroundProcessingFilter {
     fn check(&self, path: &str, issues: &mut Issues) {
+        within(issues, path, "blur", self.blur, 0.0, 0.5);
         within(issues, path, "fps", self.fps as f32, 1.0, 30.0);
         within(issues, path, "temporal", self.temporal, 0.05, 1.0);
         within(issues, path, "feather", self.feather, 0.0, 0.5);
@@ -1237,7 +1262,7 @@ impl Check for FaceAvatarFilter {
     }
 }
 
-/// Which detector/descriptor model a Floating Face filter or source uses
+/// Which detector/descriptor model a Face Video filter or source uses
 /// for face detection and Face Lookup.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1249,10 +1274,10 @@ pub enum FaceModel {
     DesertAnt,
 }
 
-/// Floating Face: one combined square filter with shared bounds for face
+/// Face Video: one combined square filter with shared bounds for face
 /// detection/cropping, avatar fallback, circle crop, optional circle border
 /// and radial audio spectrum. Face detection switches on face lookup (using
-/// the Face Avatar picture as the reference so multiple Floating Faces can
+/// the Face Avatar picture as the reference so multiple Face Video sources can
 /// follow different people), face cropping, and fallback to the avatar when
 /// the face is missing. The output is always square.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1263,7 +1288,7 @@ pub struct FloatingFaceFilter {
     /// Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching).
     #[serde(default)]
     pub face_model: FaceModel,
-    /// Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.
+    /// Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Face Video sources can follow separate people.
     #[serde(default)]
     pub face_lookup: bool,
     /// Crop the picture to the detected face. When off, the full frame fills the circle.
@@ -1293,6 +1318,9 @@ pub struct FloatingFaceFilter {
     /// Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000.
     #[serde(default = "face_hold_ms")]
     pub hold_ms: u32,
+    /// Time without a detected face before switching to the Face Avatar, in milliseconds, 0 to 10000. Default 3000 gives a few seconds of grace so brief detector misses never flash the avatar.
+    #[serde(default = "floating_face_fallback_hold_ms")]
+    pub fallback_hold_ms: u32,
     /// Face Avatar image path (absolute, `~/...`, or relative to the setup file): shown when face detection is off or the face is missing, and used as the Face Lookup reference when enabled.
     #[serde(default)]
     pub avatar: String,
@@ -1346,6 +1374,9 @@ pub struct FloatingFaceFilter {
 fn floating_face_fraction() -> f32 {
     0.62
 }
+fn floating_face_fallback_hold_ms() -> u32 {
+    3000
+}
 fn floating_face_radius() -> f32 {
     0.74
 }
@@ -1374,6 +1405,7 @@ impl Default for FloatingFaceFilter {
             smoothing: face_smoothing(),
             deadband: face_deadband(),
             hold_ms: face_hold_ms(),
+            fallback_hold_ms: floating_face_fallback_hold_ms(),
             avatar: String::new(),
             circle_crop: true,
             radius: floating_face_radius(),
@@ -1410,6 +1442,14 @@ impl Check for FloatingFaceFilter {
             within(issues, path, "smoothing", self.smoothing, 0.01, 1.0);
             within(issues, path, "deadband", self.deadband, 0.0, 0.2);
             within(issues, path, "hold_ms", self.hold_ms as f32, 0.0, 5000.0);
+            within(
+                issues,
+                path,
+                "fallback_hold_ms",
+                self.fallback_hold_ms as f32,
+                0.0,
+                10000.0,
+            );
         }
         let needs_avatar = !self.face_detection || self.face_lookup || self.fallback_avatar;
         if needs_avatar && self.avatar.trim().is_empty() {
@@ -1730,8 +1770,8 @@ filter_kinds! {
     "shape_mask" => ShapeMask(ShapeMask),
     "gradient_mask" => GradientMask(GradientMask),
     "source_mask" => SourceMask(SourceMask),
-    #[serde(alias = "matte")]
-    "background_removal" => BackgroundRemoval(BackgroundRemovalFilter),
+    #[serde(alias = "background_removal", alias = "matte")]
+    "background_processing" => BackgroundProcessing(BackgroundProcessingFilter),
     "face_crop" => FaceCrop(FaceCropFilter),
     #[serde(alias = "face_avatar_fallback")]
     "face_avatar" => FaceAvatar(FaceAvatarFilter),
@@ -1825,13 +1865,23 @@ mod tests {
             "kind": "matte", "backend": "pphumanseg", "threshold": 0.6
         }))
         .unwrap();
-        let FilterKind::BackgroundRemoval(settings) = old.kind else {
-            panic!("expected background removal");
+        let FilterKind::BackgroundProcessing(settings) = old.kind else {
+            panic!("expected background processing");
         };
         assert_eq!(settings.backend, BackgroundRemovalBackend::PpHumanSeg);
+        assert_eq!(settings.mode, BackgroundProcessingMode::Remove);
         let current: Filter =
             serde_json::from_value(serde_json::json!({ "kind": "background_removal" })).unwrap();
-        assert_eq!(current.kind.label(), "background_removal");
+        assert_eq!(current.kind.label(), "background_processing");
+        let blur: Filter = serde_json::from_value(
+            serde_json::json!({ "kind": "background_processing", "mode": "blur" }),
+        )
+        .unwrap();
+        let FilterKind::BackgroundProcessing(settings) = blur.kind else {
+            panic!("expected background processing");
+        };
+        assert_eq!(settings.mode, BackgroundProcessingMode::Blur);
+        assert_eq!(settings.blur, 0.06);
     }
 
     #[test]
@@ -1891,6 +1941,7 @@ mod tests {
         assert!(settings.circle_crop);
         assert!(!settings.border);
         assert_eq!(settings.face_fraction, 0.62);
+        assert_eq!(settings.fallback_hold_ms, 3000);
         assert!(settings.spectrum);
         assert_eq!(settings.radius, 0.74);
         assert_eq!(settings.audio_source, "program");

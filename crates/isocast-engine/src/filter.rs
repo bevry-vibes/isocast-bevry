@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use isocast_protocol::{
-    BackgroundRemovalBackend, ColorCorrection, Crop, CropPad, FaceCropMode, FaceModel, Filter,
-    FilterKind, KeyAdjust, MaskMode, MaskRef, Scaling, Scene, Scroll, Source, SourceKind,
+    BackgroundProcessingMode, BackgroundRemovalBackend, ColorCorrection, Crop, CropPad,
+    FaceCropMode, FaceModel, Filter, FilterKind, KeyAdjust, MaskMode, MaskRef, Scaling, Scene,
+    Scroll, Source, SourceKind,
 };
 use wgpu::util::DeviceExt;
 
@@ -399,7 +400,7 @@ fn circle_spectrum(in: Varyings) -> @location(0) vec4<f32> {
     return bars_px + inside * (1.0 - alpha);
 }
 
-// Floating Face: square output combining face crop, avatar fallback/use,
+// Face Video: square output combining face crop, avatar fallback/use,
 // circle crop, optional circle border and radial audio spectrum in the
 // same bounds. crop_rect.rect is the normalized square crop in the input
 // frame; crop_rect.face.x is 1 while a face is available.
@@ -415,6 +416,7 @@ fn floating_face(in: Varyings) -> @location(0) vec4<f32> {
     let sq = (in.uv - vec2<f32>(0.5)) * 2.0;
     let radius_px = length(sq);
     let circle = clamp(p[0].x, 0.05, 0.95);
+    let circle_on = p[3].x > 0.5;
     let aa = max(fwidth(radius_px), 0.002);
     let detection = p[2].y > 0.5;
     let crop = p[2].z > 0.5;
@@ -422,6 +424,10 @@ fn floating_face(in: Varyings) -> @location(0) vec4<f32> {
     let avatar_ready = p[3].y > 0.5;
     let has_face = detection && crop_rect.face.x > 0.5;
     let show_avatar = !detection || (!has_face && fallback);
+    // With circle crop on, fit the whole picture (face crop, avatar or full
+    // frame) into the circle's bounding square: the crop top and bottom meet
+    // the circle top and bottom instead of being cut off by the circle.
+    let pic_uv = select(in.uv, (in.uv - vec2<f32>(0.5)) / circle + vec2<f32>(0.5), circle_on);
     var pic = vec4<f32>(0.0);
     if (show_avatar) {
         if (avatar_ready) {
@@ -429,9 +435,9 @@ fn floating_face(in: Varyings) -> @location(0) vec4<f32> {
             let art = tex_size.x / max(tex_size.y, 1.0);
             var uv: vec2<f32>;
             if (art >= 1.0) {
-                uv = vec2<f32>(in.uv.x, (in.uv.y - 0.5) * art + 0.5);
+                uv = vec2<f32>(pic_uv.x, (pic_uv.y - 0.5) * art + 0.5);
             } else {
-                uv = vec2<f32>((in.uv.x - 0.5) / art + 0.5, in.uv.y);
+                uv = vec2<f32>((pic_uv.x - 0.5) / art + 0.5, pic_uv.y);
             }
             if (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0))) {
                 pic = premultiplied(textureSampleLevel(mask, smp, uv, 0.0));
@@ -439,18 +445,18 @@ fn floating_face(in: Varyings) -> @location(0) vec4<f32> {
         }
     } else if (has_face && crop) {
         let r = crop_rect.rect;
-        let uv = r.xy + in.uv * r.zw;
+        let uv = r.xy + pic_uv * r.zw;
         pic = textureSampleLevel(input, smp, uv, 0.0);
     } else {
         // Face detection is on but no crop applies: cover-fit the full
-        // frame into the square without stretching it.
+        // frame into the circle bounding square without stretching it.
         let tex_size = vec2<f32>(textureDimensions(input));
         let aspect = tex_size.x / max(tex_size.y, 1.0);
         let scale = vec2<f32>(min(1.0, 1.0 / aspect), min(1.0, aspect));
-        let uv = (in.uv - vec2<f32>(0.5)) * scale + vec2<f32>(0.5);
+        let uv = (pic_uv - vec2<f32>(0.5)) * scale + vec2<f32>(0.5);
         pic = textureSampleLevel(input, smp, uv, 0.0);
     }
-    let circle_mask = select(1.0, 1.0 - smoothstep(circle - aa, circle + aa, radius_px), p[3].x > 0.5);
+    let circle_mask = select(1.0, 1.0 - smoothstep(circle - aa, circle + aa, radius_px), circle_on);
     let inside = pic * circle_mask;
     let border_on = p[1].w > 0.5 && p[3].x > 0.5;
     let border_width = clamp(p[2].x, 0.0, 0.2);
@@ -498,10 +504,9 @@ fn face_avatar(in: Varyings) -> @location(0) vec4<f32> {
     return premultiplied(c);
 }
 
-// Keep the person and remove the background using the live mask in
-// binding 9. The input is premultiplied, so scaling both colour and alpha
-// keeps it premultiplied. v0.x: edge feather half-width; v0.y: probability
-// threshold.
+// Background Processing: keep the person sharp using the live mask in
+// binding 9. v0.x: edge feather half-width; v0.y: probability threshold;
+// v0.z: mode (0 background removal, 1 background blur); v0.w: blur strength.
 @fragment
 fn matte(in: Varyings) -> @location(0) vec4<f32> {
     let c = textureSampleLevel(input, smp, in.uv, 0.0);
@@ -509,7 +514,72 @@ fn matte(in: Varyings) -> @location(0) vec4<f32> {
     let feather = max(params.v[0].x, 0.0001);
     let threshold = params.v[0].y;
     let a = smoothstep(threshold - feather, threshold + feather, raw);
+    if (params.v[0].z > 0.5) {
+        let radius = max(params.v[0].w, 0.0001);
+        let size = vec2<f32>(textureDimensions(input));
+        let aspect = size.x / max(size.y, 1.0);
+        let d = vec2<f32>(radius, radius * aspect);
+        var sum = c * 4.0;
+        sum += textureSampleLevel(input, smp, in.uv + vec2<f32>(d.x, 0.0), 0.0) * 2.0;
+        sum += textureSampleLevel(input, smp, in.uv - vec2<f32>(d.x, 0.0), 0.0) * 2.0;
+        sum += textureSampleLevel(input, smp, in.uv + vec2<f32>(0.0, d.y), 0.0) * 2.0;
+        sum += textureSampleLevel(input, smp, in.uv - vec2<f32>(0.0, d.y), 0.0) * 2.0;
+        sum += textureSampleLevel(input, smp, in.uv + d * vec2<f32>(0.7071, 0.7071), 0.0);
+        sum += textureSampleLevel(input, smp, in.uv + d * vec2<f32>(-0.7071, 0.7071), 0.0);
+        sum += textureSampleLevel(input, smp, in.uv + d * vec2<f32>(0.7071, -0.7071), 0.0);
+        sum += textureSampleLevel(input, smp, in.uv + d * vec2<f32>(-0.7071, -0.7071), 0.0);
+        sum += textureSampleLevel(input, smp, in.uv + vec2<f32>(d.x * 2.0, 0.0), 0.0);
+        sum += textureSampleLevel(input, smp, in.uv - vec2<f32>(d.x * 2.0, 0.0), 0.0);
+        sum += textureSampleLevel(input, smp, in.uv + vec2<f32>(0.0, d.y * 2.0), 0.0);
+        sum += textureSampleLevel(input, smp, in.uv - vec2<f32>(0.0, d.y * 2.0), 0.0);
+        let blurred = sum / 20.0;
+        let rgb = mix(blurred.rgb, c.rgb, a);
+        return vec4<f32>(rgb, c.a);
+    }
     return vec4<f32>(c.rgb * a, c.a * a);
+}
+
+// Background Blur horizontal pass: a 17-tap separable Gaussian.
+@fragment
+fn blur_h(in: Varyings) -> @location(0) vec4<f32> {
+    let radius = max(params.v[0].x, 0.0001);
+    let sigma = radius * 0.5;
+    var sum = vec4<f32>(0.0);
+    var weights = 0.0;
+    for (var i: i32 = -8; i <= 8; i = i + 1) {
+        let x = f32(i) / 4.0;
+        let w = exp(-0.5 * x * x);
+        let uv = in.uv + vec2<f32>(sigma * x, 0.0);
+        sum += textureSampleLevel(input, smp, uv, 0.0) * w;
+        weights += w;
+    }
+    return sum / weights;
+}
+
+// Background Blur vertical pass plus sharp-person composite using the live
+// mask in binding 9 and the original sharp picture in binding 6 (`base`).
+@fragment
+fn matte_blur_v(in: Varyings) -> @location(0) vec4<f32> {
+    let radius = max(params.v[0].w, 0.0001);
+    let size = vec2<f32>(textureDimensions(input));
+    let aspect = size.x / max(size.y, 1.0);
+    let sigma = radius * 0.5 * aspect;
+    var sum = vec4<f32>(0.0);
+    var weights = 0.0;
+    for (var i: i32 = -8; i <= 8; i = i + 1) {
+        let x = f32(i) / 4.0;
+        let w = exp(-0.5 * x * x);
+        let uv = in.uv + vec2<f32>(0.0, sigma * x);
+        sum += textureSampleLevel(input, smp, uv, 0.0) * w;
+        weights += w;
+    }
+    let blurred = sum / weights;
+    let sharp = textureSampleLevel(base, smp, in.uv, 0.0);
+    let raw = textureSampleLevel(matte_mask, smp, in.uv, 0.0).r;
+    let feather = max(params.v[0].x, 0.0001);
+    let threshold = params.v[0].y;
+    let a = smoothstep(threshold - feather, threshold + feather, raw);
+    return vec4<f32>(mix(blurred.rgb, sharp.rgb, a), mix(blurred.a, sharp.a, a));
 }
 
 // Sample the live crop rectangle stored in binding 8 and stretch it to
@@ -546,6 +616,8 @@ const PASSES: &[&str] = &[
     "face_crop",
     "face_avatar",
     "matte",
+    "blur_h",
+    "matte_blur_v",
 ];
 
 /// Face tracker ownership and face-state providers across a filter chain.
@@ -658,6 +730,7 @@ struct TrackerSpec {
     detect_fps: u32,
     smoothing: f32,
     hold_ms: u32,
+    fallback_hold_ms: u32,
     face_fraction: f32,
     deadband: f32,
     mode: FaceCropMode,
@@ -675,6 +748,7 @@ struct TrackerEntry {
     smoothing: f32,
     deadband: f32,
     hold_ms: u32,
+    fallback_hold_ms: u32,
     face_fraction: f32,
     pending: Option<PendingVision>,
     last_capture: Option<Instant>,
@@ -868,6 +942,14 @@ fn focus_applies(filter: &Filter, data: Option<&DataStore>) -> bool {
     }
     .unwrap_or(0);
     active != 0 && active != u64::from(slot)
+}
+
+/// Whether the last face sighting is still within the avatar fallback grace.
+fn face_grace_active(last_face: Option<Instant>, now: Instant, fallback_hold_ms: u32) -> bool {
+    fallback_hold_ms > 0
+        && last_face.is_some_and(|seen| {
+            now.duration_since(seen) <= Duration::from_millis(u64::from(fallback_hold_ms))
+        })
 }
 
 impl Filters {
@@ -1293,6 +1375,23 @@ impl Filters {
                 now.duration_since(seen) <= Duration::from_millis(u64::from(entry.hold_ms))
             })
         });
+        if bbox.is_none()
+            && entry.fallback_hold_ms > 0
+            && face_grace_active(entry.last_face, now, entry.fallback_hold_ms)
+        {
+            // During startup grace (before any face was found) show a
+            // centered square cover crop instead of stretching the frame.
+            if entry.square
+                && entry.current == [0.0, 0.0, 1.0, 1.0]
+                && entry.target == [0.0, 0.0, 1.0, 1.0]
+            {
+                let goal = floating_face_target_at(None, state.center, entry.face_fraction, size);
+                entry.target = goal;
+                entry.current = goal;
+            }
+            entry.last_frame = Some(now);
+            return entry.current;
+        }
         let goal = if entry.square {
             floating_face_target_at(bbox, state.center, entry.face_fraction, size)
         } else {
@@ -1341,19 +1440,17 @@ impl Filters {
         let Some(entry) = self.trackers.get_mut(&(id.to_string(), index)) else {
             return false;
         };
-        let hold = Duration::from_millis(u64::from(entry.hold_ms));
+        let fresh_hold = Duration::from_millis(u64::from(entry.hold_ms));
         let state = entry.tracker.state();
         let fresh = state.bbox.is_some()
             && state
                 .last_seen
-                .is_some_and(|seen| now.duration_since(seen) <= hold);
+                .is_some_and(|seen| now.duration_since(seen) <= fresh_hold);
         if fresh {
             entry.last_face = Some(now);
             return true;
         }
-        entry
-            .last_face
-            .is_some_and(|seen| now.duration_since(seen) <= hold)
+        face_grace_active(entry.last_face, now, entry.fallback_hold_ms)
     }
 
     /// Which enabled filters own a detector and which provider each Face
@@ -1414,6 +1511,7 @@ impl Filters {
                         detect_fps: settings.detect_fps.max(1),
                         smoothing: settings.smoothing,
                         hold_ms: settings.hold_ms,
+                        fallback_hold_ms: settings.hold_ms,
                         face_fraction: settings.face_fraction,
                         deadband: settings.deadband,
                         mode: settings.mode,
@@ -1430,6 +1528,7 @@ impl Filters {
                         detect_fps: settings.detect_fps.max(1),
                         smoothing: 0.12,
                         hold_ms: settings.hold_ms,
+                        fallback_hold_ms: settings.hold_ms,
                         face_fraction: 0.62,
                         deadband: 0.03,
                         mode: FaceCropMode::default(),
@@ -1446,6 +1545,7 @@ impl Filters {
                         detect_fps: settings.detect_fps.max(1),
                         smoothing: settings.smoothing,
                         hold_ms: settings.hold_ms,
+                        fallback_hold_ms: settings.fallback_hold_ms,
                         face_fraction: settings.face_fraction,
                         deadband: settings.deadband,
                         mode: settings.mode,
@@ -1489,6 +1589,7 @@ impl Filters {
                 smoothing: spec.smoothing,
                 deadband: spec.deadband,
                 hold_ms: spec.hold_ms,
+                fallback_hold_ms: spec.fallback_hold_ms,
                 face_fraction: spec.face_fraction,
                 pending: None,
                 last_capture: None,
@@ -1501,7 +1602,9 @@ impl Filters {
                 square: spec.square,
                 reference: spec.reference.clone(),
                 face_model: spec.face_model,
-                last_face: None,
+                // Start with a grace window so startup detection does not
+                // flash the avatar before the first face result arrives.
+                last_face: Some(Instant::now()),
             });
             if (entry.face_fraction - spec.face_fraction).abs() > f32::EPSILON {
                 entry.face_fraction = spec.face_fraction;
@@ -1517,6 +1620,7 @@ impl Filters {
             entry.smoothing = spec.smoothing;
             entry.deadband = spec.deadband;
             entry.hold_ms = spec.hold_ms;
+            entry.fallback_hold_ms = spec.fallback_hold_ms;
         }
         let any_pending = self
             .trackers
@@ -1625,7 +1729,7 @@ impl Filters {
             .enumerate()
             .filter(|(_, filter)| filter.enabled)
         {
-            if let FilterKind::BackgroundRemoval(settings) = &filter.kind {
+            if let FilterKind::BackgroundProcessing(settings) = &filter.kind {
                 active.push((
                     index,
                     settings.fps.max(1),
@@ -1919,6 +2023,45 @@ impl Filters {
             let Some(mut pass) = pass(&filter.kind, size, &clock) else {
                 continue;
             };
+            if let FilterKind::BackgroundProcessing(settings) = &filter.kind
+                && settings.mode == BackgroundProcessingMode::Blur
+            {
+                let base = passes.len();
+                let radius = settings.blur;
+                let horizontal = Pass {
+                    entry: "blur_h",
+                    params: [[radius, 0.0, 0.0, 0.0]; PARAMS],
+                    size,
+                    file: None,
+                    delay: None,
+                    mask: None,
+                    base: 0,
+                    shader: None,
+                    spectrum: None,
+                    live_rect: [0.0, 0.0, 1.0, 1.0],
+                    face: None,
+                    matte: None,
+                };
+                sizes.push(size);
+                passes.push(horizontal);
+                let composite = Pass {
+                    entry: "matte_blur_v",
+                    params: [[settings.feather, settings.threshold, 0.0, radius]; PARAMS],
+                    size,
+                    file: None,
+                    delay: None,
+                    mask: None,
+                    base,
+                    shader: None,
+                    spectrum: None,
+                    live_rect: [0.0, 0.0, 1.0, 1.0],
+                    face: None,
+                    matte: Some(index),
+                };
+                sizes.push(size);
+                passes.push(composite);
+                continue;
+            }
             let mut keep_face_provider = true;
             match &filter.kind {
                 FilterKind::FaceCrop(_) => {
@@ -1944,7 +2087,7 @@ impl Filters {
             if keep_face_provider {
                 pass.face = face_provider;
             }
-            if matches!(filter.kind, FilterKind::BackgroundRemoval(_)) {
+            if matches!(filter.kind, FilterKind::BackgroundProcessing(_)) {
                 pass.matte = Some(index);
             }
             if pass.delay.is_some() && self.delays.is_none() {
@@ -2401,7 +2544,7 @@ pub(crate) fn moving(filters: &[Filter]) -> bool {
                 | FilterKind::FloatingFace(_)
                 | FilterKind::FaceCrop(_)
                 | FilterKind::FaceAvatar(_)
-                | FilterKind::BackgroundRemoval(_) => true,
+                | FilterKind::BackgroundProcessing(_) => true,
                 FilterKind::ShapeMask(mask) => !mask.animations.is_empty(),
                 FilterKind::GradientMask(mask) => !mask.animations.is_empty(),
                 FilterKind::SourceMask(mask) => !mask.animations.is_empty(),
@@ -2611,10 +2754,12 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 matte: None,
             });
         }
-        FilterKind::BackgroundRemoval(settings) => {
+        FilterKind::BackgroundProcessing(settings) => {
             let mut params = [[0.0; 4]; PARAMS];
             params[0][0] = settings.feather;
             params[0][1] = settings.threshold;
+            params[0][2] = f32::from(settings.mode == BackgroundProcessingMode::Blur);
+            params[0][3] = settings.blur;
             return Some(Pass {
                 entry: "matte",
                 params,
@@ -3728,6 +3873,43 @@ mod tests {
         assert!(close(turn(120.0, [1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]));
         assert!(close(turn(120.0, [0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]));
         assert!(close(turn(73.0, [0.4, 0.4, 0.4]), [0.4, 0.4, 0.4]));
+    }
+
+    #[test]
+    fn avatar_fallback_grace_ignores_brief_detection_gaps_but_not_long_losses() {
+        let now = Instant::now();
+        assert!(face_grace_active(
+            Some(now - Duration::from_millis(2_900)),
+            now,
+            3000
+        ));
+        assert!(face_grace_active(Some(now), now, 3000));
+        assert!(!face_grace_active(
+            Some(now - Duration::from_millis(3_100)),
+            now,
+            3000
+        ));
+        assert!(!face_grace_active(Some(now), now, 0));
+        assert!(!face_grace_active(None, now, 3000));
+    }
+
+    #[test]
+    fn background_processing_passes_removal_and_blur_modes() {
+        let removal: Filter = serde_json::from_value(serde_json::json!({
+            "kind": "background_processing"
+        }))
+        .unwrap();
+        let removal_pass = pass(&removal.kind, (640, 360), &Clock::ZERO).unwrap();
+        assert_eq!(removal_pass.entry, "matte");
+        assert_eq!(removal_pass.params[0][2], 0.0);
+        assert_eq!(removal_pass.params[0][3], 0.06);
+        let blur: Filter = serde_json::from_value(serde_json::json!({
+            "kind": "background_processing", "mode": "blur", "blur": 0.12
+        }))
+        .unwrap();
+        let blur_pass = pass(&blur.kind, (640, 360), &Clock::ZERO).unwrap();
+        assert_eq!(blur_pass.params[0][2], 1.0);
+        assert!((blur_pass.params[0][3] - 0.12).abs() < 1e-6);
     }
 
     #[test]
