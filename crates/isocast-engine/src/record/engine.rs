@@ -2865,8 +2865,12 @@ impl<P: Platform> Engine<P> {
         let user_on_take = options.on_take;
         let on_take =
             |take: u32,
-             folder: &std::path::Path,
+             manifest_path: &std::path::Path,
              manifest: &isocast_protocol::manifest::SessionManifest| {
+                let folder = manifest_path
+                    .parent()
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."));
                 match crate::subtitles::write_outputs(
                     folder,
                     manifest,
@@ -2895,7 +2899,7 @@ impl<P: Platform> Engine<P> {
                     }
                 }
                 if let Some(callback) = user_on_take {
-                    callback(take, folder, manifest);
+                    callback(take, manifest_path, manifest);
                 }
             };
         let wrapped = RecordOptions {
