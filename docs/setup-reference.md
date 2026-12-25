@@ -1227,7 +1227,7 @@ Background Processing: native person matting backed by MODNet (default) or PP-Hu
 | Field | Type | Description |
 |---|---|---|
 | `backend` | [BackgroundRemovalBackend](#backgroundremovalbackend) | Segmentation backend: `modnet` (default; realtime open-weight portrait matting through the ONNX Runtime helper, letterboxed 16:9 capture) or `pphumanseg` (legacy open-weight fallback through tract). Default `"modnet"`. |
-| `blur` | number | Background blur strength as a fraction of the frame width, 0.0 to 0.5 (used when mode is `blur`). Default `0.06`. |
+| `blur` | number | Background blur strength as a fraction of the frame width, 0.0 to 0.5 (used when mode is `blur`). Default `0.005`. |
 | `feather` | number | Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5. Default `0.06`. |
 | `fps` | integer | Detections per second, 1 to 30. Default `30`. |
 | `mode` | [BackgroundProcessingMode](#backgroundprocessingmode) | How to process the background: `remove` (default) cuts the person out over transparent alpha, `blur` keeps the full frame with a blurred background behind the sharp person. Default `"remove"`. |
@@ -1844,16 +1844,14 @@ Live caption textbox: shows one subtitle pipeline's active cue in a chosen langu
 | `height` | integer (optional) | A fixed height in pixels; defaults to 120 for a subtitle textbox. Default `120`. |
 | `italic` | boolean |  Default `false`. |
 | `language` | [SubtitlesLanguage](#subtitleslanguage) | Which caption language this textbox shows. Default `"en"`. |
-| `line_height` | number | Line spacing, as a multiple of the font size. Default `1.2`. |
+| `max_font_size` | number | Largest font size in pixels. The text shrinks as needed to fit the box on one line; older setups using `size` load here. Default `72.0`. |
 | `outline` | [TextOutline](#textoutline) (optional) | |
 | `padding` | integer | Space around the text, in pixels. Default `0`. |
 | `shadow` | [TextShadow](#textshadow) (optional) | |
-| `size` | number | Font size in pixels. Default `72.0`. |
 | `source` | string | The Audio Subtitles & Dubbing source whose subtitles provide the cues. Default `""`. |
 | `speaker` | integer (optional) | Speaker slot (1-based) for a diarized shared-microphone pipeline; absent shows the mixed microphone key. Max 255. |
 | `weight` | integer | 100 (thin) to 900 (black); 400 is regular, 700 bold. Default `400`. Max 65535. |
 | `width` | integer (optional) | A fixed width in pixels; defaults to 960 for a subtitle textbox. Default `960`. |
-| `wrap_width` | integer (optional) | Wrap lines at this width in pixels; otherwise each line of the text is one line. |
 
 ## SubtitlesLanguage
 
@@ -1872,7 +1870,7 @@ Audio Subtitles & Dubbing: captions and dubbing for an existing audio source, sh
 | `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
 | `dubbing` | [DubbingOptions](#dubbingoptions) (optional) | Enable synthesized dubbing into the native dub bus and track. |
 | `source` (required) | string | Existing audio source whose sound is captioned and dubbed. |
-| `source_language` | [SubtitlesLanguage](#subtitleslanguage) | Spoken language in the audio source: `en` (default) or `id`. Default `"en"`. |
+| `source_language` | [SpeechLanguage](#speechlanguage) | Spoken language in the audio source: `auto` (default; detect it), `en`, or `id`. Default `"auto"`. |
 | `speaker_count` | integer | Expected number of speakers for diarization (0 = automatic). Default `0`. Max 255. |
 | `subtitles` | [SubtitlesOptions](#subtitlesoptions) (optional) | Enable live captions, timed cues and subtitle embedding/sidecars. |
 | `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence, slower but cleaner). Default `"opus"`. |
@@ -1910,14 +1908,24 @@ One of:
 - `"say"`: Optional macOS `say` voice adapter.
 - `"siri"`: Optional macOS Siri voice adapter.
 
+## SpeechLanguage
+
+Spoken language setting for a speech source, including automatic detection from the audio.
+
+One of:
+
+- `"en"` \| `"id"`
+- `"auto"`: Detect the spoken language from the audio (multilingual model).
+
 ## SubtitlesOptions
 
 Caption output settings of an Audio Subtitles & Dubbing source.
 
 | Field | Type | Description |
 |---|---|---|
-| `embed_container` | boolean | Embed subtitle cues in the recording container and stream where the protocol or container supports a timed-text track. Default `false`. |
-| `embed_file` | boolean | Write a subtitle sidecar file (for example `.srt`) alongside each recording file. Default `false`. |
+| `embed_file` | boolean | Write subtitle sidecar files (for example `.srt`) alongside each recording file. Default `false`. |
+| `embed_record_container` | boolean | Embed subtitle cues in the recording container where the protocol or container supports a timed-text track (MOV/MP4 recordings). Default `false`. |
+| `embed_stream_container` | boolean | Embed subtitle cues in the streaming container where the protocol or stream supports a timed-text track. Default `false`. |
 | `target_language` | [SubtitlesTargetLanguage](#subtitlestargetlanguage) | Language the captions are translated into: `id` (default), `en`, or `none` to show only the original-language captions without a translator backend. Default `"id"`. |
 
 ## SubtitlesTargetLanguage

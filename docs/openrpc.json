@@ -1861,7 +1861,7 @@
             "description": "Segmentation backend: `modnet` (default; realtime open-weight\nportrait matting through the ONNX Runtime helper, letterboxed 16:9\ncapture) or `pphumanseg` (legacy open-weight fallback through tract)."
           },
           "blur": {
-            "default": 0.06,
+            "default": 0.005,
             "description": "Background blur strength as a fraction of the frame width, 0.0 to 0.5 (used when mode is `blur`).",
             "format": "float",
             "type": "number"
@@ -1916,7 +1916,7 @@
             "description": "Segmentation backend: `modnet` (default; realtime open-weight\nportrait matting through the ONNX Runtime helper, letterboxed 16:9\ncapture) or `pphumanseg` (legacy open-weight fallback through tract)."
           },
           "blur": {
-            "default": 0.06,
+            "default": 0.005,
             "description": "Background blur strength as a fraction of the frame width, 0.0 to 0.5 (used when mode is `blur`).",
             "format": "float",
             "type": "number"
@@ -26230,6 +26230,23 @@
         ],
         "type": "object"
       },
+      "SpeechLanguage": {
+        "description": "Spoken language setting for a speech source, including automatic\ndetection from the audio.",
+        "oneOf": [
+          {
+            "enum": [
+              "en",
+              "id"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "auto",
+            "description": "Detect the spoken language from the audio (multilingual model).",
+            "type": "string"
+          }
+        ]
+      },
       "SpeechModelStatus": {
         "description": "Status of one native speech model, for CLI, daemon and UI reporting.",
         "properties": {
@@ -26392,11 +26409,11 @@
           "source_language": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SubtitlesLanguage"
+                "$ref": "#/components/schemas/SpeechLanguage"
               }
             ],
-            "default": "en",
-            "description": "Spoken language in the audio source: `en` (default) or `id`."
+            "default": "auto",
+            "description": "Spoken language in the audio source: `auto` (default; detect it),\n`en`, or `id`."
           },
           "speaker_count": {
             "default": 0,
@@ -26473,11 +26490,11 @@
           "source_language": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SubtitlesLanguage"
+                "$ref": "#/components/schemas/SpeechLanguage"
               }
             ],
-            "default": "en",
-            "description": "Spoken language in the audio source: `en` (default) or `id`."
+            "default": "auto",
+            "description": "Spoken language in the audio source: `auto` (default; detect it),\n`en`, or `id`."
           },
           "speaker_count": {
             "default": 0,
@@ -28715,14 +28732,19 @@
       "SubtitlesOptions": {
         "description": "Caption output settings of an Audio Subtitles & Dubbing source.",
         "properties": {
-          "embed_container": {
-            "default": false,
-            "description": "Embed subtitle cues in the recording container and stream where the\nprotocol or container supports a timed-text track.",
-            "type": "boolean"
-          },
           "embed_file": {
             "default": false,
-            "description": "Write a subtitle sidecar file (for example `.srt`) alongside each\nrecording file.",
+            "description": "Write subtitle sidecar files (for example `.srt`) alongside each\nrecording file.",
+            "type": "boolean"
+          },
+          "embed_record_container": {
+            "default": false,
+            "description": "Embed subtitle cues in the recording container where the protocol or\ncontainer supports a timed-text track (MOV/MP4 recordings).",
+            "type": "boolean"
+          },
+          "embed_stream_container": {
+            "default": false,
+            "description": "Embed subtitle cues in the streaming container where the protocol or\nstream supports a timed-text track.",
             "type": "boolean"
           },
           "target_language": {
@@ -28740,14 +28762,19 @@
       "SubtitlesOptionsResult": {
         "description": "Caption output settings of an Audio Subtitles & Dubbing source.",
         "properties": {
-          "embed_container": {
-            "default": false,
-            "description": "Embed subtitle cues in the recording container and stream where the\nprotocol or container supports a timed-text track.",
-            "type": "boolean"
-          },
           "embed_file": {
             "default": false,
-            "description": "Write a subtitle sidecar file (for example `.srt`) alongside each\nrecording file.",
+            "description": "Write subtitle sidecar files (for example `.srt`) alongside each\nrecording file.",
+            "type": "boolean"
+          },
+          "embed_record_container": {
+            "default": false,
+            "description": "Embed subtitle cues in the recording container where the protocol or\ncontainer supports a timed-text track (MOV/MP4 recordings).",
+            "type": "boolean"
+          },
+          "embed_stream_container": {
+            "default": false,
+            "description": "Embed subtitle cues in the streaming container where the protocol or\nstream supports a timed-text track.",
             "type": "boolean"
           },
           "target_language": {
@@ -28762,7 +28789,8 @@
         },
         "required": [
           "target_language",
-          "embed_container",
+          "embed_stream_container",
+          "embed_record_container",
           "embed_file"
         ],
         "type": "object"
@@ -28825,9 +28853,9 @@
             "default": "en",
             "description": "Which caption language this textbox shows."
           },
-          "line_height": {
-            "default": 1.2,
-            "description": "Line spacing, as a multiple of the font size.",
+          "max_font_size": {
+            "default": 72.0,
+            "description": "Largest font size in pixels. The text shrinks as needed to fit the\nbox on one line; older setups using `size` load here.",
             "format": "float",
             "type": "number"
           },
@@ -28858,12 +28886,6 @@
               }
             ]
           },
-          "size": {
-            "default": 72.0,
-            "description": "Font size in pixels.",
-            "format": "float",
-            "type": "number"
-          },
           "source": {
             "default": "",
             "description": "The Audio Subtitles & Dubbing source whose subtitles provide the cues.",
@@ -28890,15 +28912,6 @@
           "width": {
             "default": 960,
             "description": "A fixed width in pixels; defaults to 960 for a subtitle textbox.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "wrap_width": {
-            "description": "Wrap lines at this width in pixels; otherwise each line of the text\nis one line.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -28967,9 +28980,9 @@
             "default": "en",
             "description": "Which caption language this textbox shows."
           },
-          "line_height": {
-            "default": 1.2,
-            "description": "Line spacing, as a multiple of the font size.",
+          "max_font_size": {
+            "default": 72.0,
+            "description": "Largest font size in pixels. The text shrinks as needed to fit the\nbox on one line; older setups using `size` load here.",
             "format": "float",
             "type": "number"
           },
@@ -28999,12 +29012,6 @@
                 "type": "null"
               }
             ]
-          },
-          "size": {
-            "default": 72.0,
-            "description": "Font size in pixels.",
-            "format": "float",
-            "type": "number"
           },
           "source": {
             "default": "",
@@ -29038,28 +29045,18 @@
               "integer",
               "null"
             ]
-          },
-          "wrap_width": {
-            "description": "Wrap lines at this width in pixels; otherwise each line of the text\nis one line.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
           }
         },
         "required": [
           "source",
           "language",
           "font",
-          "size",
+          "max_font_size",
           "weight",
           "italic",
           "color",
           "align",
-          "padding",
-          "line_height"
+          "padding"
         ],
         "type": "object"
       },

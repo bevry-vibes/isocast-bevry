@@ -38,15 +38,15 @@ Track and implement the owner's next bugfix/refinement batch:
 
 ## Workstreams
 
-- [ ] A. Background Blur default 0.005 and docs/tests.
-- [ ] B. Face Video/profile head centering fix using the owner recording; regression tests.
-- [ ] C. Subtitles source property grouping/order (Source, Speaker, Language, styling).
-- [ ] D. Subtitle single-line auto-fit in box, remove wrap/line-height/interfering properties, Max font size; engine/protocol/Rune tests.
-- [ ] E. Subtitles & Dubbing dock (engine cue/dubbing metrics/history + Rune 3-pane dock with delay indicators and selectable transcript).
-- [ ] F. Speech properties redesign (Original Language Autodetect, Subtitle/Dub Generation groups, shared processing, renamed embed/stream/recording/file labels and split flags).
-- [ ] G. Model dropdown metadata summaries everywhere for fork model controls.
-- [ ] H. Right-click Remove source in Audio Mixer and Advanced Audio Properties (including unattached sources).
-- [ ] I. Docs/reference regeneration, tests/clippy/fmt, build/install app, installed-app and recording verification, plan companion refresh, commits.
+- [x] A. Background Blur default 0.005 and docs/tests.
+- [x] B. Face Video/profile head centering fix using the owner recording; regression tests.
+- [x] C. Subtitles source property grouping/order (Source, Speaker, Language, styling).
+- [x] D. Subtitle single-line auto-fit in box, remove wrap/line-height/interfering properties, Max font size; engine/protocol/Rune tests.
+- [x] E. Subtitles & Dubbing dock (engine cue/dubbing metrics/history + Rune 3-pane dock with delay indicators and selectable transcript).
+- [x] F. Speech properties redesign (Original Language Autodetect, Subtitle/Dub Generation groups, shared processing, renamed embed/stream/recording/file labels and split flags).
+- [x] G. Model dropdown metadata summaries everywhere for fork model controls.
+- [x] H. Right-click Remove source in Audio Mixer and Advanced Audio Properties (including unattached sources).
+- [x] I. Docs/reference regeneration, tests/clippy/fmt, build/install app, installed-app and recording verification, plan companion refresh, commits.
 
 ## References
 
@@ -58,3 +58,14 @@ Track and implement the owner's next bugfix/refinement batch:
   - `2026-12-25-164914-camera-input.jpg` — full camera input at that moment, showing the whole head bounds to use for centering.
 - Test recording: `<SCRATCH_VOLUME>/Recordings/*/2026-12-25 16-24-23 floating.mov`.
 - Current relevant code: `crates/isocast-protocol/src/filter.rs`, `crates/isocast-engine/src/filter.rs`, `crates/isocast-protocol/src/source.rs` (`CaptionStyle`, `SpeechSource`, `SubtitlesOptions`, `DubbingOptions`), `crates/isocast-engine/src/text.rs`, `content.rs`, `speech.rs`, `subtitles.rs`, `crates/isocast-rune/src/properties.rs`, `properties/fields.rs`, `properties/schema.rs`, `mixer.rs`, `mixer/advanced.rs`, `desktop.rs`, `kit/icons.rs`.
+
+## Evidence / state
+
+- Installed app rebuilt with `scripts/bevry-app.sh`: `0.0.16` build `1798197275` at `~/Applications/Isocast (Bevry).app`; `codesign --verify --deep --strict` passes, the app bundle id is `dev.isocast.bevry`, and the installed-app check reports `load_error: None` with screen recording, camera, microphone and system audio all `granted`.
+- **Background Blur:** default `blur` is `0.005` in protocol/default parsing and engine matte/blur passes; `docs/setup-reference.md` regenerated with the new default. Live setup loads cleanly with the new default.
+- **Face centering:** `FaceLandmarks::head_center` centers the whole head by moving the crop back from the YuNet box toward the back of the head using the nose/eye-midpoint turn, with a small upward hair allowance and zero front-view correction; Face Crop and Face Video share it. Unit tests cover front, three-quarter, profile, mirrored and aspect handling. Owner recording `<SCRATCH_VOLUME>/Recordings/2026-12-25 16-24-23 Untitled/2026-12-25 16-24-23 floating.mov` was rendered through continuous frames at 5 s, 15 s, 30 s and 49 s (`<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-face-recording/t05.jpg`, `t15.jpg`, `t30.jpg`, `t49.jpg`): front and side views keep the whole head/hair/headphones centered with balanced margins, including front after returning from profile. Installed-app live `floating.jpg` also shows both Face Video circles balanced.
+- **Subtitles and speech:** protocol has `max_font_size` with legacy `size` alias, dropped `line_height`/`wrap_width` from active style, legacy field cleanup, `SpeechLanguage` (`auto` default, `en`, `id`), split `embed_stream_container`/`embed_record_container`/`embed_file` with legacy `embed_container` mapping to both container flags, `SubtitleCue` delay/translated fields, and shared ASR/translation/diarization. Engine tests cover single-line shrinking to fit, no overflow, transcript language detection and shared translation, cue-store dock publication and dubbing stats. Live installed-app subtitle frame `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-installed-refinements/bg-subtitle.jpg` shows a long subtitle fitting on one line inside the 960 px box with the live setup reading `max_font_size = 72`; live setup reads split speech language/embed keys.
+- **Subtitles & Dubbing dock:** engine publishes `speech.dock.original`, `speech.dock.translated`, `speech.dock.stats` and `speech.dock.dubbing`; Rune adds the right-of-video dock with selectable streaming lines, timestamps, green-to-red delay bars and subtitle/dubbing statistics plus a Docks menu toggle and persisted width. Isolated release engine + installed Rune snapshot `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-dubbing-dock-ui/dock.png` (data in `speech-dock.json`) shows 3 original and 3 translated transcript lines with times, delay bars and live dubbing/synthesis statistics; live installed app also populated `speech.dock.original` and `speech.dock.stats`.
+- **Model summaries and source removal:** Rune model info table drives option hover help and selected-field summaries for ASR, translator, TTS/voice, Face model and matte backend controls; Rune tests cover all dropdowns. Right-click Remove source in Audio Mixer strips and Advanced Audio Properties rows (including unattached sources) opens confirmation and removes dependent Speech/Subtitles/Face Video sources, scene placements, recording/ISO routes and filter references; Rune UI tests drive both right-click surfaces and validate the cleaned setup.
+- **Tests/quality:** `cargo fmt --all --check` clean; `cargo clippy --workspace --all-targets --offline` clean; `cargo test --offline -p isocast-protocol -p isocast-engine -p isocast-speech -p isocast-rune` passed: protocol 201, engine 362 + 3 ignored (plus 3 integration), speech 15 + 4 integration, Rune 157. `scripts/reference-docs.py` regenerated `docs/setup-reference.md` and `docs/openrpc.json`; `--check` clean.
+- **Commits:** `2de08a9` (effects blur + whole-head centering), `60494f6` (speech/subtitle engine & protocol), `8a06f7d` (Rune dock, model summaries, source removal), plus this docs/plan commit; plan companion generated via `ai-export companion`.
