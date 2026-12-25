@@ -6958,16 +6958,6 @@
       "DubbingOptions": {
         "description": "Dubbing output settings of an Audio Subtitles & Dubbing source.",
         "properties": {
-          "replace_original": {
-            "default": false,
-            "description": "Replace (mute) the original dialogue in the program mix while the\ndub track plays.",
-            "type": "boolean"
-          },
-          "separate_track": {
-            "default": true,
-            "description": "Mix the synthesized speech into a separate native dub audio track.",
-            "type": "boolean"
-          },
           "speaker": {
             "description": "When diarizing, only synthesize this speaker slot (1-based); absent\nsynthesizes every speaker on this dub track.",
             "format": "uint8",
@@ -7007,16 +6997,6 @@
       "DubbingOptionsResult": {
         "description": "Dubbing output settings of an Audio Subtitles & Dubbing source.",
         "properties": {
-          "replace_original": {
-            "default": false,
-            "description": "Replace (mute) the original dialogue in the program mix while the\ndub track plays.",
-            "type": "boolean"
-          },
-          "separate_track": {
-            "default": true,
-            "description": "Mix the synthesized speech into a separate native dub audio track.",
-            "type": "boolean"
-          },
           "speaker": {
             "description": "When diarizing, only synthesize this speaker slot (1-based); absent\nsynthesizes every speaker on this dub track.",
             "format": "uint8",
@@ -7054,9 +7034,7 @@
         "required": [
           "target_language",
           "tts_engine",
-          "voice",
-          "separate_track",
-          "replace_original"
+          "voice"
         ],
         "type": "object"
       },

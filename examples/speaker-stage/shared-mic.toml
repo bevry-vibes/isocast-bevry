@@ -59,8 +59,6 @@ embed_file = true
 [sources.dubbing]
 target_language = "en"
 voice = "nina"
-separate_track = true
-replace_original = false
 speaker = 1
 
 [[sources]]
@@ -76,8 +74,6 @@ diarizer_threshold = 0.45
 [sources.dubbing]
 target_language = "en"
 voice = "omar"
-separate_track = true
-replace_original = false
 speaker = 2
 
 [[sources]]

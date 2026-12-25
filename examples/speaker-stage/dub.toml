@@ -27,8 +27,6 @@ embed_file = true
 [sources.dubbing]
 target_language = "id"
 voice = "nina"
-separate_track = true
-replace_original = true
 
 [[sources]]
 id = "caption-id"

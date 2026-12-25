@@ -47,8 +47,6 @@ embed_file = true
 [sources.dubbing]
 target_language = "id"
 voice = "nina"
-separate_track = true
-replace_original = false
 
 [[sources]]
 id = "speech-b"
@@ -65,8 +63,6 @@ embed_file = true
 [sources.dubbing]
 target_language = "id"
 voice = "omar"
-separate_track = true
-replace_original = false
 
 [[sources]]
 id = "full-a"

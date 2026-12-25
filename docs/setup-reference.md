@@ -1891,8 +1891,6 @@ Dubbing output settings of an Audio Subtitles & Dubbing source.
 
 | Field | Type | Description |
 |---|---|---|
-| `replace_original` | boolean | Replace (mute) the original dialogue in the program mix while the dub track plays. Default `false`. |
-| `separate_track` | boolean | Mix the synthesized speech into a separate native dub audio track. Default `true`. |
 | `speaker` | integer (optional) | When diarizing, only synthesize this speaker slot (1-based); absent synthesizes every speaker on this dub track. Max 255. |
 | `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the dub speaks: `id` (default) or `en`. Default `"id"`. |
 | `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), or `siri` (optional macOS voice). Default `"arbo"`. |
