@@ -1512,7 +1512,7 @@ impl Filters {
                         smoothing: settings.smoothing,
                         hold_ms: settings.hold_ms,
                         fallback_hold_ms: settings.hold_ms,
-                        face_fraction: settings.face_fraction,
+                        face_fraction: settings.effective_face_fraction(),
                         deadband: settings.deadband,
                         mode: settings.mode,
                         avatar: false,
@@ -3355,20 +3355,15 @@ fn face_crop_target_at(
     bbox: Option<FaceBox>,
     center: Option<(f32, f32)>,
     face_fraction: f32,
-    size: (u32, u32),
+    _size: (u32, u32),
 ) -> [f32; 4] {
     let Some(bbox) = bbox else {
         return [0.0, 0.0, 1.0, 1.0];
     };
-    let fraction = face_fraction.clamp(0.1, 0.9);
-    // Normalized height such that the face fills `fraction` of output height.
-    // The face width in height units keeps very wide detections inside too.
-    let (width, height) = size;
-    let aspect = width.max(1) as f32 / height.max(1) as f32;
-    let width_in_height = bbox.width * aspect;
-    let zoom = (bbox.height / fraction)
-        .max(width_in_height)
-        .clamp(0.02, 1.0);
+    let fraction = face_fraction.clamp(0.05, 3.0);
+    // Normalized size such that the face fills `fraction` of output height.
+    // Keep the whole detected face width inside the crop as a lower bound.
+    let zoom = (bbox.height / fraction).max(bbox.width).clamp(0.02, 1.0);
     let (cx, cy) = center.unwrap_or_else(|| bbox.center());
     let left = (cx - zoom * 0.5).clamp(0.0, 1.0 - zoom);
     let top = (cy - zoom * 0.5).clamp(0.0, 1.0 - zoom);
@@ -3727,6 +3722,29 @@ mod tests {
             face_crop_time_constant(FaceCropMode::Locked, 0.2, 0.2) < 1.0,
             "locked uses the base smoothing"
         );
+    }
+
+    #[test]
+    fn face_crop_zoom_presets_zoom_in_and_out_monotonically() {
+        let bbox = Some(FaceBox {
+            x: 0.40,
+            y: 0.25,
+            width: 0.15,
+            height: 0.40,
+        });
+        let eyes = face_crop_target_at(bbox, None, 2.5, (1280, 720));
+        let toes = face_crop_target_at(bbox, None, 0.07, (1280, 720));
+        assert!(eyes[2] < toes[2], "{eyes:?} {toes:?}");
+        assert!((eyes[2] - 0.40 / 2.5).abs() < 1e-4, "{eyes:?}");
+        assert!((toes[2] - 1.0).abs() < 1e-4, "{toes:?}");
+        let default = isocast_protocol::FaceCropFilter::default().effective_face_fraction();
+        assert_eq!(default, 0.6);
+        let preset = isocast_protocol::FaceCropFilter {
+            zoom: isocast_protocol::FaceCropZoom::Shoulders,
+            face_fraction: 0.62,
+            ..Default::default()
+        };
+        assert_eq!(preset.effective_face_fraction(), 0.6);
     }
 
     #[test]

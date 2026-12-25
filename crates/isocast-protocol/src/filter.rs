@@ -942,10 +942,13 @@ impl Check for BackgroundProcessingFilter {
 /// A native face-following crop driven by the YuNet detector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FaceCropFilter {
+    /// Shot-size preset named by the furthest body part included: `eyes`, `neck`, `shoulders`, `bust`, `hips`, `knees`, `toes`, or `custom` to use `face_fraction` directly. Default `custom` keeps existing setups unchanged.
+    #[serde(default)]
+    pub zoom: FaceCropZoom,
     /// How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found. Older setups using `follow` load as `sitting`.
     #[serde(default)]
     pub mode: FaceCropMode,
-    /// Fraction of the output height the detected face box should fill, 0.1 to 0.9.
+    /// Fraction of the output height the detected face box should fill when zoom is `custom`, 0.05 to 3.0. Higher values are tighter close-ups.
     #[serde(default = "face_fraction")]
     pub face_fraction: f32,
     /// Minimum YuNet confidence score, 0.1 to 0.95.
@@ -979,6 +982,45 @@ pub enum FaceCropMode {
     Locked,
 }
 
+/// Typical Face Crop shot sizes, named by the furthest body part included.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceCropZoom {
+    /// Extreme close-up: only the eyes and nearby detail.
+    Eyes,
+    /// Face and neck.
+    Neck,
+    /// Head and shoulders.
+    Shoulders,
+    /// Head and upper chest/shoulders (bust shot).
+    Bust,
+    /// Waist up through the hips.
+    Hips,
+    /// Mid-thigh down through the knees.
+    Knees,
+    /// Full body, head to toes.
+    Toes,
+    /// Fine-tune with the numeric Face size value (default; keeps existing setups unchanged).
+    #[default]
+    Custom,
+}
+
+impl FaceCropZoom {
+    /// The face fraction this preset uses, or none for `custom`.
+    pub fn fraction(self) -> Option<f32> {
+        match self {
+            Self::Eyes => Some(2.5),
+            Self::Neck => Some(0.8),
+            Self::Shoulders => Some(0.6),
+            Self::Bust => Some(0.45),
+            Self::Hips => Some(0.28),
+            Self::Knees => Some(0.16),
+            Self::Toes => Some(0.07),
+            Self::Custom => None,
+        }
+    }
+}
+
 fn face_fraction() -> f32 {
     0.6
 }
@@ -1001,6 +1043,7 @@ fn face_hold_ms() -> u32 {
 impl Default for FaceCropFilter {
     fn default() -> Self {
         Self {
+            zoom: FaceCropZoom::Custom,
             mode: FaceCropMode::Sitting,
             face_fraction: face_fraction(),
             threshold: face_threshold(),
@@ -1012,9 +1055,17 @@ impl Default for FaceCropFilter {
     }
 }
 
+impl FaceCropFilter {
+    /// The face fraction the engine should use: the preset's constant, or
+    /// `face_fraction` for custom fine-tuning.
+    pub fn effective_face_fraction(&self) -> f32 {
+        self.zoom.fraction().unwrap_or(self.face_fraction)
+    }
+}
+
 impl Check for FaceCropFilter {
     fn check(&self, path: &str, issues: &mut Issues) {
-        within(issues, path, "face_fraction", self.face_fraction, 0.1, 0.9);
+        within(issues, path, "face_fraction", self.face_fraction, 0.05, 3.0);
         within(issues, path, "threshold", self.threshold, 0.1, 0.95);
         within(
             issues,
@@ -1857,6 +1908,49 @@ mod tests {
                 serde_json::from_value(serde_json::to_value(mode).unwrap()).unwrap();
             assert_eq!(roundtrip, mode);
         }
+    }
+
+    #[test]
+    fn face_crop_zoom_presets_map_fractions_and_custom_keeps_face_fraction() {
+        let legacy: Filter = serde_json::from_value(serde_json::json!({
+            "kind": "face_crop", "face_fraction": 0.62
+        }))
+        .unwrap();
+        let FilterKind::FaceCrop(settings) = legacy.kind else {
+            panic!("expected face_crop");
+        };
+        assert_eq!(settings.zoom, FaceCropZoom::Custom);
+        assert_eq!(settings.effective_face_fraction(), 0.62);
+        let expected = [
+            (FaceCropZoom::Eyes, 2.5),
+            (FaceCropZoom::Neck, 0.8),
+            (FaceCropZoom::Shoulders, 0.6),
+            (FaceCropZoom::Bust, 0.45),
+            (FaceCropZoom::Hips, 0.28),
+            (FaceCropZoom::Knees, 0.16),
+            (FaceCropZoom::Toes, 0.07),
+        ];
+        for (zoom, fraction) in expected {
+            let filter: Filter = serde_json::from_value(serde_json::json!({
+                "kind": "face_crop", "zoom": zoom, "face_fraction": 0.62
+            }))
+            .unwrap();
+            let FilterKind::FaceCrop(settings) = filter.kind else {
+                panic!("expected face_crop");
+            };
+            assert_eq!(settings.zoom, zoom);
+            assert_eq!(settings.effective_face_fraction(), fraction);
+            let mut issues = Issues::default();
+            settings.check("f", &mut issues);
+            assert!(issues.0.is_empty(), "{zoom:?}: {:?}", issues.0);
+        }
+        let bad = FaceCropFilter {
+            face_fraction: 3.1,
+            ..Default::default()
+        };
+        let mut issues = Issues::default();
+        bad.check("f", &mut issues);
+        assert!(issues.0.iter().any(|i| i.path == "f.face_fraction"));
     }
 
     #[test]
