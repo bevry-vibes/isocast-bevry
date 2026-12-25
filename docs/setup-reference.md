@@ -1260,11 +1260,12 @@ A native face-following crop driven by the YuNet detector.
 |---|---|---|
 | `deadband` | number | Ignore detector movements smaller than this fraction of the frame, 0.0 to 0.2. Default 0.03 keeps small detector jitter from moving the crop. Default `0.03`. |
 | `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
-| `face_fraction` | number | Fraction of the output height the detected face box should fill, 0.1 to 0.9. Default `0.6`. |
+| `face_fraction` | number | Fraction of the output height the detected face box should fill when zoom is `custom`, 0.05 to 3.0. Higher values are tighter close-ups. Default `0.6`. |
 | `hold_ms` | integer | Time to hold the last crop after the face disappears, in milliseconds, 0 to 5000. Default `500`. |
 | `mode` | [FaceCropMode](#facecropmode) | How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found. Older setups using `follow` load as `sitting`. Default `"sitting"`. |
 | `smoothing` | number | Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0. Default `0.12`. |
 | `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
+| `zoom` | [FaceCropZoom](#facecropzoom) | Shot-size preset named by the furthest body part included: `eyes`, `neck`, `shoulders`, `bust`, `hips`, `knees`, `toes`, or `custom` to use `face_fraction` directly. Default `custom` keeps existing setups unchanged. Default `"custom"`. |
 
 ## FaceCropMode
 
@@ -1275,6 +1276,21 @@ One of:
 - `"sitting"`: Very relaxed follow for a seated speaker: small movements are corrected over seconds, and larger movements are still caught smoothly. Older `follow` setups load as `sitting`.
 - `"standing"`: Responsive follow for a standing or moving speaker: small movements ease in under a second and larger movements are tracked quickly.
 - `"locked"`: Keep the first crop once a face is found; the crop stays still even if the face moves or is lost.
+
+## FaceCropZoom
+
+Typical Face Crop shot sizes, named by the furthest body part included.
+
+One of:
+
+- `"eyes"`: Extreme close-up: only the eyes and nearby detail.
+- `"neck"`: Face and neck.
+- `"shoulders"`: Head and shoulders.
+- `"bust"`: Head and upper chest/shoulders (bust shot).
+- `"hips"`: Waist up through the hips.
+- `"knees"`: Mid-thigh down through the knees.
+- `"toes"`: Full body, head to toes.
+- `"custom"`: Fine-tune with the numeric Face size value (default; keeps existing setups unchanged).
 
 ## FaceAvatarFilter
 

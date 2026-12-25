@@ -9233,7 +9233,7 @@
           },
           "face_fraction": {
             "default": 0.6,
-            "description": "Fraction of the output height the detected face box should fill, 0.1 to 0.9.",
+            "description": "Fraction of the output height the detected face box should fill when zoom is `custom`, 0.05 to 3.0. Higher values are tighter close-ups.",
             "format": "float",
             "type": "number"
           },
@@ -9264,6 +9264,15 @@
             "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
             "format": "float",
             "type": "number"
+          },
+          "zoom": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceCropZoom"
+              }
+            ],
+            "default": "custom",
+            "description": "Shot-size preset named by the furthest body part included: `eyes`, `neck`, `shoulders`, `bust`, `hips`, `knees`, `toes`, or `custom` to use `face_fraction` directly. Default `custom` keeps existing setups unchanged."
           }
         },
         "type": "object"
@@ -9286,7 +9295,7 @@
           },
           "face_fraction": {
             "default": 0.6,
-            "description": "Fraction of the output height the detected face box should fill, 0.1 to 0.9.",
+            "description": "Fraction of the output height the detected face box should fill when zoom is `custom`, 0.05 to 3.0. Higher values are tighter close-ups.",
             "format": "float",
             "type": "number"
           },
@@ -9317,9 +9326,19 @@
             "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
             "format": "float",
             "type": "number"
+          },
+          "zoom": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FaceCropZoom"
+              }
+            ],
+            "default": "custom",
+            "description": "Shot-size preset named by the furthest body part included: `eyes`, `neck`, `shoulders`, `bust`, `hips`, `knees`, `toes`, or `custom` to use `face_fraction` directly. Default `custom` keeps existing setups unchanged."
           }
         },
         "required": [
+          "zoom",
           "mode",
           "face_fraction",
           "threshold",
@@ -9346,6 +9365,51 @@
           {
             "const": "locked",
             "description": "Keep the first crop once a face is found; the crop stays still even if the face moves or is lost.",
+            "type": "string"
+          }
+        ]
+      },
+      "FaceCropZoom": {
+        "description": "Typical Face Crop shot sizes, named by the furthest body part included.",
+        "oneOf": [
+          {
+            "const": "eyes",
+            "description": "Extreme close-up: only the eyes and nearby detail.",
+            "type": "string"
+          },
+          {
+            "const": "neck",
+            "description": "Face and neck.",
+            "type": "string"
+          },
+          {
+            "const": "shoulders",
+            "description": "Head and shoulders.",
+            "type": "string"
+          },
+          {
+            "const": "bust",
+            "description": "Head and upper chest/shoulders (bust shot).",
+            "type": "string"
+          },
+          {
+            "const": "hips",
+            "description": "Waist up through the hips.",
+            "type": "string"
+          },
+          {
+            "const": "knees",
+            "description": "Mid-thigh down through the knees.",
+            "type": "string"
+          },
+          {
+            "const": "toes",
+            "description": "Full body, head to toes.",
+            "type": "string"
+          },
+          {
+            "const": "custom",
+            "description": "Fine-tune with the numeric Face size value (default; keeps existing setups unchanged).",
             "type": "string"
           }
         ]
