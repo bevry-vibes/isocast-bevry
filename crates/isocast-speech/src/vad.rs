@@ -21,6 +21,20 @@ pub struct VadConfig {
     pub min_partial_ms: u64,
 }
 
+impl VadConfig {
+    /// Tuned for live captions: cut continuous speech into short chunks and
+    /// end utterances after a shorter pause while keeping a small pre-roll.
+    pub fn live() -> Self {
+        Self {
+            silence_ms: 300,
+            max_speech_ms: 2_000,
+            partial_interval_ms: 550,
+            min_partial_ms: 450,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for VadConfig {
     fn default() -> Self {
         Self {
@@ -298,6 +312,30 @@ mod tests {
         assert_eq!(start, 1000);
         assert!((2100..=2250).contains(&end), "{end}");
         assert!((samples.len() as i64 - 16_000 * 12 / 10).abs() < 2000);
+    }
+
+    #[test]
+    fn live_config_emits_partials_and_cuts_long_speech_sooner() {
+        let config = VadConfig::live();
+        assert_eq!(config.max_speech_ms, 2_000);
+        let mut vad = EnergyVad::new(48_000, config);
+        let events = vad.push(&tone(48_000, 2_400, 0.2), 0);
+        assert!(
+            events
+                .iter()
+                .filter(|event| matches!(event, VadEvent::Partial { .. }))
+                .count()
+                >= 2,
+            "{events:?}"
+        );
+        let end = events
+            .into_iter()
+            .find_map(|event| match event {
+                VadEvent::Utterance { end_ms, .. } => Some(end_ms),
+                _ => None,
+            })
+            .expect("long speech is cut at the live maximum");
+        assert!((1_900..=2_100).contains(&end), "{end}");
     }
 
     #[test]

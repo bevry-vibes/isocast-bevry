@@ -129,10 +129,12 @@ impl CueStore {
             let mut state = self.state.lock();
             let list = state.cues.entry(key).or_default();
             if cue.state == SubtitleCueState::Partial {
+                // A final cue keeps its display window open past the
+                // utterance, so only the same utterance's partial (same
+                // start time) is stale; a later utterance overlaps that
+                // display window and must still show its own partials.
                 let covered_by_final = list.iter().any(|old| {
-                    old.state == SubtitleCueState::Final
-                        && old.start_ms <= cue.start_ms
-                        && cue.start_ms < old.end_ms
+                    old.state == SubtitleCueState::Final && old.start_ms == cue.start_ms
                 });
                 if covered_by_final {
                     state.revision = state.revision.wrapping_add(1);
@@ -145,10 +147,13 @@ impl CueStore {
                 if old.start_ms == cue.start_ms {
                     return false;
                 }
+                // A final replaces stale partials from its own or earlier
+                // speech, never a newer utterance's partial that merely
+                // overlaps the final's longer live display window.
                 if cue.state == SubtitleCueState::Final
                     && old.state == SubtitleCueState::Partial
+                    && old.start_ms <= cue.start_ms
                     && old.end_ms > cue.start_ms
-                    && old.start_ms < cue.end_ms
                 {
                     return false;
                 }
@@ -735,6 +740,95 @@ impl Shared {
         };
         drop(guard);
         model.translate(text)
+    }
+
+    /// Load a translation model now so the first live line does not pay the
+    /// cold model-load cost after ASR finishes.
+    fn warm_translate(&self, source: &str, target: &str) -> anyhow::Result<()> {
+        if source == target {
+            return Ok(());
+        }
+        let Some(direction) = Direction::parse(source, target)? else {
+            return Ok(());
+        };
+        let key = (source.to_string(), target.to_string());
+        let mut guard = self.translators.lock();
+        if guard.contains_key(&key) {
+            return Ok(());
+        }
+        let model = Arc::new(OpusMt::load(direction, &self.registry)?);
+        guard.insert(key, model);
+        Ok(())
+    }
+
+    /// Warm models and voices before the first speech job runs, so cold
+    /// model loads do not add to the first caption or dub delay.
+    fn warm(&self, config: &WorkerConfig) {
+        let mut engines: Vec<(SpeechLanguage, SubtitlesAsr)> = Vec::new();
+        for pipeline in config
+            .subtitles
+            .iter()
+            .map(|pipeline| {
+                (
+                    &pipeline.settings.source_language,
+                    pipeline.settings.asr_engine,
+                )
+            })
+            .chain(config.dubbing.iter().map(|pipeline| {
+                (
+                    &pipeline.settings.source_language,
+                    pipeline.settings.asr_engine,
+                )
+            }))
+        {
+            let pair = (pipeline.0.to_owned(), pipeline.1);
+            if engines.contains(&pair) {
+                continue;
+            }
+            engines.push(pair);
+            if matches!(pair.1, SubtitlesAsr::Whisper | SubtitlesAsr::Trelis) {
+                let _ = self.asr(pair.0).warm();
+            }
+        }
+        let targets = config
+            .subtitles
+            .iter()
+            .map(|pipeline| {
+                (
+                    pipeline.settings.source_language,
+                    pipeline.settings.target_language,
+                )
+            })
+            .chain(config.dubbing.iter().map(|pipeline| {
+                (
+                    pipeline.settings.source_language,
+                    match pipeline.settings.target_language {
+                        SubtitlesLanguage::English => SubtitlesTargetLanguage::English,
+                        SubtitlesLanguage::Indonesian => SubtitlesTargetLanguage::Indonesian,
+                    },
+                )
+            }));
+        for (source, target) in targets {
+            let Some(target) = target_language(target) else {
+                continue;
+            };
+            let sources: Vec<SubtitlesLanguage> = match source.language() {
+                Some(language) => vec![language],
+                None => vec![SubtitlesLanguage::English, SubtitlesLanguage::Indonesian],
+            };
+            for source in sources {
+                if source != target {
+                    let _ = self.warm_translate(source.code(), target.code());
+                }
+            }
+        }
+        for pipeline in &config.dubbing {
+            if pipeline.settings.tts_engine == DubbingTts::Arbo
+                && let Ok(voice) = ArboVoice::parse(&pipeline.settings.voice)
+            {
+                let _ = self.arbo(voice);
+            }
+        }
     }
 
     /// Transcribe one utterance with the optional Desert Ant Voz model
@@ -1367,6 +1461,21 @@ struct SpeechJob {
 /// partial never leaves a blank caption while someone is talking.
 const PARTIAL_HOLD_MS: u64 = 2_500;
 
+/// Longest a synthesized dub clip may run past its source utterance before
+/// ArboTTS is asked to speak it faster, so back-to-back speech does not grow
+/// a queue that pushes later clips past the realtime target.
+const DUB_MAX_EXTRA_MS: u64 = 150;
+const DUB_MAX_SPEED: f32 = 1.5;
+
+fn dub_speed(audio_ms: u64, speech_ms: u64) -> f32 {
+    let budget = speech_ms.saturating_add(DUB_MAX_EXTRA_MS).max(500);
+    if audio_ms <= budget {
+        1.0
+    } else {
+        (audio_ms as f32 / budget as f32).clamp(1.0, DUB_MAX_SPEED)
+    }
+}
+
 fn speech_hold(state: SubtitleCueState, duration_ms: u64) -> u64 {
     match state {
         SubtitleCueState::Partial => PARTIAL_HOLD_MS,
@@ -1390,6 +1499,7 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
         thread::Builder::new()
             .name(format!("speech-process:{}", config.source))
             .spawn(move || {
+                shared.warm(&config);
                 let mut diarizer = config
                     .diarization
                     .as_ref()
@@ -1420,7 +1530,7 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
             })
             .ok()
     };
-    let mut vad = EnergyVad::new(crate::SAMPLE_RATE, VadConfig::default());
+    let mut vad = EnergyVad::new(crate::SAMPLE_RATE, VadConfig::live());
     let mut seq = 0u64;
     while !stop.load(Ordering::SeqCst) {
         let chunk = match feed_chunks(&feed).recv_timeout(Duration::from_millis(50)) {
@@ -1508,7 +1618,6 @@ fn process_speech_job(
     let samples = &job.samples;
     let start_ms = job.start_ms;
     let end_ms = job.end_ms;
-    let current_ms = job.current_ms;
     let state = job.state;
     let duration = end_ms.saturating_sub(start_ms);
     let hold = speech_hold(state, duration);
@@ -1565,7 +1674,7 @@ fn process_speech_job(
                 let code = requested_language.language().map_or("", |lang| lang.code());
                 shared
                     .asr(requested_language)
-                    .transcribe(samples, code, false)
+                    .transcribe_live(samples, code, false)
             }
             SubtitlesAsr::DesertAnt => shared.desert_ant_transcribe(samples),
         };
@@ -1692,6 +1801,7 @@ fn process_speech_job(
                         speaker: cue_speaker,
                         start_ms: start,
                         end_ms: end,
+                        speech_end_ms: Some(job.end_ms),
                         text: text.clone(),
                         state,
                         delay_ms: now.saturating_sub(job.start_ms),
@@ -1713,6 +1823,7 @@ fn process_speech_job(
                             speaker: cue_speaker,
                             start_ms: start,
                             end_ms: end,
+                            speech_end_ms: Some(job.end_ms),
                             text: translated,
                             state,
                             delay_ms: now.saturating_sub(job.start_ms),
@@ -1756,26 +1867,40 @@ fn process_speech_job(
                         match shared.arbo(voice) {
                             Ok(tts) => {
                                 let began = std::time::Instant::now();
-                                let synthesized = {
+                                let speech_ms = job.end_ms.saturating_sub(job.start_ms);
+                                let mut synthesized = {
                                     let mut tts = tts.lock();
                                     tts.synthesize(&dub_text, 1.0)
                                 };
+                                if let Ok(audio) = &synthesized {
+                                    let audio_ms =
+                                        (audio.samples.len() as u64 * 1000).saturating_div(48_000);
+                                    let speed = dub_speed(audio_ms, speech_ms);
+                                    if speed > 1.0
+                                        && let Ok(faster) = {
+                                            let mut tts = tts.lock();
+                                            tts.synthesize(&dub_text, speed)
+                                        }
+                                        && !faster.samples.is_empty()
+                                    {
+                                        synthesized = Ok(faster);
+                                    }
+                                }
                                 let synth_ms = began.elapsed().as_millis() as u64;
                                 match synthesized {
                                     Ok(audio) if !audio.samples.is_empty() => {
-                                        let start_sample = ((current_ms + 40) as i64) * 48;
+                                        let requested_ms = shared.cues.now_ms().saturating_add(40);
                                         let audio_ms = (audio.samples.len() as u64 * 1000) / 48_000;
-                                        let delay_ms = current_ms
-                                            .saturating_add(40)
-                                            .saturating_sub(job.start_ms);
-                                        shared.dub.schedule(
+                                        let start = shared.dub.schedule(
                                             &crate::dub::dub_track_id(
                                                 &config.source,
                                                 &pipeline.pipeline,
                                             ),
-                                            start_sample,
+                                            (requested_ms as i64) * 48,
                                             audio.samples,
                                         );
+                                        let playback_ms = (start.max(0) as u64) / 48;
+                                        let delay_ms = playback_ms.saturating_sub(job.start_ms);
                                         shared.record_dub(&DubRecord {
                                             source: &config.source,
                                             pipeline: &pipeline.pipeline,
@@ -1786,7 +1911,7 @@ fn process_speech_job(
                                             audio_ms,
                                             delay_ms,
                                             time_ms: job.start_ms,
-                                            playback_ms: current_ms.saturating_add(40),
+                                            playback_ms,
                                             text: &dub_text,
                                         });
                                     }
@@ -1819,15 +1944,15 @@ fn process_speech_job(
                         let synth_ms = began.elapsed().as_millis() as u64;
                         match spoken {
                             Ok(samples) if !samples.is_empty() => {
-                                let start_sample = ((current_ms + 40) as i64) * 48;
+                                let requested_ms = shared.cues.now_ms().saturating_add(40);
                                 let audio_ms = samples.len() as u64 * 1000 / 48_000;
-                                let delay_ms =
-                                    current_ms.saturating_add(40).saturating_sub(job.start_ms);
-                                shared.dub.schedule(
+                                let start = shared.dub.schedule(
                                     &crate::dub::dub_track_id(&config.source, &pipeline.pipeline),
-                                    start_sample,
+                                    (requested_ms as i64) * 48,
                                     samples,
                                 );
+                                let playback_ms = (start.max(0) as u64) / 48;
+                                let delay_ms = playback_ms.saturating_sub(job.start_ms);
                                 shared.record_dub(&DubRecord {
                                     source: &config.source,
                                     pipeline: &pipeline.pipeline,
@@ -1838,7 +1963,7 @@ fn process_speech_job(
                                     audio_ms,
                                     delay_ms,
                                     time_ms: job.start_ms,
-                                    playback_ms: current_ms.saturating_add(40),
+                                    playback_ms,
                                     text: &dub_text,
                                 });
                             }
@@ -1878,6 +2003,7 @@ mod tests {
             speaker: None,
             start_ms,
             end_ms,
+            speech_end_ms: None,
             text: text.into(),
             state,
             delay_ms: 0,
@@ -2032,9 +2158,45 @@ mod tests {
         cues.publish(cue(100, 800, "Halo semua.", SubtitleCueState::Final), 200);
         assert_eq!(data.text("caption.mic.id"), "Halo semua.");
         // A late partial from the same utterance must not overwrite the final.
-        cues.publish(cue(120, 800, "Halo semu", SubtitleCueState::Partial), 220);
+        cues.publish(cue(100, 800, "Halo semu", SubtitleCueState::Partial), 220);
         assert_eq!(data.text("caption.mic.id"), "Halo semua.");
         assert_eq!(cues.cues().len(), 1);
+    }
+
+    #[test]
+    fn a_new_utterances_partial_is_not_hidden_by_the_previous_final_hold() {
+        let data = DataStore::new();
+        let cues = CueStore::new(data.clone());
+        // The previous final keeps its live display window open past the
+        // next utterance, but must not suppress that utterance's partials.
+        cues.publish(cue(100, 5_000, "First", SubtitleCueState::Final), 300);
+        cues.publish(
+            cue(2_000, 4_500, "Second", SubtitleCueState::Partial),
+            2_300,
+        );
+        assert_eq!(data.text("caption.mic.id"), "Second");
+        assert!(
+            cues.cues()
+                .iter()
+                .any(|cue| { cue.state == SubtitleCueState::Partial && cue.text == "Second" })
+        );
+    }
+
+    #[test]
+    fn a_late_final_for_earlier_speech_keeps_the_newer_partial() {
+        let data = DataStore::new();
+        let cues = CueStore::new(data.clone());
+        cues.publish(
+            cue(2_000, 4_500, "Second", SubtitleCueState::Partial),
+            2_300,
+        );
+        cues.publish(cue(100, 5_000, "First", SubtitleCueState::Final), 2_400);
+        assert_eq!(data.text("caption.mic.id"), "Second");
+        assert!(
+            cues.cues()
+                .iter()
+                .any(|cue| { cue.state == SubtitleCueState::Partial && cue.text == "Second" })
+        );
     }
 
     #[test]
@@ -2216,6 +2378,16 @@ program = { enabled = false, encoder = { codec = "hevc" } }
             active * 100 >= total * 90,
             "captions were active for {active}/{total} samples while speech continued"
         );
+    }
+
+    #[test]
+    fn long_dub_clips_speed_up_within_the_capped_realtime_budget() {
+        assert_eq!(dub_speed(1_500, 2_000), 1.0);
+        assert_eq!(dub_speed(2_100, 2_000), 1.0);
+        assert!((dub_speed(2_716, 2_000) - 2_716.0 / 2_150.0).abs() < 1e-6);
+        assert_eq!(dub_speed(4_000, 2_000), DUB_MAX_SPEED);
+        assert_eq!(dub_speed(600, 500), 1.0);
+        assert_eq!(dub_speed(1_000, 500), DUB_MAX_SPEED);
     }
 
     #[test]

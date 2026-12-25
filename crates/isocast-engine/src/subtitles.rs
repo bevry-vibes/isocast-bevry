@@ -175,7 +175,10 @@ fn cues_for_language(
             continue;
         }
         let raw_start = (cue.start_ms as f64 - take_start_ms as f64) / 1000.0;
-        let raw_end = (cue.end_ms as f64 - take_start_ms as f64) / 1000.0;
+        // Timed-text outputs match the speech itself, not the longer live
+        // display hold that keeps a late final cue readable on screen.
+        let cue_end = cue.speech_end_ms.unwrap_or(cue.end_ms);
+        let raw_end = (cue_end as f64 - take_start_ms as f64) / 1000.0;
         let start = map_pause(raw_start.max(0.0), pauses);
         let end = map_pause(raw_end.max(0.0), pauses);
         if end <= 0.0 || start >= duration {
@@ -449,6 +452,7 @@ encoder = { codec = "h264", quality = 70 }
             speaker: None,
             start_ms,
             end_ms,
+            speech_end_ms: None,
             text: text.into(),
             state: SubtitleCueState::Final,
             delay_ms: 0,
@@ -505,6 +509,34 @@ encoder = { codec = "h264", quality = 70 }
         assert_eq!(outputs.sidecars, vec![dir.join("program.srt")]);
         let text = std::fs::read_to_string(dir.join("program.srt")).unwrap();
         assert!(text.contains("00:00:00,000 --> 00:00:01,000\nHello"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn timed_text_ends_at_the_speech_not_the_live_display_hold() {
+        let dir =
+            std::env::temp_dir().join(format!("isocast-subtitle-speechend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let setup = setup("en", true, false);
+        let cues = CueStore::new(crate::data::DataStore::new());
+        let mut cue = cue(1_000, 4_500, SubtitlesLanguage::English, "Hello");
+        cue.speech_end_ms = Some(2_250);
+        cues.publish(cue, 2_500);
+        let outputs = write_outputs(
+            &dir,
+            &manifest("program.mov", 5.0, Vec::new()),
+            &setup,
+            &cues,
+            0,
+        )
+        .unwrap();
+        assert_eq!(outputs.sidecars.len(), 1);
+        let text = std::fs::read_to_string(dir.join("program.srt")).unwrap();
+        assert!(
+            text.contains("00:00:00,000 --> 00:00:01,250\nHello"),
+            "{text}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

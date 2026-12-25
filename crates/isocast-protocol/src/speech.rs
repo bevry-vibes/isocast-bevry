@@ -36,6 +36,12 @@ pub struct SubtitleCue {
     pub start_ms: u64,
     /// End time in milliseconds on the session timeline.
     pub end_ms: u64,
+    /// End time of the recognized speech on the session timeline, when it
+    /// differs from the display window `end_ms` (which stays open long
+    /// enough for a late cue to be read live). Timed-text outputs such as
+    /// SRT and tx3g use this for accurate speech-aligned cue ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_end_ms: Option<u64>,
     /// Caption text (empty cues clear the caption).
     pub text: String,
     /// Whether the cue is interim or final.
@@ -276,6 +282,7 @@ mod tests {
             speaker: None,
             start_ms: 100,
             end_ms: 900,
+            speech_end_ms: None,
             text: "Halo".into(),
             state: SubtitleCueState::Final,
             delay_ms: 0,
@@ -622,6 +629,7 @@ program = { enabled = false, encoder = { codec = "hevc" } }
             speaker: Some(2),
             start_ms: 0,
             end_ms: 500,
+            speech_end_ms: None,
             text: "Hello".into(),
             state: SubtitleCueState::Final,
             delay_ms: 0,

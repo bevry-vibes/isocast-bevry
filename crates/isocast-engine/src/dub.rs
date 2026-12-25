@@ -166,19 +166,20 @@ impl DubBus {
     /// Schedule mono 48 kHz speech for track id at session sample start.
     /// Clips are queued sequentially so a later utterance never cuts off an
     /// earlier one on the same track.
-    pub fn schedule(&self, track_id: &str, start: i64, samples: Vec<f32>) {
+    pub fn schedule(&self, track_id: &str, start: i64, samples: Vec<f32>) -> i64 {
         if samples.is_empty() {
-            return;
+            return start;
         }
         let mut state = self.state.lock();
         if !state.tracks.iter().any(|track| track.id == track_id) {
-            return;
+            return start;
         }
         let queue = state.queues.entry(track_id.to_string()).or_default();
         let start = start.max(queue.end);
         let end = start + samples.len() as i64;
         queue.end = end;
         queue.chunks.push(Chunk { start, samples });
+        start
     }
 
     /// Produce one block of stereo dub audio per track, keyed by track
@@ -266,8 +267,8 @@ mod tests {
         bus.sync_tracks(vec![spec]);
         assert!(bus.replace_original("mic"));
         assert!(!bus.replace_original("other"));
-        bus.schedule("dub:mic:dub", 0, vec![0.5; 480]);
-        bus.schedule("dub:mic:dub", 0, vec![0.25; 480]);
+        assert_eq!(bus.schedule("dub:mic:dub", 0, vec![0.5; 480]), 0);
+        assert_eq!(bus.schedule("dub:mic:dub", 0, vec![0.25; 480]), 480);
         let first = bus.process(0, 480);
         assert_eq!(first[&1][0], 0.5);
         let second = bus.process(480, 480);

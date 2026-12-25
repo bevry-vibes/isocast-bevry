@@ -258,6 +258,8 @@ int isocast_whisper_transcribe(
     const char *language,
     int translate,
     int threads,
+    int audio_ctx,
+    int low_latency,
     struct isocast_whisper_segment **out_segments,
     int *out_count,
     char *out_language,
@@ -288,6 +290,14 @@ int isocast_whisper_transcribe(
     params.suppress_nst = false;
     params.temperature = 0.0f;
     params.temperature_inc = 0.0f;
+    if (audio_ctx > 0) {
+        params.audio_ctx = audio_ctx;
+    }
+    if (low_latency) {
+        params.no_timestamps = true;
+        params.single_segment = true;
+        params.greedy.best_of = 1;
+    }
     int rc = api.full(handle->ctx, params, samples, n_samples);
     if (rc != 0) {
         return rc;

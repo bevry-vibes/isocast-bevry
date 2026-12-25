@@ -116,6 +116,8 @@ mod native {
             language: *const c_char,
             translate: c_int,
             threads: c_int,
+            audio_ctx: c_int,
+            low_latency: c_int,
             out_segments: *mut *mut RawSegment,
             out_count: *mut c_int,
             out_language: *mut c_char,
@@ -149,6 +151,8 @@ mod native {
             language: &str,
             translate: bool,
             threads: usize,
+            audio_ctx: usize,
+            low_latency: bool,
         ) -> Result<(Vec<TranscriptSegment>, Option<String>)> {
             if pcm16k.is_empty() {
                 return Ok((Vec::new(), None));
@@ -171,6 +175,8 @@ mod native {
                     language.as_ref().map_or(std::ptr::null(), |l| l.as_ptr()),
                     i32::from(translate),
                     c_int::try_from(threads.max(1)).unwrap_or(4),
+                    c_int::try_from(audio_ctx).unwrap_or(0),
+                    i32::from(low_latency),
                     &mut segments,
                     &mut count,
                     lang_buf.as_mut_ptr().cast(),
@@ -239,6 +245,8 @@ impl WhisperContext {
         _language: &str,
         _translate: bool,
         _threads: usize,
+        _audio_ctx: usize,
+        _low_latency: bool,
     ) -> Result<(Vec<TranscriptSegment>, Option<String>)> {
         bail!("whisper.cpp is not linked into this build")
     }
@@ -279,12 +287,34 @@ impl WhisperAsr {
         Ok(())
     }
 
-    /// Recognize a 16 kHz mono f32 utterance.
+    /// Recognize a 16 kHz mono f32 utterance, keeping timestamps and full
+    /// audio context for offline transcription.
     pub fn transcribe(
         &self,
         pcm16k: &[f32],
         language: &str,
         translate: bool,
+    ) -> Result<Transcript> {
+        self.run(pcm16k, language, translate, false)
+    }
+
+    /// Recognize a live utterance with a just-large-enough encoder context
+    /// and no timestamp decoding, for low-latency captions and dubbing.
+    pub fn transcribe_live(
+        &self,
+        pcm16k: &[f32],
+        language: &str,
+        translate: bool,
+    ) -> Result<Transcript> {
+        self.run(pcm16k, language, translate, true)
+    }
+
+    fn run(
+        &self,
+        pcm16k: &[f32],
+        language: &str,
+        translate: bool,
+        live: bool,
     ) -> Result<Transcript> {
         self.warm()?;
         let began = std::time::Instant::now();
@@ -292,7 +322,13 @@ impl WhisperAsr {
         let context = guard
             .as_mut()
             .ok_or_else(|| anyhow!("Whisper is not loaded"))?;
-        let (segments, detected) = context.transcribe(pcm16k, language, translate, self.threads)?;
+        let audio_ctx = if live {
+            live_audio_context(pcm16k.len())
+        } else {
+            0
+        };
+        let (segments, detected) =
+            context.transcribe(pcm16k, language, translate, self.threads, audio_ctx, live)?;
         Ok(Transcript {
             segments,
             elapsed_ms: began.elapsed().as_secs_f64() * 1000.0,
@@ -305,9 +341,26 @@ impl WhisperAsr {
     }
 }
 
+/// Encoder audio-context tokens for a live clip: cover the clip's mel
+/// frames, add one second of padding, round up to a 64-token boundary, and
+/// keep the 256-token minimum that keeps Whisper decodes coherent.
+fn live_audio_context(samples: usize) -> usize {
+    let tokens = samples.div_ceil(320) + 64;
+    tokens.div_ceil(64).saturating_mul(64).clamp(256, 1500)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_audio_context_grows_with_the_clip_and_stays_bounded() {
+        assert_eq!(live_audio_context(16_000), 256);
+        assert_eq!(live_audio_context(16_000 * 2), 256);
+        assert_eq!(live_audio_context(16_000 * 4), 320);
+        assert_eq!(live_audio_context(16_000 * 6), 384);
+        assert_eq!(live_audio_context(16_000 * 31), 1500);
+    }
 
     #[test]
     fn clean_transcript_drops_non_speech_markers() {
