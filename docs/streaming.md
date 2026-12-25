@@ -107,6 +107,18 @@ in old setups are ignored. Twitch's VOD archive track (`leave_out_of_vod`)
 still works as described above, and the main program mix includes dub
 speech according to each speech source's dubbing output.
 
+Subtitles are rendered into the program through `subtitles` textbox sources
+and dubbing is mixed into program audio; enhanced-RTMP timed-text subtitle
+embedding (`embed_stream_container`) is still an open item. Delaying the
+finished RTMP output (for example by 20 s) would delay speech, rendered
+captions and mixed dub together, so it would not reduce their lag relative
+to each other. True alignment for slow captions or dubbing would require
+delaying source audio/video before composition and mix, or sending captions
+and dub as separate timed tracks. The live pipeline instead targets under
+3 s latency (measured on M1 2026-12-26 installed build: final captions
+average 1.9 s and max 2.33 s, dub average 2.19 s and max 2.74 s; partial
+captions average 1.2 s), so no stream-delay setting is implemented.
+
 ## Several destinations at once
 
 The `[stream]` section is the main destination (id `main`). More go in

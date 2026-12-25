@@ -115,6 +115,25 @@ nothing. H.264 counts 1.9× HEVC per picture: `tune` on the same Mac ran
 the same ISO files about 1.8× slower as H.264, so H.264 files are offered
 HEVC, never the reverse.
 
+## Subtitles and dubbing in recordings
+
+When a speech source sets `embed_file = true`, each finished take writes
+`.srt` sidecars (or `.en.srt`/`.id.srt` when multiple languages are
+enabled); `embed_record_container = true` adds language-tagged `tx3g`
+timed-text tracks to MOV/MP4/M4V program files. Cue starts and ends follow
+the recorded speech timeline (pauses removed and clipped to the take), using
+the recognized speech end rather than the longer live display hold.
+
+Rendered subtitle scene sources and dub audio are part of the live program,
+so in the recorded video and audio they appear when the engine plays them.
+Dub clips are scheduled on the current playback timeline and queued after
+the previous clip, not retroactively at the original speech start; long
+translations speak up to 1.5x faster to keep the queue close to speech. With
+the default M1 models measured on 2026-12-26 the dub plays about 2.2 s
+after the source speech (max 2.74 s; the same live delay as in the stream),
+while the sidecar and embedded timed-text tracks stay aligned to the speech
+itself.
+
 ## Quality
 
 `quality` accepts exactly these five names, or an integer from **1–100**.
