@@ -1,0 +1,55 @@
+* Assisted-by: OpenCode · DeepSeek V4.1 Flash <opencode-opencodego-deepseekv41flash@local>
+* Companion: [1798188414562-isocast-subtitles-dock-and-mixer-refinements.companion.md](1798188414562-isocast-subtitles-dock-and-mixer-refinements.companion.md)
+
+# Isocast subtitles dock, face centering and mixer refinements (2026-12-25)
+
+## Objective
+
+Track and implement the owner's next bugfix/refinement batch:
+
+1. **Background Blur default:** change the default background blur strength from `0.06` to `0.005`.
+2. **Face Video head centering:** when looking sideways, the head is not centered in the circle and leaves excessive whitespace; after looking sideways then straight ahead, the straight-on head stays off-center. Center the whole head so side and front views are both centered with no excessive whitespace. Test against the owner recording `<SCRATCH_VOLUME>/Recordings/*/2026-12-25 16-24-23 floating.mov`.
+3. **Subtitles source property order:** put the critical fields first — **Source**, **Speaker**, **Language** — then all styling options.
+4. **Subtitle fit and style simplification:** subtitles must fit within the source width/height by shrinking instead of being cut off (no overflow). Drop properties that interfere (`wrap_width` wrapping and `line_height`); everything stays on one line. Replace fixed font sizing with a **Max font size** setting (no minimum size); auto-fit text down to the box.
+5. **Subtitles & Dubbing dock:** add a selectable/streaming transcript dock for realtime subtitle and dubbing stats, docked on the right of the video if possible:
+   - three vertical panes: original-language subtitles, translated-language subtitles, overall subtitle + dubbing statistics;
+   - each subtitle pane is a streaming transcript with the line's time on the left and subtitle text on the right;
+   - beneath each subtitle time, a green-to-red delay indicator for that subtitle's latency;
+   - show realtime subtitle delay and dubbing generation statistics.
+6. **Subtitles & Dubbing properties redesign** (Speech source):
+   - **Original Language**: `Autodetect`, plus the list of supported languages.
+   - **Subtitle Generation** group that can be enabled/disabled.
+   - **Dub Generation** group that can be enabled/disabled.
+   - Reuse/shared processing between Subtitle Generation and Dub Generation when languages coincide or a shared audio/recognition/translation pass is available (including audio-to-audio style models where applicable).
+   - Rename ambiguous controls: `Subtitles` -> **Subtitles Generation**, and replace `Embed container` / `Embed file` with **Embed inside the streaming container**, **Embed inside the recording container**, and **Save as files alongside the recording**.
+7. **Model dropdown summaries:** every model dropdown for fork features (ASR engine, translator backend, TTS engine/voice models, Face model, matte backend, etc.) must show a short summary on option hover and below the selected field: maker, license, runtime/offline status, and performance notes.
+8. **Remove Audio Mixer / Advanced Audio Properties entries:** right-clicking an Audio Mixer strip and an Advanced Audio Properties row must allow removing the source, especially sources with no scene items so those surfaces are the only place they can be removed.
+9. Follow `bevry-vibes/skills/plans.md`: keep the plan and AI-export companion updated via `ai-export companion`, build/install/verify on the target M1 16 GB, and commit logically.
+
+## Decisions
+
+- **Blur default:** `BackgroundProcessingFilter::default()`/`matte_blur()` returns `0.005`; update validation tests, setup reference, and live config expectation if needed.
+- **Head centering:** investigate the owner recording and FaceTracker/FaceVideo geometry. Use stable whole-head bounds/centering across yaw (avoid eye-midpoint shift/overshoot in profile), stop stale offsets after returning to front, preserve whole-head visibility in side and front views, and add regression/fixture tests (including the owner recording where practical).
+- **Subtitle source order/style:** protocol `CaptionStyle` removes `wrap_width` and `line_height` from active subtitle styling, renames/changes font sizing to a max font size with legacy compatibility aliases as needed, and the text renderer measures single-line width and shrinks font size (down as needed, no minimum) to fit inside width/height minus padding/outline/shadow. Rune groups/orders Subtitles source fields: Source, Speaker, Language, then typography/box/effects styling.
+- **Subtitles & Dubbing dock:** add engine-visible recent cue/dubbing history and metrics (timing/delay per cue, per-target translation, dubbing synthesis/playback stats) consumed by a new Rune dock placed to the right of the video where layout permits. Include source/language panes, selectable text, and green-to-red delay indicators under times.
+- **Speech settings:** add autodetect source language (explicit supported language list; engine chooses multilingual/auto-detect path where available), replace speech output toggles with **Subtitle Generation** and **Dub Generation** groups, split container embedding into streaming vs recording flags with sidecar file flag and legacy aliases, and share ASR/translation/diarization work across subtitle/dub outputs keyed by source/language/target.
+- **Model summaries:** central metadata table (protocol/Rune) for each selectable model: maker, license, runtime/location, performance notes; wire to option tooltips and selected-field help for all fork model choices.
+- **Mixer removal:** right-click context menu on Audio Mixer strips and Advanced Audio Properties rows with a **Remove source** action that removes the source from the setup, scenes, mix/recording audio lists and speech references; works even if the source is in no scene. Add Rune tests and live-app verification.
+
+## Workstreams
+
+- [ ] A. Background Blur default 0.005 and docs/tests.
+- [ ] B. Face Video/profile head centering fix using the owner recording; regression tests.
+- [ ] C. Subtitles source property grouping/order (Source, Speaker, Language, styling).
+- [ ] D. Subtitle single-line auto-fit in box, remove wrap/line-height/interfering properties, Max font size; engine/protocol/Rune tests.
+- [ ] E. Subtitles & Dubbing dock (engine cue/dubbing metrics/history + Rune 3-pane dock with delay indicators and selectable transcript).
+- [ ] F. Speech properties redesign (Original Language Autodetect, Subtitle/Dub Generation groups, shared processing, renamed embed/stream/recording/file labels and split flags).
+- [ ] G. Model dropdown metadata summaries everywhere for fork model controls.
+- [ ] H. Right-click Remove source in Audio Mixer and Advanced Audio Properties (including unattached sources).
+- [ ] I. Docs/reference regeneration, tests/clippy/fmt, build/install app, installed-app and recording verification, plan companion refresh, commits.
+
+## References
+
+- Screenshots: 4.10.45 pm (Floating Video sideways head), 4.20.03/4.20.05 pm (Cam on Screen sideways/front head), 4.18.01 pm (Subtitles properties order/overflow), 4.35.31 pm (Subtitles & Dubbing properties), 4.39.07 pm (weird labels), 4.45/4.44.06 pm (Advanced Audio Properties removal).
+- Test recording: `<SCRATCH_VOLUME>/Recordings/*/2026-12-25 16-24-23 floating.mov`.
+- Current relevant code: `crates/isocast-protocol/src/filter.rs`, `crates/isocast-engine/src/filter.rs`, `crates/isocast-protocol/src/source.rs` (`CaptionStyle`, `SpeechSource`, `SubtitlesOptions`, `DubbingOptions`), `crates/isocast-engine/src/text.rs`, `content.rs`, `speech.rs`, `subtitles.rs`, `crates/isocast-rune/src/properties.rs`, `properties/fields.rs`, `properties/schema.rs`, `mixer.rs`, `mixer/advanced.rs`, `desktop.rs`, `kit/icons.rs`.
