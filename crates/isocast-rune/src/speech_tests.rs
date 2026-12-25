@@ -130,7 +130,10 @@ fn add_source_lists_speech_pipelines_and_creates_a_subtitle_textbox() {
     assert!(source.get("filter").is_none());
     let item = &patch["scenes"][0]["items"][0];
     assert_eq!(item["source"], source["id"]);
-    assert_eq!(item["fit"], "none");
+    assert_eq!(item["fit"], "stretch");
+    assert_eq!(item["rect"]["x"], 0);
+    assert_eq!(item["rect"]["width"], 1920);
+    assert_eq!(item["rect"]["height"], 240);
     desk.setup = merge_patch(&desk.setup, patch);
     answer(&mut desk, id);
     // Creating a subtitle textbox opens its Properties with the pipeline picker.
@@ -181,8 +184,19 @@ fn speech_properties_show_subtitles_dubbing_and_disable_translator_for_none() {
     desk.shows("None / Do not translate");
     desk.shows("TTS engine");
     desk.shows("Voice");
-    desk.shows("Separate track");
-    desk.shows("Replace original");
+    desk.shows("Retain Background Audio");
+    desk.hides("Separate track");
+    desk.hides("Replace original");
+    let retain = desk
+        .rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("properties/source/dubbing.retain_background_audio"))
+        .expect("Retain Background Audio toggle");
+    assert!(
+        retain.disabled,
+        "Retain Background Audio is disabled until vocal removal is supported"
+    );
     let translator = "properties/source/translator_backend";
     let disabled = desk
         .rt
@@ -967,7 +981,7 @@ fn filter_model_dropdowns_show_model_summaries() {
 }
 
 #[test]
-fn subtitles_dubbing_dock_shows_three_panes_selectable_lines_delay_and_stats() {
+fn subtitles_dubbing_dock_shows_three_panes_autoscroll_delays_and_dub_transcript() {
     let mut desk = Desk::sized((1280., 900.));
     desk.rt.update(|s, _| {
         s.layout.dubbing = true;
@@ -987,44 +1001,85 @@ fn subtitles_dubbing_dock_shows_three_panes_selectable_lines_delay_and_stats() {
             "text": "Baris terjemahan",
             "state": "partial"
         })];
+        s.dubbing.dub = vec![json!({
+            "source": "mic",
+            "target_language": "id",
+            "language": "id",
+            "voice": "nina",
+            "engine": "arbo",
+            "time_ms": 5000,
+            "delay_ms": 640,
+            "text": "Baris sulih suara",
+            "state": "final"
+        })];
         s.dubbing.subtitle_stats = json!({
             "total": 2, "finals": 1, "partials": 1,
             "average_delay_ms": 960, "max_delay_ms": 1800,
-            "original_lines": 1, "translated_lines": 1
+            "original_lines": 1, "translated_lines": 1,
+            "original_average_delay_ms": 120,
+            "translated_average_delay_ms": 1800
         });
         s.dubbing.dubbing_stats = json!({
             "clips": 2, "audio_ms": 3400,
-            "average_synthesis_ms": 420, "last_synthesis_ms": 380,
-            "last_delay_ms": 640, "last_target_language": "id",
+            "average_synthesis_ms": 420, "average_delay_ms": 640,
+            "last_synthesis_ms": 380, "last_delay_ms": 640,
+            "last_target_language": "id",
             "last_voice": "nina", "last_engine": "arbo"
         });
+        assert!(s.dubbing.auto_scroll("original"));
+        assert!(s.dubbing.auto_scroll("translated"));
+        assert!(s.dubbing.auto_scroll("dub"));
     });
     desk.settle();
     for key in [
         "dubbing-dock",
         "dubbing-pane-original",
         "dubbing-pane-translated",
-        "dubbing-pane-stats",
+        "dubbing-pane-dub",
         "dubbing:original:0",
         "dubbing:translated:0",
+        "dubbing:dub:0",
         "dubbing:original:0:delay",
         "dubbing:translated:0:delay",
-        "dubbing-stats-delay",
+        "dubbing:dub:0:delay",
+        "dubbing:original:delay-summary",
+        "dubbing:translated:delay-summary",
+        "dubbing:dub:delay-summary",
+        "dubbing:original:auto-scroll",
+        "dubbing:translated:auto-scroll",
+        "dubbing:dub:auto-scroll",
     ] {
         assert!(has_key(&desk, key), "dock missing {key}");
     }
+    assert!(!has_key(&desk, "dubbing-pane-stats"));
+    assert!(!has_key(&desk, "dubbing-stats-delay"));
     desk.shows("Original Language");
     desk.shows("Translated Language");
-    desk.shows("Statistics");
+    desk.shows("Dubbing");
+    desk.shows("Auto-scroll");
+    desk.shows("Current");
+    desk.shows("Average");
     desk.shows("Original caption line");
     desk.shows("Baris terjemahan");
+    desk.shows("Baris sulih suara");
     desk.shows("0:05.0");
     desk.shows("120 ms");
     desk.shows("1.8s");
-    desk.shows("960 ms avg");
-    desk.shows("1 original · 1 translated");
-    desk.shows("2 · 3.4 s audio");
-    desk.shows("id · nina (arbo)");
+    desk.shows("640 ms");
+    desk.shows("nina (arbo)");
+    desk.hides("Statistics");
+    desk.hides("2 · 3.4 s audio");
+    desk.hides("Last dub");
+    // Auto-scroll is a checkbox per pane, on by default, and toggles off/on.
+    desk.click("dubbing:original:auto-scroll");
+    desk.rt.update(|s, _| {
+        assert!(!s.dubbing.auto_scroll("original"));
+        assert!(s.dubbing.auto_scroll("translated"));
+    });
+    desk.click("dubbing:original:auto-scroll");
+    desk.rt.update(|s, _| {
+        assert!(s.dubbing.auto_scroll("original"));
+    });
     // The dock sits on the right of the video stage, not below the docks.
     let dock = desk.rt.presented("dubbing-dock").unwrap().0;
     assert!(dock[2] > 200. && dock[0] + dock[2] <= 1281., "{dock:?}");
@@ -1114,4 +1169,45 @@ fn audio_mixer_and_advanced_audio_properties_remove_sources_with_dependents() {
             .iter()
             .all(|s| s["id"] != "spare")
     );
+}
+
+#[test]
+fn floating_face_audio_source_lists_only_sources_available_to_the_scene() {
+    let mut desk = Desk::sized((1280., 1400.));
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "intro-mic",
+        "name": "Intro Mic",
+        "kind": "microphone",
+        "audio": {"follow_scene": true}
+    }));
+    let intro = desk.setup["scenes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|scene| scene["id"] == "intro")
+        .unwrap();
+    intro["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "intro-mic-item", "source": "intro-mic"}));
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "face-video",
+        "name": "Face Video",
+        "kind": "floating_face",
+        "source": "camera",
+        "fallback_avatar": false
+    }));
+    desk.changed("face-scope");
+    desk.wait(1.);
+    desk.rt
+        .update(|s, _| crate::properties::open(s, "face-video"));
+    desk.settle();
+    desk.rt.wheel(640., 800., -1200.);
+    for _ in 0..8 {
+        desk.settle();
+    }
+    desk.click("properties/source/audio_source");
+    desk.shows("Program mix");
+    desk.shows("Mic · Tone");
+    desk.hides("Intro Mic · Microphone");
 }

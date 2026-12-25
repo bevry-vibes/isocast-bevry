@@ -403,6 +403,75 @@ pub(crate) fn speech_available_in_scene(
     shown.contains(&src.id) || shown.contains(speech.source.trim())
 }
 
+/// Collect source ids audible or routable in a scene the same way the Audio
+/// Mixer sees them: direct items, nested scenes, and the source behind a
+/// Face Video item.
+fn collect_audio_scene_sources(
+    setup: &Setup,
+    scene_id: &str,
+    shown: &mut HashSet<String>,
+    seen_scenes: &mut HashSet<String>,
+    depth: u32,
+) {
+    if depth > 8 || !seen_scenes.insert(scene_id.to_owned()) {
+        return;
+    }
+    let Some(scene) = model::find_scene(setup, scene_id) else {
+        return;
+    };
+    fn walk(
+        setup: &Setup,
+        items: &[SceneItem],
+        shown: &mut HashSet<String>,
+        seen_scenes: &mut HashSet<String>,
+        depth: u32,
+    ) {
+        for item in items {
+            if let Some(id) = item.source.as_deref() {
+                shown.insert(id.to_owned());
+                if let Some(src) = setup.source(id)
+                    && let isocast_protocol::SourceKind::FloatingFace(face) = &src.kind
+                {
+                    shown.insert(face.source.trim().to_owned());
+                }
+            }
+            if depth < 8
+                && let Some(nested) = item.scene.as_deref()
+            {
+                collect_audio_scene_sources(setup, nested, shown, seen_scenes, depth + 1);
+            }
+            walk(setup, &item.children, shown, seen_scenes, depth);
+        }
+    }
+    walk(setup, &scene.items, shown, seen_scenes, depth);
+}
+
+/// Whether an audio source is available to the scene: global Audio Mixer
+/// sources (audio-only and not Follow Scene) are available everywhere, while
+/// video and Follow Scene sources need the scene to show them; a speech source
+/// follows its listened source.
+pub(crate) fn audio_available_in_scene(
+    setup: &Setup,
+    scene_id: Option<&str>,
+    src: &isocast_protocol::Source,
+) -> bool {
+    if !src.kind.has_audio() {
+        return false;
+    }
+    let Some(scene_id) = scene_id else {
+        return true;
+    };
+    if matches!(src.kind, isocast_protocol::SourceKind::Speech(_)) {
+        return speech_available_in_scene(setup, Some(scene_id), src);
+    }
+    if !src.kind.has_video() && !src.audio.follow_scene {
+        return true;
+    }
+    let mut shown = HashSet::new();
+    collect_audio_scene_sources(setup, scene_id, &mut shown, &mut HashSet::new(), 0);
+    shown.contains(&src.id)
+}
+
 pub fn dialog(s: &App) -> Option<El> {
     Some(match s.dialog.as_str() {
         "sources" | "sources:add" => create::picker(s),

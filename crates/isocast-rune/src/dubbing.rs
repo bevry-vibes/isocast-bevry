@@ -1,10 +1,10 @@
 //! The Subtitles & Dubbing dock beside the program video: selectable
-//! streaming original and translated captions, per-line delay indicators,
-//! and overall subtitle/dubbing statistics.
+//! streaming original, translated and dubbed transcripts, auto-scroll toggles
+//! per pane, and fixed current/average delay summaries under each header.
 //!
 //! The engine publishes `speech.dock.original`, `speech.dock.translated`,
-//! `speech.dock.stats` and `speech.dock.dubbing` in the data store; this
-//! module polls that prefix while the dock is visible.
+//! `speech.dock.stats`, `speech.dock.dubbing` and `speech.dock.dub` in the
+//! data store; this module polls that prefix while the dock is visible.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -18,12 +18,15 @@ use crate::{App, kit};
 
 /// How often the dock asks the engine for its speech data while visible.
 const POLL: f64 = 0.25;
+const PANE_COUNT: usize = 3;
 
 pub struct State {
     pub original: Vec<Value>,
     pub translated: Vec<Value>,
+    pub dub: Vec<Value>,
     pub subtitle_stats: Value,
     pub dubbing_stats: Value,
+    auto_scroll: [bool; PANE_COUNT],
     pending: bool,
     next: f64,
     dirty: bool,
@@ -35,8 +38,10 @@ impl Default for State {
         Self {
             original: Vec::new(),
             translated: Vec::new(),
+            dub: Vec::new(),
             subtitle_stats: Value::Null,
             dubbing_stats: Value::Null,
+            auto_scroll: [true; PANE_COUNT],
             pending: false,
             next: 0.0,
             dirty: false,
@@ -45,10 +50,35 @@ impl Default for State {
     }
 }
 
+fn pane_index(pane: &str) -> Option<usize> {
+    match pane {
+        "original" => Some(0),
+        "translated" => Some(1),
+        "dub" => Some(2),
+        _ => None,
+    }
+}
+
 impl State {
+    /// Whether `pane` follows its newest lines. Every pane defaults to on.
+    pub(crate) fn auto_scroll(&self, pane: &str) -> bool {
+        pane_index(pane).is_none_or(|index| self.auto_scroll[index])
+    }
+
+    pub(crate) fn toggle_auto_scroll(&mut self, pane: &str) {
+        if let Some(index) = pane_index(pane) {
+            self.auto_scroll[index] = !self.auto_scroll[index];
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.original.is_empty() && self.translated.is_empty() && self.dub.is_empty()
+    }
+
     fn clear(&mut self) {
         self.original.clear();
         self.translated.clear();
+        self.dub.clear();
         self.subtitle_stats = Value::Null;
         self.dubbing_stats = Value::Null;
         self.pending = false;
@@ -65,6 +95,7 @@ impl State {
         };
         self.original = lines("speech.dock.original");
         self.translated = lines("speech.dock.translated");
+        self.dub = lines("speech.dock.dub");
         self.subtitle_stats = values
             .get("speech.dock.stats")
             .cloned()
@@ -83,7 +114,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         return false;
     }
     if !s.layout.dubbing || !s.connected() {
-        if !s.connected() && !s.dubbing.original.is_empty() {
+        if !s.connected() && !s.dubbing.is_empty() {
             s.dubbing.clear();
             return true;
         }
@@ -135,6 +166,10 @@ fn delay_label(ms: u64) -> String {
     }
 }
 
+fn delay_value(ms: Option<u64>) -> String {
+    ms.map_or_else(|| "—".into(), delay_label)
+}
+
 /// Green at little delay, amber around a second, red at two seconds or more.
 fn delay_color(ms: u64) -> Color {
     let t = (ms as f32 / 2000.0).clamp(0.0, 1.0);
@@ -165,9 +200,16 @@ fn line(_s: &App, pane: &str, index: usize, value: &Value) -> El {
     let language = value["language"].as_str().unwrap_or_default();
     let speaker = value["speaker"].as_u64();
     let key = format!("dubbing:{pane}:{index}");
-    let meta = match speaker {
-        Some(slot) => format!("{source} · {language} · speaker {slot} · {state}"),
-        None => format!("{source} · {language} · {state}"),
+    let meta = if pane == "dub" {
+        let voice = value["voice"].as_str().unwrap_or_default();
+        let engine = value["engine"].as_str().unwrap_or_default();
+        let target = value["target_language"].as_str().unwrap_or(language);
+        format!("{target} · {voice} ({engine}) · {state}")
+    } else {
+        match speaker {
+            Some(slot) => format!("{source} · {language} · speaker {slot} · {state}"),
+            None => format!("{source} · {language} · {state}"),
+        }
     };
     let left = col()
         .w(92.)
@@ -218,11 +260,104 @@ fn empty_text(pane: &str) -> &'static str {
     match pane {
         "original" => "Waiting for original-language captions…",
         "translated" => "Waiting for translated captions…",
-        _ => "",
+        _ => "Waiting for dubbed lines…",
     }
 }
 
-fn pane(s: &App, key: &str, title: &str, lines: &[Value]) -> El {
+fn line_average(lines: &[Value]) -> Option<u64> {
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    for line in lines {
+        if let Some(delay) = line["delay_ms"].as_u64() {
+            sum = sum.saturating_add(delay);
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / count)
+}
+
+/// Current (newest line) and average delay for a pane, preferring the
+/// engine's all-history averages over the capped displayed lines.
+fn pane_delays(s: &App, pane: &str, lines: &[Value]) -> (Option<u64>, Option<u64>) {
+    if lines.is_empty() {
+        return (None, None);
+    }
+    let current = lines.last().and_then(|line| line["delay_ms"].as_u64());
+    let stats = if pane == "dub" {
+        &s.dubbing.dubbing_stats
+    } else {
+        &s.dubbing.subtitle_stats
+    };
+    let average_key = match pane {
+        "original" => "original_average_delay_ms",
+        "translated" => "translated_average_delay_ms",
+        _ => "average_delay_ms",
+    };
+    let current_key = match pane {
+        "original" => Some("original_current_delay_ms"),
+        "translated" => Some("translated_current_delay_ms"),
+        _ => None,
+    };
+    let average = stats[average_key].as_u64().or_else(|| line_average(lines));
+    let current = current.or_else(|| current_key.and_then(|key| stats[key].as_u64()));
+    (current, average)
+}
+
+fn delay_summary(title: &str, key: &str, current: Option<u64>, average: Option<u64>) -> El {
+    let color = delay_color(current.or(average).unwrap_or(0));
+    row()
+        .key(format!("dubbing:{key}:delay-summary"))
+        .w_full()
+        .h(24.)
+        .px(10.)
+        .center_y()
+        .gap(5.)
+        .fill(kit::panel())
+        .border_sides([0., 0., 1., 0.], kit::line())
+        .help(format!("Current and average delay for {title}"))
+        .child(kit::muted("Current"))
+        .child(
+            el().key(format!("dubbing:{key}:delay-bar"))
+                .w(24.)
+                .h(4.)
+                .radius(2.)
+                .fill(color),
+        )
+        .child(kit::mono(delay_value(current)))
+        .child(kit::muted("·"))
+        .child(kit::muted("Average"))
+        .child(kit::mono(delay_value(average)))
+}
+
+fn pane(
+    s: &App,
+    key: &str,
+    title: &str,
+    lines: &[Value],
+    current: Option<u64>,
+    average: Option<u64>,
+) -> El {
+    let auto_scroll = s.dubbing.auto_scroll(key);
+    let pane_key = key.to_owned();
+    let toggle = kit::toggle(
+        format!("dubbing:{key}:auto-scroll"),
+        "Auto-scroll",
+        auto_scroll,
+        move |s| s.dubbing.toggle_auto_scroll(&pane_key),
+    )
+    .help("Follow the newest lines in this pane");
+    let header = row()
+        .w_full()
+        .h(28.)
+        .px(10.)
+        .center_y()
+        .gap(6.)
+        .fill(kit::header())
+        .border_sides([0., 0., 1., 0.], kit::line())
+        .child(kit::title(title).shrink().truncate())
+        .child(el().grow(1.))
+        .child(kit::muted(format!("{}", lines.len())))
+        .child(toggle);
     let mut list = col()
         .key(format!("dubbing:{key}:list"))
         .role("list")
@@ -232,7 +367,9 @@ fn pane(s: &App, key: &str, title: &str, lines: &[Value]) -> El {
         .min_h(0.)
         .gap(2.)
         .padding(6.)
-        .scroll(rune::ScrollSpec::stick_bottom());
+        .scroll(rune::ScrollSpec {
+            stick_bottom: auto_scroll,
+        });
     if lines.is_empty() {
         list = list.child(kit::muted(empty_text(key)).wrap());
     } else {
@@ -245,175 +382,17 @@ fn pane(s: &App, key: &str, title: &str, lines: &[Value]) -> El {
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .child(
-            row()
-                .w_full()
-                .h(28.)
-                .px(10.)
-                .center_y()
-                .gap(6.)
-                .fill(kit::header())
-                .border_sides([0., 0., 1., 0.], kit::line())
-                .child(kit::title(title))
-                .child(el().grow(1.))
-                .child(kit::muted(format!("{}", lines.len()))),
-        )
+        .child(header)
+        .child(delay_summary(title, key, current, average))
         .child(list)
-}
-
-fn stat_row(label: &str, value: String) -> El {
-    row()
-        .w_full()
-        .gap(8.)
-        .items_start()
-        .child(kit::muted(label).w(112.).shrink_by(0.))
-        .child(kit::label(value).grow(1.).min_w(0.).wrap().selectable(true))
-}
-
-fn stats(s: &App) -> El {
-    let subtitles = &s.dubbing.subtitle_stats;
-    let dubs = &s.dubbing.dubbing_stats;
-    let count = |stats: &Value, key: &str| stats[key].as_u64().unwrap_or(0);
-    let total = count(subtitles, "total");
-    let finals = count(subtitles, "finals");
-    let partials = count(subtitles, "partials");
-    let average = count(subtitles, "average_delay_ms");
-    let max = count(subtitles, "max_delay_ms");
-    let clips = count(dubs, "clips");
-    let audio_ms = count(dubs, "audio_ms");
-    let average_synth = count(dubs, "average_synthesis_ms");
-    let last_synth = dubs["last_synthesis_ms"].as_u64();
-    let last_delay = dubs["last_delay_ms"].as_u64();
-    let last_target = dubs["last_target_language"].as_str().unwrap_or_default();
-    let last_voice = dubs["last_voice"].as_str().unwrap_or_default();
-    let last_engine = dubs["last_engine"].as_str().unwrap_or_default();
-    let mut body = col()
-        .key("dubbing-stats")
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .gap(5.)
-        .padding(10.)
-        .scroll(rune::ScrollSpec::stick_bottom());
-    body = body
-        .child(kit::title("Subtitles"))
-        .child(stat_row(
-            "Lines",
-            format!(
-                "{} original · {} translated",
-                count(subtitles, "original_lines"),
-                count(subtitles, "translated_lines")
-            ),
-        ))
-        .child(stat_row(
-            "Cues",
-            format!("{total} total · {finals} final · {partials} interim"),
-        ))
-        .child(
-            row()
-                .w_full()
-                .gap(8.)
-                .center_y()
-                .child(kit::muted("Realtime delay").w(112.).shrink_by(0.))
-                .child(
-                    el().key("dubbing-stats-delay")
-                        .w(42.)
-                        .h(5.)
-                        .radius(2.5)
-                        .fill(delay_color(average)),
-                )
-                .child(
-                    kit::label(format!(
-                        "{} avg · {} max",
-                        delay_label(average),
-                        delay_label(max)
-                    ))
-                    .grow(1.)
-                    .min_w(0.)
-                    .wrap(),
-                ),
-        )
-        .child(el().w_full().h(1.).my(4.).fill(kit::line()))
-        .child(kit::title("Dubbing"));
-    if clips == 0 {
-        body = body.child(kit::muted("No dubbed lines yet.").wrap());
-    } else {
-        body = body
-            .child(stat_row(
-                "Clips",
-                format!("{clips} · {:.1} s audio", audio_ms as f64 / 1000.0),
-            ))
-            .child(stat_row(
-                "Synthesis",
-                format!(
-                    "{} avg{}",
-                    delay_label(average_synth),
-                    last_synth
-                        .map_or_else(String::new, |ms| format!(" · {} last", delay_label(ms)))
-                ),
-            ))
-            .child(stat_row(
-                "Last dub",
-                format!(
-                    "{last_target} · {last_voice} ({last_engine}){}",
-                    last_delay
-                        .map_or_else(String::new, |ms| format!(" · {} delay", delay_label(ms)))
-                ),
-            ));
-    }
-    if let Some(speech) = s
-        .session
-        .status
-        .as_ref()
-        .and_then(|status| status.engine.as_ref())
-        .and_then(|engine| engine.speech.as_ref())
-    {
-        if !speech.pipelines.is_empty() {
-            body = body
-                .child(el().w_full().h(1.).my(4.).fill(kit::line()))
-                .child(kit::title("Pipelines"));
-            for pipeline in &speech.pipelines {
-                let models = if pipeline.models.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · {}", pipeline.models.join(", "))
-                };
-                let detail = pipeline.detail.as_deref().unwrap_or("idle");
-                body = body.child(
-                    kit::muted(format!(
-                        "{} {}: {detail}{models}",
-                        pipeline.filter, pipeline.kind
-                    ))
-                    .wrap()
-                    .selectable(true),
-                );
-            }
-        }
-        for warning in &speech.warnings {
-            body = body.child(kit::muted(warning).wrap().color(kit::danger_color()));
-        }
-    }
-    let mut stats = col()
-        .key("dubbing-pane-stats")
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .child(
-            row()
-                .w_full()
-                .h(28.)
-                .px(10.)
-                .center_y()
-                .fill(kit::header())
-                .border_sides([0., 0., 1., 0.], kit::line())
-                .child(kit::title("Statistics")),
-        );
-    stats = stats.child(body);
-    stats
 }
 
 pub fn dock(s: &App) -> El {
     let width = s.layout.dubbing_width;
+    let (original_current, original_average) = pane_delays(s, "original", &s.dubbing.original);
+    let (translated_current, translated_average) =
+        pane_delays(s, "translated", &s.dubbing.translated);
+    let (dub_current, dub_average) = pane_delays(s, "dub", &s.dubbing.dub);
     col()
         .key("dubbing-dock")
         .w(width)
@@ -441,14 +420,25 @@ pub fn dock(s: &App) -> El {
             "original",
             "Original Language",
             &s.dubbing.original,
+            original_current,
+            original_average,
         ))
         .child(pane(
             s,
             "translated",
             "Translated Language",
             &s.dubbing.translated,
+            translated_current,
+            translated_average,
         ))
-        .child(stats(s))
+        .child(pane(
+            s,
+            "dub",
+            "Dubbing",
+            &s.dubbing.dub,
+            dub_current,
+            dub_average,
+        ))
 }
 
 #[cfg(test)]
@@ -469,8 +459,13 @@ mod tests {
     }
 
     #[test]
-    fn data_reply_fills_original_translated_and_stats_panes() {
+    fn data_reply_fills_all_three_panes_and_auto_scroll_defaults_enabled() {
         let mut state = State::default();
+        assert!(state.auto_scroll("original"));
+        assert!(state.auto_scroll("translated"));
+        assert!(state.auto_scroll("dub"));
+        state.toggle_auto_scroll("original");
+        assert!(!state.auto_scroll("original"));
         let mut values = BTreeMap::new();
         values.insert(
             "speech.dock.original".to_string(),
@@ -481,16 +476,21 @@ mod tests {
             json!([{"time_ms": 1, "text": "Halo", "delay_ms": 700}]),
         );
         values.insert(
+            "speech.dock.dub".to_string(),
+            json!([{"time_ms": 1, "text": "Halo", "delay_ms": 900, "voice": "nina", "engine": "arbo"}]),
+        );
+        values.insert(
             "speech.dock.stats".to_string(),
-            json!({"total": 2, "average_delay_ms": 450}),
+            json!({"total": 2, "average_delay_ms": 450, "original_average_delay_ms": 200, "translated_average_delay_ms": 700}),
         );
         values.insert(
             "speech.dock.dubbing".to_string(),
-            json!({"clips": 1, "audio_ms": 900}),
+            json!({"clips": 1, "audio_ms": 900, "average_delay_ms": 900}),
         );
         state.apply(&values);
         assert_eq!(state.original[0]["text"], "Hello");
         assert_eq!(state.translated[0]["text"], "Halo");
+        assert_eq!(state.dub[0]["text"], "Halo");
         assert_eq!(state.subtitle_stats["average_delay_ms"], 450);
         assert_eq!(state.dubbing_stats["clips"], 1);
     }

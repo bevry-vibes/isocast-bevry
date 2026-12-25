@@ -580,9 +580,25 @@ fn speech_generation(s: &App, mut body: El, obj: &Value, f: &Field, path: &str, 
             }
             let name = format!("{path}.{}", child.name);
             body = field(s, body, raw, child, &name);
+            if path == "dubbing" && child.name == "voice" {
+                body = body.child(line("", retain_background_audio(s)));
+            }
         }
     }
     body
+}
+
+/// A future feature, shown disabled so the dub options explain why original
+/// background audio cannot be kept yet.
+fn retain_background_audio(s: &App) -> El {
+    let key = format!("{}dubbing.retain_background_audio", s.properties.scope());
+    kit::toggle(key, "Retain Background Audio", false, |_| {})
+        .disabled(true)
+        .inert()
+        .opacity(0.45)
+        .help(
+            "Future stretch goal: remove vocals from the original audio and mix the dub over the retained background audio at the right timestamp. Current dubbing models do not support this yet.",
+        )
 }
 
 fn voice_choices(engine: &str) -> (Options, Vec<Option<String>>) {
@@ -645,11 +661,12 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
     {
         let mut options: Options = vec![(json!("program"), "Program mix".into())];
         if let Some(setup) = s.session.setup.as_deref() {
-            for src in setup
-                .sources
-                .iter()
-                .filter(|src| src.kind.has_audio() && src.id != s.arg)
-            {
+            let scene = s.session.editing_scene();
+            for src in setup.sources.iter().filter(|src| {
+                src.kind.has_audio()
+                    && src.id != s.arg
+                    && crate::sources::audio_available_in_scene(setup, scene.as_deref(), src)
+            }) {
                 options.push((
                     json!(src.id),
                     format!(
@@ -710,7 +727,11 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
     {
         let mut options: Options = vec![(json!("program"), "Program mix".into())];
         if let Some(setup) = s.session.setup.as_deref() {
-            for src in setup.sources.iter().filter(|src| src.kind.has_audio()) {
+            let scene = s.session.editing_scene();
+            for src in setup.sources.iter().filter(|src| {
+                src.kind.has_audio()
+                    && crate::sources::audio_available_in_scene(setup, scene.as_deref(), src)
+            }) {
                 options.push((
                     json!(src.id),
                     format!(

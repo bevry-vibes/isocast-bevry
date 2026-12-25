@@ -906,9 +906,26 @@ fn native_size(s: &App, source: &Source) -> Option<(u32, u32)> {
     }
 }
 
-fn place(item: &mut Value, setup: &Setup, size: Option<(u32, u32)>) {
+fn place(item: &mut Value, setup: &Setup, size: Option<(u32, u32)>, subtitles: bool) {
     let (cw, ch) = (setup.canvas.width, setup.canvas.height);
-    if let Some((width, height)) = size.filter(|&(w, h)| w > 0 && h > 0) {
+    if subtitles {
+        let height = size
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .map(|(width, height)| {
+                ((f64::from(height) * f64::from(cw) / f64::from(width)).round() as u32).max(1)
+            })
+            .unwrap_or(120);
+        let y = ((f64::from(ch) - f64::from(height)) / 2.0).round() as i32;
+        item["rect"] = json!({"x": 0, "y": y, "width": cw, "height": height});
+        item["fit"] = json!("stretch");
+        if let Some(transform) = item
+            .get_mut("style")
+            .and_then(|style| style.get_mut("transform"))
+            .and_then(Value::as_object_mut)
+        {
+            transform.insert("scale".into(), json!(1.0));
+        }
+    } else if let Some((width, height)) = size.filter(|&(w, h)| w > 0 && h > 0) {
         let x = ((cw as f64 - width as f64) / 2.).round() as i32;
         let y = ((ch as f64 - height as f64) / 2.).round() as i32;
         let scale = 1.0_f64
@@ -999,7 +1016,12 @@ fn submit(s: &mut App) {
         if kind == "group" {
             item["rect"] = json!({"x":0,"y":0,"width":1,"height":1});
         } else {
-            place(&mut item, setup, size);
+            let subtitles = kind == "subtitles"
+                || item["source"]
+                    .as_str()
+                    .and_then(|id| setup.source(id))
+                    .is_some_and(|source| matches!(source.kind, SourceKind::Subtitles(_)));
+            place(&mut item, setup, size, subtitles);
         }
         if !draft.visible {
             item["visible"] = json!(false);
