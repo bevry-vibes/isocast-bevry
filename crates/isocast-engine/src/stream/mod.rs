@@ -2051,28 +2051,13 @@ mod tests {
     }
 
     #[test]
-    fn dub_tracks_follow_twitch_vod_track_numbering() {
+    fn speech_sources_are_the_dub_track_not_extra_stream_dub_tracks() {
         let setup = isocast_protocol::Setup::from_toml(include_str!(
             "../../../../examples/speaker-stage/shared-mic.toml"
         ))
         .unwrap();
-        let plain = stream_dub_tracks(&setup, false).unwrap();
-        assert_eq!(
-            plain
-                .iter()
-                .map(|t| (
-                    t.bus_index,
-                    t.wire_id,
-                    t.language.as_str(),
-                    t.voice.as_str()
-                ))
-                .collect::<Vec<_>>(),
-            [(1, 1, "en", "nina"), (2, 2, "en", "omar")]
-        );
-        // Twitch reserves track 1 for its VOD archive even without an
-        // active exclusion, so dub tracks start at 2 there.
-        let twitch = stream_dub_tracks(&setup, true).unwrap();
-        assert_eq!(twitch.iter().map(|t| t.wire_id).collect::<Vec<_>>(), [2, 3]);
+        assert!(stream_dub_tracks(&setup, false).unwrap().is_empty());
+        assert!(stream_dub_tracks(&setup, true).unwrap().is_empty());
     }
 
     #[test]

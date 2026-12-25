@@ -24,6 +24,9 @@ pub struct DubTrackSpec {
     pub target_language: String,
     pub tts_engine: DubbingTts,
     pub voice: String,
+    /// Legacy flag kept for internal track routing tests. Speech sources are
+    /// already their own Audio Mixer source, so no new setup requests extra
+    /// native dub recording tracks.
     pub separate_track: bool,
     pub replace_original: bool,
 }
@@ -51,7 +54,7 @@ pub fn dubbing_tracks(setup: &Setup) -> Vec<DubTrackSpec> {
             target_language: settings.target_language.code().to_string(),
             tts_engine: settings.tts_engine,
             voice: settings.voice.clone(),
-            separate_track: settings.separate_track,
+            separate_track: false,
             replace_original: settings.replace_original,
         });
     }
@@ -269,5 +272,16 @@ mod tests {
         assert_eq!(first[&1][0], 0.5);
         let second = bus.process(480, 480);
         assert_eq!(second[&1][0], 0.25);
+    }
+
+    #[test]
+    fn speech_source_tracks_never_request_extra_separate_dub_tracks() {
+        let setup = Setup::from_toml(include_str!(
+            "../../../examples/speaker-stage/shared-mic.toml"
+        ))
+        .unwrap();
+        let tracks = dubbing_tracks(&setup);
+        assert!(!tracks.is_empty());
+        assert!(tracks.iter().all(|track| !track.separate_track));
     }
 }

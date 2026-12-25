@@ -696,12 +696,10 @@ pub struct Dubbing {
     /// `omar` for ArboTTS.
     #[serde(default = "dubbing_voice")]
     pub voice: String,
-    /// Mix the synthesized speech into a separate native dub audio track.
-    #[serde(default = "yes")]
-    pub separate_track: bool,
-    /// Replace (mute) the original dialogue in the program mix while the
-    /// dub track plays.
-    #[serde(default)]
+    /// Legacy: replace (mute) the original dialogue in the program mix while
+    /// the dub plays. Retained background audio is a future stretch goal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
     pub replace_original: bool,
     /// Identify speakers on a shared microphone with ECAPA embeddings and
     /// route dubs by speaker slot.
@@ -910,7 +908,6 @@ impl Default for Dubbing {
             target_language: dubbing_target_language(),
             tts_engine: DubbingTts::Arbo,
             voice: dubbing_voice(),
-            separate_track: true,
             replace_original: false,
             diarize: false,
             speaker_count: 0,
@@ -950,12 +947,6 @@ impl Check for Dubbing {
             issues.add(
                 format!("{path}.voice"),
                 "voice names are at most 64 characters",
-            );
-        }
-        if !self.separate_track && !self.replace_original {
-            issues.add(
-                format!("{path}.replace_original"),
-                "turn on separate_track, replace_original, or both; otherwise dubbing has no output",
             );
         }
     }

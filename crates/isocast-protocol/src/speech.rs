@@ -426,7 +426,6 @@ embed_file = true
 target_language = "en"
 tts_engine = "say"
 voice = "Samantha"
-separate_track = true
 replace_original = true
 [recording]
 folder = "."
@@ -453,7 +452,6 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         assert_eq!(dubbing.target_language, SubtitlesLanguage::English);
         assert_eq!(dubbing.tts_engine, crate::DubbingTts::Say);
         assert_eq!(dubbing.voice, "Samantha");
-        assert!(dubbing.separate_track);
         assert!(dubbing.replace_original);
         let round_trip = crate::Setup::from_json(&serde_json::to_string(&setup).unwrap()).unwrap();
         assert_eq!(round_trip, setup);
@@ -471,7 +469,6 @@ id = "speech"
 kind = "speech"
 source = "mic"
 [sources.dubbing]
-separate_track = false
 replace_original = false
 voice = ""
 [recording]
@@ -481,12 +478,6 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         )
         .unwrap();
         let issues = invalid.validate();
-        assert!(
-            issues
-                .iter()
-                .any(|i| i.path.ends_with("sources.speech.dubbing.replace_original")),
-            "{issues:?}"
-        );
         assert!(
             issues
                 .iter()

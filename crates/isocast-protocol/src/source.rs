@@ -1059,12 +1059,10 @@ pub struct DubbingOptions {
     /// `omar` for ArboTTS.
     #[serde(default = "speech_dubbing_voice")]
     pub voice: String,
-    /// Mix the synthesized speech into a separate native dub audio track.
-    #[serde(default = "yes")]
-    pub separate_track: bool,
-    /// Replace (mute) the original dialogue in the program mix while the
-    /// dub track plays.
-    #[serde(default)]
+    /// Legacy: replace (mute) the original dialogue in the program mix while
+    /// the dub plays. Retained background audio is a future stretch goal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
     pub replace_original: bool,
     /// When diarizing, only synthesize this speaker slot (1-based); absent
     /// synthesizes every speaker on this dub track.
@@ -1086,7 +1084,6 @@ impl Default for DubbingOptions {
             target_language: speech_dubbing_target(),
             tts_engine: crate::DubbingTts::Arbo,
             voice: speech_dubbing_voice(),
-            separate_track: true,
             replace_original: false,
             speaker: None,
         }
@@ -1128,7 +1125,6 @@ impl SpeechSource {
             target_language: output.target_language,
             tts_engine: output.tts_engine,
             voice: output.voice.clone(),
-            separate_track: output.separate_track,
             replace_original: output.replace_original,
             diarize: self.diarize,
             speaker_count: self.speaker_count,
@@ -1175,12 +1171,6 @@ impl Kind for SpeechSource {
                 issues.add(
                     format!("{dubbing_path}.voice"),
                     "voice names are at most 64 characters",
-                );
-            }
-            if !dubbing.separate_track && !dubbing.replace_original {
-                issues.add(
-                    format!("{dubbing_path}.replace_original"),
-                    "turn on separate_track, replace_original, or both; otherwise dubbing has no output",
                 );
             }
             if let Some(speaker) = dubbing.speaker {

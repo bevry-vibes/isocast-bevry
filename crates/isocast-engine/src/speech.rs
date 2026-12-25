@@ -338,6 +338,8 @@ impl CueStore {
         let mut translated: Vec<SubtitleCue> = Vec::new();
         let (mut total, mut finals, mut partials, mut delay_sum, mut max_delay) =
             (0u64, 0u64, 0u64, 0u64, 0u64);
+        let (mut original_sum, mut original_total, mut translated_sum, mut translated_total) =
+            (0u64, 0u64, 0u64, 0u64);
         for list in state.cues.values() {
             for cue in list {
                 if cue.text.trim().is_empty() {
@@ -351,8 +353,12 @@ impl CueStore {
                 delay_sum = delay_sum.saturating_add(cue.delay_ms);
                 max_delay = max_delay.max(cue.delay_ms);
                 if cue.translated {
+                    translated_total += 1;
+                    translated_sum = translated_sum.saturating_add(cue.delay_ms);
                     translated.push(cue.clone());
                 } else {
+                    original_total += 1;
+                    original_sum = original_sum.saturating_add(cue.delay_ms);
                     original.push(cue.clone());
                 }
             }
@@ -392,6 +398,7 @@ impl CueStore {
                     .collect(),
             )
         };
+        let current = |cues: &[SubtitleCue]| cues.last().map_or(0, |cue| cue.delay_ms);
         let stats = json!({
             "total": total,
             "finals": finals,
@@ -400,6 +407,10 @@ impl CueStore {
             "max_delay_ms": max_delay,
             "original_lines": original.len(),
             "translated_lines": translated.len(),
+            "original_average_delay_ms": original_sum.checked_div(original_total).unwrap_or(0),
+            "translated_average_delay_ms": translated_sum.checked_div(translated_total).unwrap_or(0),
+            "original_current_delay_ms": current(&original),
+            "translated_current_delay_ms": current(&translated),
         });
         drop(state);
         let mut values = BTreeMap::new();
@@ -409,10 +420,11 @@ impl CueStore {
         let _ = self.data.set(values, None);
     }
 
-    /// Publish dubbing synthesis statistics for the dock's third pane.
-    pub fn publish_dubbing_stats(&self, stats: Value) {
+    /// Publish dubbing synthesis statistics and recent dub transcript lines.
+    pub fn publish_dubbing(&self, stats: Value, lines: Value) {
         let mut values = BTreeMap::new();
         values.insert("speech.dock.dubbing".to_string(), stats);
+        values.insert("speech.dock.dub".to_string(), lines);
         let _ = self.data.set(values, None);
     }
 
@@ -566,11 +578,28 @@ struct DubbingDock {
     clips: u64,
     audio_ms: u64,
     synth_ms: u64,
+    delay_sum: u64,
     last_synth_ms: Option<u64>,
     last_delay_ms: Option<u64>,
     last_target: String,
     last_voice: String,
     last_engine: String,
+    lines: Vec<Value>,
+}
+
+/// One synthesized dub transcript entry published for the dock.
+struct DubRecord<'a> {
+    source: &'a str,
+    pipeline: &'a str,
+    engine: &'a str,
+    target: &'a str,
+    voice: &'a str,
+    synth_ms: u64,
+    audio_ms: u64,
+    delay_ms: u64,
+    time_ms: u64,
+    playback_ms: u64,
+    text: &'a str,
 }
 
 struct Shared {
@@ -587,36 +616,51 @@ struct Shared {
 }
 
 impl Shared {
-    fn record_dub(
-        &self,
-        engine: &str,
-        target: &str,
-        voice: &str,
-        synth_ms: u64,
-        audio_ms: u64,
-        delay_ms: u64,
-    ) {
+    fn record_dub(&self, record: &DubRecord<'_>) {
+        const MAX_DUB_LINES: usize = 80;
         let mut dubs = self.dubbing.lock();
         dubs.clips += 1;
-        dubs.audio_ms = dubs.audio_ms.saturating_add(audio_ms);
-        dubs.synth_ms = dubs.synth_ms.saturating_add(synth_ms);
-        dubs.last_synth_ms = Some(synth_ms);
-        dubs.last_delay_ms = Some(delay_ms);
-        dubs.last_target = target.to_owned();
-        dubs.last_voice = voice.to_owned();
-        dubs.last_engine = engine.to_owned();
-        let values = json!({
+        dubs.audio_ms = dubs.audio_ms.saturating_add(record.audio_ms);
+        dubs.synth_ms = dubs.synth_ms.saturating_add(record.synth_ms);
+        dubs.delay_sum = dubs.delay_sum.saturating_add(record.delay_ms);
+        dubs.last_synth_ms = Some(record.synth_ms);
+        dubs.last_delay_ms = Some(record.delay_ms);
+        dubs.last_target = record.target.to_owned();
+        dubs.last_voice = record.voice.to_owned();
+        dubs.last_engine = record.engine.to_owned();
+        dubs.lines.push(json!({
+            "source": record.source,
+            "pipeline": record.pipeline,
+            "language": record.target,
+            "target_language": record.target,
+            "voice": record.voice,
+            "engine": record.engine,
+            "time_ms": record.time_ms,
+            "playback_ms": record.playback_ms,
+            "delay_ms": record.delay_ms,
+            "audio_ms": record.audio_ms,
+            "synthesis_ms": record.synth_ms,
+            "text": record.text,
+            "state": "final",
+        }));
+        if dubs.lines.len() > MAX_DUB_LINES {
+            let excess = dubs.lines.len() - MAX_DUB_LINES;
+            dubs.lines.drain(..excess);
+        }
+        let stats = json!({
             "clips": dubs.clips,
             "audio_ms": dubs.audio_ms,
             "average_synthesis_ms": dubs.synth_ms.checked_div(dubs.clips).unwrap_or(0),
+            "average_delay_ms": dubs.delay_sum.checked_div(dubs.clips).unwrap_or(0),
             "last_synthesis_ms": dubs.last_synth_ms,
             "last_delay_ms": dubs.last_delay_ms,
             "last_target_language": dubs.last_target,
             "last_voice": dubs.last_voice,
             "last_engine": dubs.last_engine,
         });
+        let lines = Value::Array(dubs.lines.clone());
         drop(dubs);
-        self.cues.publish_dubbing_stats(values);
+        self.cues.publish_dubbing(stats, lines);
     }
 
     fn warn(&self, message: String) {
@@ -1732,14 +1776,19 @@ fn process_speech_job(
                                             start_sample,
                                             audio.samples,
                                         );
-                                        shared.record_dub(
-                                            "arbo",
-                                            target.code(),
-                                            &pipeline.settings.voice,
+                                        shared.record_dub(&DubRecord {
+                                            source: &config.source,
+                                            pipeline: &pipeline.pipeline,
+                                            engine: "arbo",
+                                            target: target.code(),
+                                            voice: &pipeline.settings.voice,
                                             synth_ms,
                                             audio_ms,
                                             delay_ms,
-                                        );
+                                            time_ms: job.start_ms,
+                                            playback_ms: current_ms.saturating_add(40),
+                                            text: &dub_text,
+                                        });
                                     }
                                     Ok(_) => {}
                                     Err(err) => shared.warn(format!(
@@ -1779,14 +1828,19 @@ fn process_speech_job(
                                     start_sample,
                                     samples,
                                 );
-                                shared.record_dub(
-                                    "say",
-                                    target.code(),
+                                shared.record_dub(&DubRecord {
+                                    source: &config.source,
+                                    pipeline: &pipeline.pipeline,
+                                    engine: "say",
+                                    target: target.code(),
                                     voice,
                                     synth_ms,
                                     audio_ms,
                                     delay_ms,
-                                );
+                                    time_ms: job.start_ms,
+                                    playback_ms: current_ms.saturating_add(40),
+                                    text: &dub_text,
+                                });
                             }
                             Ok(_) => {}
                             Err(err) => shared.warn(format!(
@@ -1880,10 +1934,21 @@ mod tests {
         assert_eq!(stats["total"], 2);
         assert_eq!(stats["average_delay_ms"], 600);
         assert_eq!(stats["max_delay_ms"], 780);
-        cues.publish_dubbing_stats(json!({"clips": 1, "audio_ms": 1200}));
+        assert_eq!(stats["original_average_delay_ms"], 420);
+        assert_eq!(stats["translated_average_delay_ms"], 780);
+        assert_eq!(stats["original_current_delay_ms"], 420);
+        assert_eq!(stats["translated_current_delay_ms"], 780);
+        cues.publish_dubbing(
+            json!({"clips": 1, "audio_ms": 1200, "average_delay_ms": 640}),
+            json!([{"time_ms": 1000, "text": "Halo", "delay_ms": 640}]),
+        );
         assert_eq!(
             data.get("speech.dock.dubbing").expect("dubbing stats")["clips"],
             1
+        );
+        assert_eq!(
+            data.get("speech.dock.dub").expect("dub transcript")[0]["text"],
+            "Halo"
         );
     }
 
