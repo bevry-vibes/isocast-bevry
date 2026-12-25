@@ -27,6 +27,7 @@ use super::frame_stream::{MAX_FPS, Pace, Source, stamp_at};
 use crate::filter::Filters;
 use crate::gpu::{FrameImporter, Gpu, GpuPixels, InFlight};
 use crate::render::{Layer, Renderer};
+use crate::spectrum::SpectrumStore;
 use crate::{Platform, Time};
 
 /// How long to wait for a slot to come back before looking again.
@@ -199,6 +200,7 @@ pub(crate) fn watch<P: Platform>(
     + Send
     + 'static,
     filters: Option<LiveFilters>,
+    spectrum: Option<Arc<SpectrumStore>>,
 ) -> SharedFeed<P::SharedSurface> {
     let (tx, events) = channel();
     let program = request.cover.is_some();
@@ -232,6 +234,7 @@ pub(crate) fn watch<P: Platform>(
                                 &request,
                                 &source,
                                 &filters,
+                                &spectrum,
                                 &mut max_size,
                                 &gpu,
                             )
@@ -383,6 +386,7 @@ fn run<P: Platform>(
     request: &Request,
     source: impl Fn(u32, (Option<u32>, Option<u32>)) -> Result<Source<P::Frame>, String>,
     filters: &Option<LiveFilters>,
+    spectrum: &Option<Arc<SpectrumStore>>,
     max_size: &mut (Option<u32>, Option<u32>),
     gpu: &Gpu,
 ) -> Result<bool, String> {
@@ -517,8 +521,13 @@ fn run<P: Platform>(
             None => importer.import(&frame).map_err(failed)?,
         };
         if drawn_filters.iter().any(|filter| filter.enabled) {
-            let filtering =
-                filtering.get_or_insert_with(|| Filters::new(gpu, renderer.format(), true));
+            let filtering = filtering.get_or_insert_with(|| {
+                let mut filtering = Filters::new(gpu, renderer.format(), true);
+                if let Some(store) = spectrum {
+                    filtering.set_spectrum(store.clone());
+                }
+                filtering
+            });
             if let Some(epoch) = epoch {
                 filtering.set_epoch(epoch);
             }

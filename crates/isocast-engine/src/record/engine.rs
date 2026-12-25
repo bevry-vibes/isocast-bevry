@@ -2397,6 +2397,7 @@ impl<P: Platform> Engine<P> {
             request,
             move |fps, size| stream_source(&inner, &target, fps, true, size),
             filters,
+            Some(self.inner.spectrum.clone()),
         ))
     }
 
