@@ -31,6 +31,12 @@ pub struct PcmFeed {
 impl Drop for PcmFeed {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // A producer can be blocked in `send` when the bounded chunk queue
+        // is full (for example while a speech worker is stopping). Close
+        // the receiver before joining so that `send` returns immediately
+        // instead of waiting forever on a consumer that is already gone.
+        let closed = mpsc::channel::<PcmChunk>().1;
+        drop(std::mem::replace(&mut self.chunks, closed));
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -103,4 +109,40 @@ pub(super) fn watch<P: Platform>(source: ProgramTapSource<P>) -> anyhow::Result<
         stop,
         thread: Some(thread),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_a_full_feed_closes_the_channel_and_joins_its_producer() {
+        let (tx, chunks) = mpsc::sync_channel::<PcmChunk>(1);
+        tx.send(PcmChunk {
+            pts: Time::from_nanos(0),
+            samples: vec![0.0, 0.0],
+        })
+        .unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let thread_done = done.clone();
+        let thread = thread::Builder::new()
+            .name("pcm-feed-test".into())
+            .spawn(move || {
+                // Fills the queue, then blocks in send until the receiver closes.
+                let _ = tx.send(PcmChunk {
+                    pts: Time::from_nanos(1),
+                    samples: vec![0.0, 0.0],
+                });
+                thread_done.store(true, Ordering::SeqCst);
+            })
+            .unwrap();
+        thread::sleep(Duration::from_millis(20));
+        let feed = PcmFeed {
+            chunks,
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: Some(thread),
+        };
+        drop(feed);
+        assert!(done.load(Ordering::SeqCst));
+    }
 }
