@@ -233,10 +233,13 @@ fn video_filter_menu_uses_streamlined_fork_names() {
     desk.settle();
     desk.click("properties/tab/Filters");
     desk.click("properties/source/add-filters");
-    desk.shows("Background Removal");
+    desk.shows("Background Processing");
     desk.shows("Face Crop");
-    desk.shows("Face Avatar Fallback");
-    desk.shows("Circle & Spectrum");
+    desk.hides("Background Removal");
+    desk.hides("Face Avatar Fallback");
+    desk.hides("Circle & Spectrum");
+    desk.hides("Floating Face");
+    desk.hides("Face Video");
     desk.hides("Spectrum (legacy)");
 }
 
@@ -420,7 +423,7 @@ fn face_avatar_filter_exposes_its_avatar_path_and_detection_fields() {
 fn add_source_creates_floating_face_square_and_exposes_properties() {
     let mut desk = Desk::sized((1280., 1400.));
     desk.click("sources:add");
-    desk.shows("Floating Face");
+    desk.shows("Face Video");
     desk.click("source:add:floating_face");
     desk.shows("Video source");
     desk.click("source:new:add");
@@ -475,14 +478,17 @@ fn floating_face_filter_exposes_combined_controls_and_visibility() {
     desk.rt.update(|s, _| crate::properties::open(s, "camera"));
     desk.settle();
     desk.click("properties/tab/Filters");
-    desk.shows("Floating Face");
+    desk.shows("Face Video");
     desk.click("properties/filters/floating-face");
+    desk.shows("Face Detection");
+    desk.shows("Face Avatar");
+    desk.shows("Radial Audio Spectrum");
     desk.shows("Face detection");
     desk.shows("Face model");
     desk.shows("Desert Ant Face");
-    desk.shows("Face lookup");
+    desk.shows("Face Lookup");
     desk.shows("Face crop");
-    desk.shows("Fallback avatar");
+    desk.shows("Fallback to Face Avatar");
     desk.shows("Avatar");
     desk.shows("Circle crop");
     desk.shows("Radius");
@@ -520,10 +526,132 @@ fn floating_face_detection_off_shows_avatar_and_hides_detection_controls() {
     desk.shows("Avatar");
     desk.shows("Face detection");
     desk.hides("Face model");
-    desk.hides("Face lookup");
+    desk.hides("Face Lookup");
     desk.hides("Face crop");
-    desk.hides("Fallback avatar");
+    desk.hides("Fallback to Face Avatar");
     desk.shows("Circle crop");
+}
+
+#[test]
+fn add_subtitles_lists_pipelines_available_to_the_scene_and_names_live() {
+    let mut desk = Desk::new();
+    for (id, name, source) in [
+        ("reading-speech", "Reading Subtitles & Dubbing", "mic"),
+        ("second-speech", "Second Subtitles & Dubbing", "mic"),
+        ("intro-speech", "Intro Speech", "intro-audio"),
+    ] {
+        desk.setup["sources"].as_array_mut().unwrap().push(json!({
+            "id": id,
+            "name": name,
+            "kind": "speech",
+            "source": source,
+            "audio": {"follow_scene": true},
+            "subtitles": {}
+        }));
+    }
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "intro-audio",
+        "name": "Intro Audio",
+        "kind": "tone",
+        "audio": {"follow_scene": true}
+    }));
+    let intro = desk.setup["scenes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|scene| scene["id"] == "intro")
+        .unwrap();
+    intro["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "intro-audio-item", "source": "intro-audio"}));
+    desk.changed("speech");
+    desk.wait(1.);
+    desk.click("sources:add");
+    desk.click("source:add:subtitles");
+    // Mic is an Audio Mixer source available to all scenes; the intro-only
+    // source is not available to the main scene.
+    desk.shows("Reading Subtitles & Dubbing · en → id");
+    desk.shows("Second Subtitles & Dubbing · en → id");
+    desk.hides("Intro Speech · en → id");
+    desk.click("source:new:choice:1");
+    desk.click("source:new:add");
+    let (id, params) = take_apply(&mut desk);
+    let source = &params["patch"]["sources"][0];
+    assert_eq!(source["kind"], "subtitles");
+    assert_eq!(source["source"], "second-speech");
+    assert_eq!(source["name"], "Second Subtitles");
+    answer(&mut desk, id);
+}
+
+#[test]
+fn background_processing_and_face_crop_expose_their_controls() {
+    let mut desk = Desk::sized((1280., 1600.));
+    desk.setup["sources"][0]["filters"] = json!([
+        {
+            "id": "background-processing",
+            "kind": "background_processing",
+            "mode": "blur",
+            "blur": 0.08,
+            "fps": 30,
+            "temporal": 1.0,
+            "feather": 0.06,
+            "threshold": 0.6,
+            "backend": "modnet"
+        },
+        {"id": "face-crop", "kind": "face_crop"}
+    ]);
+    desk.changed("camera");
+    desk.wait(1.);
+    desk.rt.update(|s, _| crate::properties::open(s, "camera"));
+    desk.settle();
+    desk.click("properties/tab/Filters");
+    desk.shows("Background Processing");
+    desk.shows("Face Crop");
+    desk.click("properties/filters/background-processing");
+    desk.shows("Background Blur");
+    desk.shows("Blur");
+    desk.shows("Matting");
+    desk.click("properties/filters/face-crop");
+    desk.shows("Face Crop");
+    desk.shows("Face size");
+}
+
+#[test]
+fn floating_face_source_property_edits_preview_live_and_revert_on_cancel() {
+    let mut desk = Desk::sized((1280., 2400.));
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "face-video",
+        "name": "Face Video",
+        "kind": "floating_face",
+        "source": "camera",
+        "avatar": "../../samples/avatar.jpeg"
+    }));
+    desk.changed("face-video");
+    desk.wait(1.);
+    desk.rt
+        .update(|s, _| crate::properties::open(s, "face-video"));
+    desk.settle();
+    desk.shows("Face Detection");
+    desk.shows("Face Avatar");
+    desk.shows("Circle");
+    desk.shows("Radial Audio Spectrum");
+    desk.click("properties/source/face_detection");
+    let (id, params) = take_apply(&mut desk);
+    assert_eq!(
+        params["patch"],
+        json!({"sources": [{"id": "face-video", "face_detection": false}]})
+    );
+    desk.setup = merge_patch(&desk.setup, &params["patch"]);
+    answer(&mut desk, id);
+    desk.click("properties/cancel");
+    let (id, params) = take_apply(&mut desk);
+    assert_eq!(
+        params["patch"],
+        json!({"sources": [{"id": "face-video", "face_detection": true}]})
+    );
+    desk.setup = merge_patch(&desk.setup, &params["patch"]);
+    answer(&mut desk, id);
 }
 
 #[test]

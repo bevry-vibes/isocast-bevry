@@ -93,6 +93,11 @@ pub(super) fn seed_paragraph(p: &mut State) {
     p.paragraph = rune::TextEdit::new(initial);
 }
 
+fn write_app(s: &mut crate::App, path: &str, value: Value) {
+    write(&mut s.properties, path, value);
+    super::preview_live(s);
+}
+
 fn paragraph(s: &App, key: String, label: &str, path: String) -> El {
     let field = rune::text_input(
         &s.properties.paragraph,
@@ -116,7 +121,7 @@ fn paragraph(s: &App, key: String, label: &str, path: String) -> El {
     .on_edit(|s: &mut App| &mut s.properties.paragraph)
     .on_input_change(move |s: &mut App, _| {
         let value = json!(s.properties.paragraph.text);
-        write(&mut s.properties, &path, value);
+        write_app(s, &path, value);
     });
     rune::auto_grow(field, 4, 8)
 }
@@ -208,7 +213,7 @@ pub(super) fn properties(s: &App) -> El {
                     } else {
                         json!({ "bit_depth": v })
                     };
-                    write(&mut s.properties, "encoder", value);
+                    write_app(s, "encoder", value);
                 }),
             ));
         }
@@ -221,7 +226,7 @@ fn mouse_zoom(s: &App, body: El) -> El {
     let toggle = |path: &'static str, label: &str, on: bool| {
         let key = format!("{}{path}", s.properties.scope());
         let toggle = kit::toggle(key, label, on, move |s| {
-            write(&mut s.properties, path, json!(!on));
+            write_app(s, path, json!(!on));
         });
         line("", toggle)
     };
@@ -234,7 +239,7 @@ fn mouse_zoom(s: &App, body: El) -> El {
                 "Zoom",
                 &json!(now.amount),
                 zoom::amounts(now.amount),
-                |s, amount| write(&mut s.properties, "mouse_zoom.amount", amount),
+                |s, amount| write_app(s, "mouse_zoom.amount", amount),
             ),
         ))
         .child(toggle("mouse_zoom.follow", "Follow the mouse", now.follow))
@@ -310,6 +315,10 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
             "face_model" | "face_lookup" | "face_crop" | "fallback_avatar" | "threshold"
             | "detect_fps" | "hold_ms",
         ) => obj["face_detection"].as_bool().unwrap_or(true),
+        ("floating_face", "fallback_hold_ms") => {
+            obj["face_detection"].as_bool().unwrap_or(true)
+                && obj["fallback_avatar"].as_bool().unwrap_or(true)
+        }
         ("floating_face", "mode" | "face_fraction" | "smoothing" | "deadband") => {
             obj["face_detection"].as_bool().unwrap_or(true)
                 && obj["face_crop"].as_bool().unwrap_or(true)
@@ -323,13 +332,133 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
             "audio_source" | "bars" | "bar_length" | "bar_width" | "rotation" | "glow"
             | "color_low" | "color_high" | "opacity",
         ) => obj["spectrum"].as_bool() != Some(false),
+        ("background_processing" | "background_removal" | "matte", "blur") => obj["mode"] == "blur",
         (_, "animations") => false,
         _ => true,
     }
 }
 
+struct FieldGroup {
+    title: &'static str,
+    fields: &'static [&'static str],
+}
+
+const FLOATING_FACE_GROUPS: &[FieldGroup] = &[
+    FieldGroup {
+        title: "Source",
+        fields: &["source"],
+    },
+    FieldGroup {
+        title: "Face Detection",
+        fields: &[
+            "face_detection",
+            "face_model",
+            "face_lookup",
+            "face_crop",
+            "fallback_avatar",
+            "mode",
+            "face_fraction",
+            "threshold",
+            "detect_fps",
+            "smoothing",
+            "deadband",
+        ],
+    },
+    FieldGroup {
+        title: "Face Avatar",
+        fields: &["avatar", "fallback_hold_ms", "hold_ms"],
+    },
+    FieldGroup {
+        title: "Circle",
+        fields: &[
+            "circle_crop",
+            "radius",
+            "border",
+            "border_width",
+            "border_color",
+        ],
+    },
+    FieldGroup {
+        title: "Radial Audio Spectrum",
+        fields: &[
+            "spectrum",
+            "audio_source",
+            "bars",
+            "bar_length",
+            "bar_width",
+            "rotation",
+            "glow",
+            "color_low",
+            "color_high",
+            "opacity",
+        ],
+    },
+];
+
+const BACKGROUND_GROUPS: &[FieldGroup] = &[
+    FieldGroup {
+        title: "Effect",
+        fields: &["mode", "blur", "backend"],
+    },
+    FieldGroup {
+        title: "Matting",
+        fields: &["fps", "temporal", "threshold", "feather"],
+    },
+];
+
+const FACE_CROP_GROUPS: &[FieldGroup] = &[
+    FieldGroup {
+        title: "Face Crop",
+        fields: &["mode", "face_fraction", "threshold", "detect_fps"],
+    },
+    FieldGroup {
+        title: "Tracking",
+        fields: &["smoothing", "deadband", "hold_ms"],
+    },
+];
+
+fn groups_for(kind: &str) -> &'static [FieldGroup] {
+    match kind {
+        "floating_face" => FLOATING_FACE_GROUPS,
+        "background_processing" | "background_removal" | "matte" => BACKGROUND_GROUPS,
+        "face_crop" => FACE_CROP_GROUPS,
+        _ => &[],
+    }
+}
+
 pub(super) fn append(s: &App, mut body: El, value: &Value, fields: &[Field]) -> El {
-    for f in fields.iter().filter(|f| visible(s, value, &f.name)) {
+    let kind = value["kind"].as_str().unwrap_or_default();
+    let groups = groups_for(kind);
+    if groups.is_empty() {
+        for f in fields.iter().filter(|f| visible(s, value, &f.name)) {
+            body = field(s, body, value, f, &f.name);
+            if f.name == "countdown_seconds" && !value[&f.name].is_null() {
+                body = body.child(after_countdown(s));
+            }
+        }
+        return body;
+    }
+    let mut used = Vec::new();
+    for group in groups {
+        let shown: Vec<&Field> = group
+            .fields
+            .iter()
+            .filter_map(|name| fields.iter().find(|f| f.name == *name))
+            .filter(|f| visible(s, value, &f.name))
+            .collect();
+        if shown.is_empty() {
+            continue;
+        }
+        body = body.child(section(group.title));
+        for f in shown {
+            used.push(f.name.as_str());
+            body = field(s, body, value, f, &f.name);
+        }
+    }
+    for f in fields
+        .iter()
+        .filter(|f| !used.contains(&f.name.as_str()) && visible(s, value, &f.name))
+    {
         body = field(s, body, value, f, &f.name);
         if f.name == "countdown_seconds" && !value[&f.name].is_null() {
             body = body.child(after_countdown(s));
@@ -378,7 +507,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             }
         }
         choice(s, path, "Audio source", v, options, move |s, value| {
-            write(&mut s.properties, &dest, value)
+            write_app(s, &dest, value)
         })
     } else if s.properties.tab == Tab::Properties && kind == "speech" && path == "source" {
         let mut options: Options = Vec::new();
@@ -399,7 +528,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             }
         }
         choice(s, path, "Audio source", v, options, move |s, value| {
-            write(&mut s.properties, &dest, value)
+            write_app(s, &dest, value)
         })
     } else if s.properties.tab == Tab::Properties && kind == "floating_face" && path == "source" {
         let mut options: Options = Vec::new();
@@ -420,7 +549,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             }
         }
         choice(s, path, "Video source", v, options, move |s, value| {
-            write(&mut s.properties, &dest, value)
+            write_app(s, &dest, value)
         })
     } else if matches!(kind, "circle_spectrum" | "spectrum" | "floating_face")
         && path == "audio_source"
@@ -439,16 +568,20 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             }
         }
         choice(s, path, "Audio source", v, options, move |s, value| {
-            write(&mut s.properties, &dest, value)
+            write_app(s, &dest, value)
         })
     } else if s.properties.tab == Tab::Properties && kind == "subtitles" && path == "source" {
         let setup = s.session.setup.as_deref();
         let mut options: Options = Vec::new();
         if let Some(setup) = setup {
+            let scene = s.session.editing_scene();
             for src in &setup.sources {
                 let SourceKind::Speech(speech) = &src.kind else {
                     continue;
                 };
+                if !crate::sources::speech_available_in_scene(setup, scene.as_deref(), src) {
+                    continue;
+                }
                 let Some(settings) = speech.subtitles_settings() else {
                     continue;
                 };
@@ -473,7 +606,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             "Subtitle pipeline source",
             v,
             options,
-            move |s, value| write(&mut s.properties, &dest, value),
+            move |s, value| write_app(s, &dest, value),
         )
     } else if s.properties.tab == Tab::Properties && kind == "subtitles" && path == "speaker" {
         let mut max = 2u8;
@@ -490,7 +623,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             options.push((json!(slot), format!("Speaker {slot}")));
         }
         choice(s, path, "Speaker", v, options, move |s, value| {
-            write(&mut s.properties, &dest, value)
+            write_app(s, &dest, value)
         })
     } else if f.name == "transition" && kind == "slideshow" {
         let kinds = vec![(json!("cut"), "Cut".into()), (json!("fade"), "Fade".into())];
@@ -502,9 +635,9 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             &json!(kind),
             kinds,
             |s, kind| {
-                let p = &mut s.properties;
-                p.discard_inputs(&format!("{}transition.", p.scope()));
-                write(p, "transition", json!({"kind": kind}));
+                s.properties
+                    .discard_inputs(&format!("{}transition.", s.properties.scope()));
+                write_app(s, "transition", json!({"kind": kind}));
             },
         );
         body = body.child(line("Transition", picker));
@@ -523,8 +656,8 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                             .trim()
                             .parse::<u32>()
                             .map_err(|_| "Enter a duration in milliseconds.")?;
-                        write(
-                            &mut s.properties,
+                        write_app(
+                            s,
                             "transition",
                             json!({"kind":"fade","duration_ms":duration}),
                         );
@@ -563,15 +696,13 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             }
         }
         choice(s, path, &label, v, options, move |s, value| {
-            write(&mut s.properties, &dest, value)
+            write_app(s, &dest, value)
         })
     } else {
         match &f.ty {
             FieldType::Boolean => {
                 let on = v.as_bool().unwrap_or(false);
-                kit::toggle(key, &label, on, move |s| {
-                    write(&mut s.properties, &dest, json!(!on))
-                })
+                kit::toggle(key, &label, on, move |s| write_app(s, &dest, json!(!on)))
             }
             FieldType::Enum(options) => {
                 let opts = options
@@ -591,22 +722,38 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                             ("face_model", "builtin") => "Built-in YuNet".to_owned(),
                             ("face_model", "desert_ant") => "Desert Ant Face".to_owned(),
                             ("asr_engine", "desert_ant") => "Desert Ant Voz".to_owned(),
+                            ("mode", "remove")
+                                if matches!(
+                                    kind,
+                                    "background_processing" | "background_removal" | "matte"
+                                ) =>
+                            {
+                                "Background Removal".to_owned()
+                            }
+                            ("mode", "blur")
+                                if matches!(
+                                    kind,
+                                    "background_processing" | "background_removal" | "matte"
+                                ) =>
+                            {
+                                "Background Blur".to_owned()
+                            }
                             _ => schema::humanize(&text(o)),
                         };
                         (o.clone(), label)
                     })
                     .collect();
                 choice(s, path, &label, v, opts, move |s, value| {
-                    write(&mut s.properties, &dest, value)
+                    write_app(s, &dest, value)
                 })
             }
             FieldType::Object(inner) => {
                 let on = !raw.is_null();
                 let start = schema::start_value(f);
                 let toggle = kit::toggle(key, &label, on, move |s| {
-                    let p = &mut s.properties;
-                    p.discard_inputs(&format!("{}{dest}.", p.scope()));
-                    write(p, &dest, if on { Value::Null } else { start.clone() });
+                    s.properties
+                        .discard_inputs(&format!("{}{dest}.", s.properties.scope()));
+                    write_app(s, &dest, if on { Value::Null } else { start.clone() });
                 });
                 body = body.child(line("", toggle).help(&f.description));
                 if on {
@@ -650,7 +797,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                         } else {
                             json!(text)
                         };
-                        write(&mut s.properties, &dest, value);
+                        write_app(s, &dest, value);
                         Ok(())
                     },
                 ));
@@ -662,7 +809,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
             FieldType::Color => {
                 let optional = f.optional;
                 color(s, path, &label, &text(v), optional, move |s, value| {
-                    write(&mut s.properties, &dest, value)
+                    write_app(s, &dest, value)
                 })
             }
             FieldType::Number { .. } | FieldType::Json | FieldType::Strings => {
@@ -704,7 +851,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                             )
                         })?
                     };
-                    write(&mut s.properties, &dest, value);
+                    write_app(s, &dest, value);
                     Ok(())
                 }))
             }
@@ -1148,7 +1295,7 @@ fn browse(s: &App, path: &str, multiple: bool) -> El {
                         if multiple {
                             add_paths(&mut s.properties, paths);
                         } else if let Some(name) = paths.next() {
-                            write(&mut s.properties, &path, json!(name));
+                            write_app(s, &path, json!(name));
                         }
                     }
                     Ok(None) => {}

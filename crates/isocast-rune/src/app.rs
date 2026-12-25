@@ -174,6 +174,7 @@ impl App {
         if self.quit == desktop::Quit::Stopping {
             return;
         }
+        crate::properties::before_close(self);
         if self.quit == desktop::Quit::Asking {
             self.quit = desktop::Quit::Idle;
         } else if self.confirmation.take().is_none() {

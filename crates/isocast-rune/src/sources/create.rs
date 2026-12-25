@@ -14,6 +14,9 @@ pub(super) struct Draft {
     files: Vec<String>,
     pick: Option<Value>,
     visible: bool,
+    /// While true the name follows the selected source; editing the name
+    /// stops the automatic updates.
+    name_auto: bool,
 }
 
 fn title(kind: &str) -> &'static str {
@@ -25,6 +28,82 @@ fn title(kind: &str) -> &'static str {
     }
 }
 
+fn unique_name(setup: &Setup, base: &str) -> String {
+    let base = base.trim();
+    let base = if base.is_empty() { "Source" } else { base };
+    if setup.sources.iter().all(|v| model::source_name(v) != base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|i| format!("{base} {i}"))
+        .find(|name| setup.sources.iter().all(|v| model::source_name(v) != name))
+        .unwrap_or_else(|| base.into())
+}
+
+/// A meaningful default name derived from the selected source.
+fn auto_name(s: &App, kind: &str, value: &Value) -> Option<String> {
+    let (setup, _) = current(s)?;
+    let base = match kind {
+        "subtitles" => {
+            let id = value.get("source")?.as_str()?;
+            let speech = setup.source(id)?;
+            let name = model::source_name(speech);
+            let stem = name
+                .strip_suffix(" Subtitles & Dubbing")
+                .or_else(|| name.strip_suffix(" Subtitles and Dubbing"))
+                .or_else(|| name.strip_suffix(" Dubbing"))
+                .unwrap_or(name);
+            if stem.ends_with("Subtitles") {
+                stem.to_owned()
+            } else if stem.is_empty() {
+                "Subtitles".into()
+            } else {
+                format!("{stem} Subtitles")
+            }
+        }
+        "speech" => {
+            let id = value.get("source")?.as_str()?;
+            let source = setup.source(id)?;
+            format!("{} Subtitles & Dubbing", model::source_name(source))
+        }
+        "audio_spectrum" => {
+            let id = value.get("audio_source")?.as_str()?;
+            if id == "program" {
+                "Program Spectrum".into()
+            } else {
+                format!("{} Spectrum", model::source_name(setup.source(id)?))
+            }
+        }
+        "floating_face" => {
+            let id = value.get("source")?.as_str()?;
+            let source = setup.source(id)?;
+            format!("{} Face Video", model::source_name(source))
+        }
+        _ => return None,
+    };
+    Some(unique_name(setup, &base))
+}
+
+fn update_auto_name(s: &mut App) {
+    if !s.sources.draft.name_auto {
+        return;
+    }
+    let kind = s.sources.draft.kind;
+    if !matches!(
+        kind,
+        "subtitles" | "speech" | "audio_spectrum" | "floating_face"
+    ) {
+        return;
+    }
+    let options = choices(s, kind);
+    let picked = picked(&s.sources.draft, &options).cloned();
+    if let Some(value) = picked
+        && let Some(name) = auto_name(s, kind, &value)
+    {
+        s.sources.draft.name = name;
+    }
+}
+
 fn start(s: &mut App, kind: &'static str) {
     let Some((setup, _)) = current(s) else { return };
     let base = title(kind);
@@ -32,14 +111,13 @@ fn start(s: &mut App, kind: &'static str) {
         model::new_id(base, items::taken(s))
             .replacen("group", "Group", 1)
             .replace('-', " ")
-    } else if setup.sources.iter().any(|v| model::source_name(v) == base) {
-        (2..)
-            .map(|i| format!("{base} {i}"))
-            .find(|name| setup.sources.iter().all(|v| model::source_name(v) != name))
-            .unwrap_or_else(|| base.into())
     } else {
-        base.into()
+        unique_name(setup, base)
     };
+    let auto = matches!(
+        kind,
+        "subtitles" | "speech" | "audio_spectrum" | "floating_face"
+    );
     s.sources.draft = Draft {
         kind,
         name,
@@ -53,7 +131,11 @@ fn start(s: &mut App, kind: &'static str) {
         files: vec![String::new()],
         pick: None,
         visible: true,
+        name_auto: auto,
     };
+    if auto {
+        update_auto_name(s);
+    }
     begin(s, "sources:create", kind);
 }
 
@@ -241,6 +323,9 @@ fn choices(s: &App, kind: &str) -> Vec<Choice> {
             let SourceKind::Speech(speech) = &src.kind else {
                 continue;
             };
+            if !super::speech_available_in_scene(setup, Some(&scene.id), src) {
+                continue;
+            }
             let Some(settings) = speech.subtitles_settings() else {
                 continue;
             };
@@ -440,7 +525,7 @@ fn choose_input(s: &App) -> El {
             }
             "floating_face" => "No video sources yet. Add a camera, display or media source first.",
             "subtitles" => {
-                "No caption pipelines yet. Add Audio Subtitles & Dubbing and enable Subtitles first."
+                "No caption pipelines available to this scene. Add Audio Subtitles & Dubbing to an audio source used here or in the Audio Mixer."
             }
             _ if s.session.devices.is_none() => "Looking for devices…",
             "camera" => "No cameras available.",
@@ -466,7 +551,10 @@ fn choose_input(s: &App) -> El {
                     .truncate_fade()
                     .help_when_truncated(text),
             )
-            .on_press(move |s: &mut App| s.sources.draft.pick = Some(value.clone()));
+            .on_press(move |s: &mut App| {
+                s.sources.draft.pick = Some(value.clone());
+                update_auto_name(s);
+            });
         if active {
             option.push_child(kit::label("✓").color(kit::accent()));
         }
@@ -614,7 +702,8 @@ pub(super) fn form(s: &App) -> El {
         body.push_child(
             col().w_full().gap(5.0).child(kit::muted("Name")).child(
                 kit::field("source:new:name", &d.name, "Source name", |s, v| {
-                    s.sources.draft.name = v
+                    s.sources.draft.name = v;
+                    s.sources.draft.name_auto = false;
                 })
                 .select_all_on_focus(true)
                 .on_mount(|_: &mut App, tx| tx.focus("source:new:name", true))

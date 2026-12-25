@@ -67,11 +67,11 @@ fn word(w: &str) -> &str {
 /// other filters fall back to humanized kind ids.
 pub fn filter_label(kind: &str) -> String {
     match kind {
-        "background_removal" | "matte" => "Background Removal".into(),
+        "background_processing" | "background_removal" | "matte" => "Background Processing".into(),
         "face_crop" => "Face Crop".into(),
         "face_avatar" | "face_avatar_fallback" => "Face Avatar Fallback".into(),
         "circle_spectrum" => "Circle & Spectrum".into(),
-        "floating_face" => "Floating Face".into(),
+        "floating_face" => "Face Video".into(),
         "spectrum" => "Spectrum (legacy)".into(),
         _ => humanize(kind),
     }
@@ -280,6 +280,14 @@ fn field(schema: &Value, name: &str, raw: &Value, required: bool) -> Field {
         .to_string();
     let (resolved, ref_name) = resolve(schema, &node);
     let (bare, unit) = split_unit(name);
+    let label = match name {
+        "face_fraction" => "Face size".into(),
+        "fallback_hold_ms" => "Avatar fallback delay".into(),
+        "fallback_avatar" => "Fallback to Face Avatar".into(),
+        "face_lookup" => "Face Lookup".into(),
+        "face_detection" => "Face detection".into(),
+        _ => humanize(bare),
+    };
     let default = raw
         .get("default")
         .or_else(|| node.get("default"))
@@ -318,7 +326,7 @@ fn field(schema: &Value, name: &str, raw: &Value, required: bool) -> Field {
     };
     Field {
         name: name.to_string(),
-        label: humanize(bare),
+        label,
         unit,
         description,
         optional,
@@ -458,6 +466,11 @@ mod tests {
         assert_eq!(humanize("line_height"), "Line height");
         assert_eq!(humanize("fps"), "Frame rate");
         assert_eq!(humanize("color"), "Color");
+        assert_eq!(
+            filter_label("background_processing"),
+            "Background Processing"
+        );
+        assert_eq!(filter_label("floating_face"), "Face Video");
         assert_eq!(split_unit("attack_ms"), ("attack", "ms"));
         assert_eq!(range_of("Balance, −1 to 1."), Some((-1.0, 1.0)));
         assert_eq!(range_of("Speed (0.25–4)"), Some((0.25, 4.0)));

@@ -48,6 +48,10 @@ pub struct State {
     saving: bool,
     picking: bool,
     error: String,
+    /// A live preview edit for these source properties reached the engine.
+    previewed: bool,
+    /// The source as last sent to the engine for live preview.
+    preview_source: Option<Value>,
 }
 
 fn source<'a>(s: &'a App, id: &str) -> Option<&'a Value> {
@@ -264,6 +268,55 @@ fn patch(s: &App) -> Result<Value, String> {
     Ok(patch)
 }
 
+/// Live-preview Face Video source edits while the properties sheet is open.
+pub(super) fn preview_live(s: &mut App) {
+    let p = &s.properties;
+    if p.tab != Tab::Properties || p.kind() != "floating_face" || !s.connected() {
+        return;
+    }
+    let last = p.preview_source.as_ref().unwrap_or(&p.original);
+    let mut changed = changes(last, &p.source);
+    if changed.is_empty() {
+        return;
+    }
+    changed.insert("id".into(), json!(s.arg));
+    let patch = json!({ "sources": [changed] });
+    let key = format!("properties-preview:{}", s.arg);
+    let sent = s.properties.source.clone();
+    s.properties.previewed = true;
+    s.properties.preview_source = Some(sent);
+    s.preview_live(patch, key);
+}
+
+/// Undo a live preview edit when the sheet is dismissed without Apply.
+pub(crate) fn before_close(s: &mut App) {
+    if s.dialog != "properties" || !std::mem::take(&mut s.properties.previewed) {
+        return;
+    }
+    let sent = s
+        .properties
+        .preview_source
+        .take()
+        .unwrap_or_else(|| s.properties.source.clone());
+    if !s.connected() || sent == s.properties.original {
+        return;
+    }
+    let mut changed = changes(&sent, &s.properties.original);
+    if changed.is_empty() {
+        return;
+    }
+    changed.insert("id".into(), json!(s.arg));
+    s.preview_revert(json!({ "sources": [changed] }));
+}
+
+fn revert(s: &mut App) {
+    if s.properties.previewed {
+        before_close(s);
+        // before_close only acts while the dialog is still the properties sheet.
+    }
+    reload(s);
+}
+
 fn reload(s: &mut App) {
     let tab = s.properties.tab;
     let selection = filters::selection_after_reload(&s.properties, source(s, &s.arg));
@@ -352,6 +405,7 @@ fn apply(s: &mut App, then: Then) {
         }
         s.properties.saving = false;
         if ok {
+            s.properties.previewed = false;
             then.go(s);
         }
     });
@@ -564,12 +618,15 @@ pub fn dialog(s: &App) -> Option<El> {
         };
         if let Some(label) = defaults {
             footer = footer.child(kit::button("properties/defaults", label, |s| {
-                s.properties.defaults()
+                s.properties.defaults();
+                if matches!(s.properties.tab, Tab::Properties) {
+                    preview_live(s);
+                }
             }));
         }
         let dirty = p.dirty();
         if dirty {
-            footer = footer.child(kit::quiet("properties/revert", "Revert", reload));
+            footer = footer.child(kit::quiet("properties/revert", "Revert", revert));
         }
         footer =
             footer

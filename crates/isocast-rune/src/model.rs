@@ -50,9 +50,9 @@ pub const KINDS: &[KindInfo] = &[
     kind("media", "Media Source", "media"),
     kind("text", "Text", "text"),
     kind("subtitles", "Subtitles", "subtitles"),
-    kind("speech", "Audio Subtitles & Dubbing", "subtitles"),
-    kind("audio_spectrum", "Audio Spectrum", "speaker"),
-    kind("floating_face", "Floating Face", "scan"),
+    kind("speech", "Audio Subtitles & Dubbing", "speech"),
+    kind("audio_spectrum", "Audio Spectrum", "audio-spectrum"),
+    kind("floating_face", "Face Video", "face-video"),
     kind("browser", "Browser", "browser"),
     kind("chat", "Chat", "chat"),
     kind("color", "Color Source", "color"),
@@ -530,5 +530,29 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(source_format(&clip), "1920×1080 · 30p · Stereo");
+    }
+
+    #[test]
+    fn every_source_kind_has_a_distinct_representative_icon() {
+        use std::collections::HashSet;
+        let mut icons = HashSet::new();
+        for kind in KINDS {
+            assert!(
+                icons.insert(kind.icon),
+                "source kind {} reuses icon {}",
+                kind.kind,
+                kind.icon
+            );
+        }
+        for (kind, label, icon) in [
+            ("subtitles", "Subtitles", "subtitles"),
+            ("speech", "Audio Subtitles & Dubbing", "speech"),
+            ("audio_spectrum", "Audio Spectrum", "audio-spectrum"),
+            ("floating_face", "Face Video", "face-video"),
+        ] {
+            let info = kind_info(kind);
+            assert_eq!(info.label, label);
+            assert_eq!(info.icon, icon);
+        }
     }
 }

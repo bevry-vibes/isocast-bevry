@@ -290,7 +290,7 @@ pub(crate) fn words_for(kind: &str) -> &'static [&'static str] {
         "subtitles" => &["subtitles", "captions", "caption"],
         "speech" => &["subtitles", "dubbing", "captions", "speech"],
         "audio_spectrum" => &["audio spectrum", "spectrum", "visualizer", "audio"],
-        "floating_face" => &["floating face", "face", "avatar", "circle"],
+        "floating_face" => &["face video", "floating face", "face", "avatar", "circle"],
         "browser" => &["browser source", "web page", "alerts", "overlay"],
         "chat" => &["chat"],
         "color" => &["color source", "colour", "background"],
@@ -299,6 +299,110 @@ pub(crate) fn words_for(kind: &str) -> &'static [&'static str] {
         _ => &[],
     }
 }
+/// Sources shown by or otherwise available to a scene: all item sources
+/// (including nested scenes and hidden items), their underlying source
+/// references, and global audio-mixer sources (audio-only sources that are
+/// not scoped by Follow Scene).
+fn collect_scene_sources(
+    setup: &Setup,
+    scene_id: &str,
+    shown: &mut HashSet<String>,
+    seen_scenes: &mut HashSet<String>,
+    depth: u32,
+) {
+    if depth > 8 || !seen_scenes.insert(scene_id.to_owned()) {
+        return;
+    }
+    let Some(scene) = model::find_scene(setup, scene_id) else {
+        return;
+    };
+    fn add_source(setup: &Setup, id: &str, shown: &mut HashSet<String>) {
+        if !shown.insert(id.to_owned()) {
+            return;
+        }
+        let Some(src) = setup.source(id) else { return };
+        match &src.kind {
+            isocast_protocol::SourceKind::FloatingFace(face) => {
+                let underlying = face.source.trim();
+                if !underlying.is_empty() {
+                    shown.insert(underlying.to_owned());
+                }
+            }
+            isocast_protocol::SourceKind::Speech(speech) => {
+                let underlying = speech.source.trim();
+                if !underlying.is_empty() {
+                    shown.insert(underlying.to_owned());
+                }
+            }
+            isocast_protocol::SourceKind::AudioSpectrum(spectrum)
+                if spectrum.audio_source != "program" =>
+            {
+                shown.insert(spectrum.audio_source.trim().to_owned());
+            }
+            isocast_protocol::SourceKind::Subtitles(subtitles)
+                if !subtitles.source.trim().is_empty() =>
+            {
+                shown.insert(subtitles.source.trim().to_owned());
+            }
+            _ => {}
+        }
+    }
+    fn walk(
+        setup: &Setup,
+        items: &[SceneItem],
+        shown: &mut HashSet<String>,
+        seen_scenes: &mut HashSet<String>,
+        depth: u32,
+    ) {
+        for item in items {
+            if let Some(id) = item.source.as_deref() {
+                add_source(setup, id, shown);
+            }
+            if depth < 8
+                && let Some(nested) = item.scene.as_deref()
+            {
+                collect_scene_sources(setup, nested, shown, seen_scenes, depth + 1);
+            }
+            walk(setup, &item.children, shown, seen_scenes, depth);
+        }
+    }
+    walk(setup, &scene.items, shown, seen_scenes, depth);
+}
+
+/// Whether an audio source is available in every scene through the Audio Mixer
+/// (audio-only and not scoped by Follow Scene).
+fn global_mixer_source(src: &isocast_protocol::Source) -> bool {
+    src.kind.has_audio() && !src.kind.has_video() && !src.audio.follow_scene
+}
+
+/// Whether `src` (an Audio Subtitles & Dubbing source) is available to
+/// `scene_id`. With no scene given (for example a source opened from Search),
+/// every pipeline is available.
+pub(crate) fn speech_available_in_scene(
+    setup: &Setup,
+    scene_id: Option<&str>,
+    src: &isocast_protocol::Source,
+) -> bool {
+    let isocast_protocol::SourceKind::Speech(speech) = &src.kind else {
+        return false;
+    };
+    if global_mixer_source(src) {
+        return true;
+    }
+    let Some(scene_id) = scene_id else {
+        return true;
+    };
+    if setup
+        .source(speech.source.trim())
+        .is_some_and(global_mixer_source)
+    {
+        return true;
+    }
+    let mut shown = HashSet::new();
+    collect_scene_sources(setup, scene_id, &mut shown, &mut HashSet::new(), 0);
+    shown.contains(&src.id) || shown.contains(speech.source.trim())
+}
+
 pub fn dialog(s: &App) -> Option<El> {
     Some(match s.dialog.as_str() {
         "sources" | "sources:add" => create::picker(s),

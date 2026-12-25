@@ -143,6 +143,35 @@ impl App {
         );
     }
 
+    /// Apply a temporary live preview edit without adding it to undo history.
+    pub fn preview_live(&mut self, patch: Value, key: impl Into<String>) {
+        if !self.connected() {
+            return;
+        }
+        self.enqueue(
+            EditChange::Patch(patch),
+            EditOptions {
+                interval: Duration::from_millis(16),
+                not_undoable: true,
+                ..EditOptions::live(key)
+            },
+        );
+    }
+
+    /// Restore the source after a cancelled live preview edit.
+    pub fn preview_revert(&mut self, patch: Value) {
+        if !self.connected() {
+            return;
+        }
+        self.enqueue(
+            EditChange::Patch(patch),
+            EditOptions {
+                not_undoable: true,
+                ..EditOptions::default()
+            },
+        );
+    }
+
     pub fn replace_setup(&mut self, setup: Value) {
         if self.connected() {
             self.enqueue(EditChange::Setup(setup), EditOptions::default());
