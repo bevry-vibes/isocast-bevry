@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use isocast_protocol::{Content, ContentKind, ImageSource, SceneItem, TextSource};
+use isocast_protocol::{
+    Content, ContentKind, ImageSource, SceneItem, Setup, SourceKind, SubtitlesSource, TextSource,
+};
 
 use crate::data::DataStore;
 use crate::layout::{ContentLeaf, ContentSizes};
@@ -254,10 +256,82 @@ impl Contents {
         (key, picture)
     }
 
-    /// The picture `item`'s content shows, laid out (every item has its
-    /// rect), and the key it is kept by; `None` if it has no content or no
-    /// size. Text placed by layout is drawn the size of its box, wrapped to
-    /// fit it, so it is never stretched; text placed by a rect is drawn as
+    /// The picture an item shows from its content, or from a Subtitles
+    /// source rendered at the item's own box dimensions so resizing does not
+    /// stretch or lock the text's aspect ratio.
+    pub(crate) fn item_picture(
+        &mut self,
+        item: &SceneItem,
+        setup: &Setup,
+        data: &DataStore,
+    ) -> Option<ContentPicture> {
+        if item.source.is_none() && item.content.is_some() {
+            return self.picture(item, data);
+        }
+        if item.content.is_some() {
+            return None;
+        }
+        let source = setup.source(item.source.as_deref()?)?;
+        let SourceKind::Subtitles(subtitles) = &source.kind else {
+            return None;
+        };
+        self.subtitle_picture(item, subtitles, data)
+    }
+
+    /// A Subtitles source drawn at the item's box dimensions, styled as the
+    /// source says and bound to its live caption data key.
+    fn subtitle_picture(
+        &mut self,
+        item: &SceneItem,
+        source: &SubtitlesSource,
+        data: &DataStore,
+    ) -> Option<ContentPicture> {
+        let rect = item.rect.filter(|rect| rect.width > 0 && rect.height > 0)?;
+        let width = rect.width.clamp(1, isocast_protocol::MAX_PICTURE_DIMENSION);
+        let height = rect
+            .height
+            .clamp(1, isocast_protocol::MAX_PICTURE_DIMENSION);
+        let mut drawn = source.text_source();
+        drawn.width = Some(width);
+        drawn.height = Some(height);
+        let text = self.text(&drawn, data);
+        let empty_text = text.trim().is_empty();
+        drawn.text = Some(text);
+        drawn.data = None;
+        let key = key_of(("subtitle", settings_key(&drawn), width, height));
+        let round = self.round;
+        if let Some((picture, used)) = self.pictures.get_mut(&key) {
+            *used = round;
+            return Some(ContentPicture {
+                key,
+                picture: if empty_text { None } else { picture.clone() },
+                empty_text,
+            });
+        }
+        let picture = if empty_text {
+            None
+        } else {
+            let began = Instant::now();
+            let rendered =
+                text::render_subtitle_checked(&drawn, drawn.text.as_deref().unwrap_or_default());
+            self.raster += began.elapsed();
+            if let Some(warning) = rendered.warning {
+                self.warn(warning);
+            }
+            Some(Arc::new(rendered.picture))
+        };
+        self.pictures.insert(key, (picture.clone(), round));
+        Some(ContentPicture {
+            key,
+            picture,
+            empty_text,
+        })
+    }
+
+    /// The picture `item`'s inline content shows, laid out (every item has
+    /// its rect), and the key it is kept by; `None` if it has no content or
+    /// no size. Text placed by layout is drawn the size of its box, wrapped
+    /// to fit it, so it is never stretched; text placed by a rect is drawn as
     /// a text source draws it and fitted into the rect like one.
     pub(crate) fn picture(&mut self, item: &SceneItem, data: &DataStore) -> Option<ContentPicture> {
         let content = item.content.as_ref()?;
@@ -456,7 +530,7 @@ encoder = {{ codec = "hevc", quality = 70 }}
             &mut ids,
             None,
             &[],
-            &mut |item| contents.picture(item, data),
+            &mut |item| contents.item_picture(item, setup, data),
         )
     }
 
@@ -575,5 +649,85 @@ items = [
         let blank = compiled(&setup, &data);
         assert!(blank.content_paths[0].2, "whitespace is empty");
         assert!(blank.draws.iter().all(|draw| draw.hidden));
+    }
+
+    #[test]
+    fn subtitle_source_renders_at_each_item_box_aspect_without_stretching() {
+        let setup = setup(
+            r##"
+[[sources]]
+id = "mic"
+kind = "tone"
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+[sources.subtitles]
+target_language = "en"
+[[sources]]
+id = "captions"
+kind = "subtitles"
+source = "speech"
+language = "en"
+max_font_size = 72
+width = 960
+height = 120
+[[scenes]]
+id = "s"
+items = [
+  { id = "wide", source = "captions", fit = "stretch", rect = { x = 0, y = 100, width = 1600, height = 200 } },
+  { id = "tall", source = "captions", fit = "stretch", rect = { x = 0, y = 400, width = 800, height = 300 } },
+]
+"##,
+        );
+        let data = DataStore::new();
+        let empty = compiled(&setup, &data);
+        assert_eq!(empty.content_paths.len(), 2);
+        assert!(empty.content_paths.iter().all(|path| path.2));
+        assert!(
+            empty
+                .contents
+                .iter()
+                .all(|content| content.picture.is_none())
+        );
+        assert!(empty.draws.iter().all(|draw| draw.hidden));
+        data.set(
+            [(
+                "caption.speech.en".to_string(),
+                serde_json::json!("A long caption line that should fit its box"),
+            )]
+            .into(),
+            None,
+        )
+        .unwrap();
+        let shown = compiled(&setup, &data);
+        let samples: Vec<Sample> = shown.draws.iter().map(|draw| draw.sample).collect();
+        assert!(
+            samples
+                .iter()
+                .all(|sample| matches!(sample, Sample::Content(_))),
+            "subtitle items render as per-box content: {samples:?}"
+        );
+        let sizes: Vec<(u32, u32)> = shown
+            .contents
+            .iter()
+            .filter_map(|content| content.picture.as_ref())
+            .map(|picture| (picture.width, picture.height))
+            .collect();
+        assert_eq!(sizes, [(1600, 200), (800, 300)]);
+        assert!(shown.draws.iter().all(|draw| !draw.hidden));
+        let changed = DataStore::new();
+        changed
+            .set(
+                [(
+                    "caption.speech.en".to_string(),
+                    serde_json::json!("Another line"),
+                )]
+                .into(),
+                None,
+            )
+            .unwrap();
+        let next = compiled(&setup, &changed);
+        assert_ne!(shown.contents[0].key, next.contents[0].key);
     }
 }

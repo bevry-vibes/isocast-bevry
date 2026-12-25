@@ -500,7 +500,7 @@ fn resolve<F: Clone>(
         &mut resolver.ids,
         None,
         &setup.keyframes,
-        &mut |item| contents.picture(item, data),
+        &mut |item| contents.item_picture(item, setup, data),
     );
     for (id, size) in used {
         if let Some(index) = compiled.source_index(&id) {

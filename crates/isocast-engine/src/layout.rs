@@ -357,6 +357,63 @@ pub fn default_new_text_fits(setup: &mut Setup) {
     }
 }
 
+/// Convert legacy no-bounds subtitle items (`fit = "none"` with a uniform
+/// transform scale) into explicit stretch boxes. Subtitle text is rendered
+/// for the item's own box, so width and height can then resize independently
+/// without stretching glyphs. Returns whether anything changed.
+pub fn migrate_subtitle_items(setup: &mut Setup) -> bool {
+    use std::collections::HashSet;
+    let subtitle_ids: HashSet<String> = setup
+        .sources
+        .iter()
+        .filter(|source| matches!(source.kind, SourceKind::Subtitles(_)))
+        .map(|source| source.id.clone())
+        .collect();
+    if subtitle_ids.is_empty() {
+        return false;
+    }
+    fn walk(items: &mut [SceneItem], subtitle_ids: &HashSet<String>, changed: &mut bool) {
+        for item in items {
+            if item
+                .source
+                .as_deref()
+                .is_some_and(|id| subtitle_ids.contains(id))
+                && item.fit == Fit::None
+                && item.layout.is_none()
+                && let Some(rect) = &mut item.rect
+            {
+                let scale = item.style.transform.scale;
+                if scale.is_finite() && scale > 0.0 {
+                    let width = (f64::from(rect.width) * f64::from(scale)).round().max(1.0) as u32;
+                    let height =
+                        (f64::from(rect.height) * f64::from(scale)).round().max(1.0) as u32;
+                    let center_x = f64::from(rect.x) + f64::from(rect.width) / 2.0;
+                    let center_y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
+                    rect.x = (center_x - f64::from(width) / 2.0).round() as i32;
+                    rect.y = (center_y - f64::from(height) / 2.0).round() as i32;
+                    rect.width = width;
+                    rect.height = height;
+                    item.style.transform.scale = 1.0;
+                    item.fit = Fit::Stretch;
+                    *changed = true;
+                }
+            }
+            walk(&mut item.children, subtitle_ids, changed);
+        }
+    }
+    let mut changed = false;
+    for scene in &mut setup.scenes {
+        walk(&mut scene.items, &subtitle_ids, &mut changed);
+        if let Some(vertical) = &mut scene.vertical {
+            walk(&mut vertical.items, &subtitle_ids, &mut changed);
+        }
+        for layout in scene.canvases.values_mut() {
+            walk(&mut layout.items, &subtitle_ids, &mut changed);
+        }
+    }
+    changed
+}
+
 /// Normalize new API items and source-size edits without changing authored
 /// bounds. An omitted legacy fit follows only if its unchanged box was the
 /// previous native size. Explicit stretch never migrates.
@@ -1377,5 +1434,55 @@ encoder = { codec = "h264", quality = 70 }
         assert_eq!(items[0].rect.width, 450.0);
         assert_eq!(items[1].rect.x, 550.0);
         assert_eq!(items[1].rect.width, 450.0);
+    }
+
+    #[test]
+    fn legacy_subtitle_items_migrate_to_stretch_boxes_preserving_center() {
+        let mut setup = Setup::from_toml(
+            r##"
+version = 1
+name = "t"
+[canvas]
+width = 1920
+height = 1080
+fps = 30
+[[sources]]
+id = "mic"
+kind = "tone"
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+[sources.subtitles]
+target_language = "en"
+[[sources]]
+id = "captions"
+kind = "subtitles"
+source = "speech"
+language = "en"
+[[scenes]]
+id = "s"
+items = [
+  { source = "captions", fit = "none", rect = { x = 477, y = 664, width = 960, height = 120 }, style = { transform = { scale = 1.9558 } } },
+]
+[recording]
+folder = "/nonexistent/rec"
+[recording.program]
+encoder = { codec = "h264", quality = 70 }
+"##,
+        )
+        .unwrap();
+        assert!(setup.validate().is_empty());
+        assert!(migrate_subtitle_items(&mut setup));
+        let item = &setup.scenes[0].items[0];
+        let rect = item.rect.unwrap();
+        assert_eq!(item.fit, Fit::Stretch);
+        assert_eq!((rect.width, rect.height), (1878, 235));
+        assert_eq!((rect.x, rect.y), (18, 607));
+        assert_eq!(item.style.transform.scale, 1.0);
+        assert!(
+            !migrate_subtitle_items(&mut setup),
+            "migration is idempotent"
+        );
     }
 }

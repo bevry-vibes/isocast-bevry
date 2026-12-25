@@ -735,6 +735,7 @@ impl Daemon {
         };
         let names = (collection.name.clone(), profile.name.clone());
         let mut setup = Setup::from_parts(collection, profile);
+        isocast_engine::layout::migrate_subtitle_items(&mut setup);
         let mut problems = setup.validate_loaded();
         if let Some(message) = relative_folder(&setup.recording.folder) {
             problems.push(Issue {

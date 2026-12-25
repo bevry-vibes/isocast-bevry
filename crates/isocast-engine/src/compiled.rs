@@ -521,19 +521,22 @@ impl Walk<'_, '_> {
             let source = item
                 .video_source()
                 .map(|id| intern(self.sources, &mut self.out.sources, id));
-            let (content, empty_text) = match (source, &item.scene, &item.content) {
-                (None, None, Some(_)) => match self.content(item, path) {
-                    Some((index, empty_text)) => (Some(index), empty_text),
-                    None => (None, false),
-                },
-                _ => (None, false),
-            };
+            let (content, empty_text) =
+                if item.scene.is_none() && (source.is_some() || item.content.is_some()) {
+                    match self.content(item, path) {
+                        Some((index, empty_text)) => (Some(index), empty_text),
+                        None => (None, false),
+                    }
+                } else {
+                    (None, false)
+                };
             // An empty text item (for example a caption whose data key has
             // no words yet) draws nothing at all, not even its style.
             let hidden = hidden || !item.visible || empty_text;
             let id = self.ids.id(path);
-            let sample = match (source, &item.scene, content) {
-                (Some(source), ..) => {
+            let sample = match (content, source, &item.scene) {
+                (Some(content), ..) => Sample::Content(content),
+                (None, Some(source), _) => {
                     if let Some(settings) = item.temporal.filter(ItemTemporal::needs_history) {
                         let idx = self.out.temporal.len() as u32;
                         self.out.temporal.push(TemporalDraw {
@@ -547,10 +550,9 @@ impl Walk<'_, '_> {
                         Sample::Source(source)
                     }
                 }
-                (None, Some(scene), _) => {
+                (None, None, Some(scene)) => {
                     scene_position(self.scenes, scene).map_or(Sample::Nothing, Sample::Scene)
                 }
-                (None, None, Some(content)) => Sample::Content(content),
                 (None, None, None) => Sample::Nothing,
             };
             let rgba = |color: &isocast_protocol::Color| color.rgba().unwrap_or([0.0; 4]);

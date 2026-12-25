@@ -194,7 +194,7 @@ impl Drawing<'_> {
                 (width, height),
             )),
             &setup.keyframes,
-            &mut |item| contents.picture(item, data),
+            &mut |item| contents.item_picture(item, setup, data),
         ));
         let index = compiled
             .scene_index(Some(&scene.id))
