@@ -33,7 +33,7 @@ pub struct Filter {
     pub unknown: crate::UnknownFields,
 }
 
-crate::fields::keep_unknown_fields!(Filter, kind, FilterKind);
+crate::fields::keep_unknown_fields!(Filter, kind, FilterKind, |_, _| {});
 
 /// The fields every filter has, besides its kind's.
 pub(crate) const FILTER_FIELDS: &[&str] = &["id", "enabled", "kind"];
@@ -912,7 +912,7 @@ fn matte_threshold() -> f32 {
     0.5
 }
 fn matte_blur() -> f32 {
-    0.06
+    0.005
 }
 
 impl Default for BackgroundProcessingFilter {
@@ -1975,7 +1975,7 @@ mod tests {
             panic!("expected background processing");
         };
         assert_eq!(settings.mode, BackgroundProcessingMode::Blur);
-        assert_eq!(settings.blur, 0.06);
+        assert_eq!(settings.blur, 0.005);
     }
 
     #[test]

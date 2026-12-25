@@ -1385,17 +1385,21 @@ impl Filters {
                 && entry.current == [0.0, 0.0, 1.0, 1.0]
                 && entry.target == [0.0, 0.0, 1.0, 1.0]
             {
-                let goal = floating_face_target_at(None, state.center, entry.face_fraction, size);
+                let goal = floating_face_target_at(None, None, entry.face_fraction, size);
                 entry.target = goal;
                 entry.current = goal;
             }
             entry.last_frame = Some(now);
             return entry.current;
         }
+        let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
+        let center = bbox
+            .zip(state.landmarks)
+            .map(|(boxed, landmarks)| landmarks.head_center(&boxed, aspect));
         let goal = if entry.square {
-            floating_face_target_at(bbox, state.center, entry.face_fraction, size)
+            floating_face_target_at(bbox, center, entry.face_fraction, size)
         } else {
-            face_crop_target_at(bbox, state.center, entry.face_fraction, size)
+            face_crop_target_at(bbox, center, entry.face_fraction, size)
         };
         let (target, locked) = stabilize_face_target(
             entry.mode,
@@ -3920,7 +3924,7 @@ mod tests {
         let removal_pass = pass(&removal.kind, (640, 360), &Clock::ZERO).unwrap();
         assert_eq!(removal_pass.entry, "matte");
         assert_eq!(removal_pass.params[0][2], 0.0);
-        assert_eq!(removal_pass.params[0][3], 0.06);
+        assert_eq!(removal_pass.params[0][3], 0.005);
         let blur: Filter = serde_json::from_value(serde_json::json!({
             "kind": "background_processing", "mode": "blur", "blur": 0.12
         }))

@@ -80,6 +80,43 @@ impl FaceLandmarks {
         };
         (cx, box_y)
     }
+
+    /// Whole-head center for a crop: the face box center moved back from
+    /// the side the speaker is facing, plus a little upward for hair above
+    /// the detector box.
+    ///
+    /// YuNet's face box covers the visible facial features, not the whole
+    /// head. In profile it slides toward the nose while the back of the
+    /// head, hair and headphones extend the other way, so centering on the
+    /// box or the eye midpoint leaves the head clipped on the back side.
+    /// The nose offset from the eye midpoint measures the turn; at a
+    /// strong angle the whole head is about 28% of the physical face box
+    /// height behind the box center. In front view the correction
+    /// vanishes so the box center stays centered.
+    pub fn head_center(&self, bbox: &FaceBox, aspect: f32) -> (f32, f32) {
+        let (box_x, box_y) = bbox.center();
+        let aspect = if aspect.is_finite() && aspect > 0.0 {
+            aspect
+        } else {
+            16.0 / 9.0
+        };
+        let eye_x = (self.right_eye.x + self.left_eye.x) * 0.5;
+        let sep = (self.left_eye.x - self.right_eye.x).abs();
+        let nose = self.nose.x;
+        let turn = if eye_x.is_finite() && sep.is_finite() && nose.is_finite() && sep > 1e-4 {
+            ((nose - eye_x) / sep).clamp(-1.5, 1.5)
+        } else {
+            0.0
+        };
+        // Turned faces move the nose well off the eye midpoint; a front
+        // view stays under about 0.16 even with detector jitter.
+        let t = ((turn.abs() - 0.16) / 0.74).clamp(0.0, 1.0);
+        let strength = t * t * (3.0 - 2.0 * t);
+        let shift = turn.signum() * 0.28 * (bbox.height / aspect) * strength;
+        let cx = (box_x - shift).clamp(0.0, 1.0);
+        let cy = (box_y - 0.065 * bbox.height).clamp(0.0, 1.0);
+        (cx, cy)
+    }
 }
 
 fn intersection(a: &FaceBox, b: &FaceBox) -> f32 {
@@ -100,8 +137,10 @@ fn iou(a: &FaceBox, b: &FaceBox) -> f32 {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FaceState {
     pub bbox: Option<FaceBox>,
-    /// Crop center from the landmarks (falls back to the box center).
+    /// Eye-midpoint center from the landmarks (falls back to the box center).
     pub center: Option<(f32, f32)>,
+    /// Facial landmarks for whole-head centering.
+    pub landmarks: Option<FaceLandmarks>,
     pub score: f32,
     pub last_seen: Option<Instant>,
 }
@@ -204,6 +243,7 @@ impl FaceTracker {
                         let mut latest = worker_state.lock();
                         latest.bbox = None;
                         latest.center = None;
+                        latest.landmarks = None;
                         latest.score = 0.0;
                         latest.last_seen = None;
                         drop(latest);
@@ -215,6 +255,7 @@ impl FaceTracker {
                         let mut latest = worker_state.lock();
                         latest.bbox = Some(bbox);
                         latest.center = Some(center);
+                        latest.landmarks = Some(landmarks);
                         latest.score = score;
                         latest.last_seen = Some(Instant::now());
                     }
@@ -688,6 +729,105 @@ mod tests {
         );
         assert_eq!(cy, bbox.center().1);
         assert!(cx > bbox.center().0 + 0.05);
+    }
+
+    #[test]
+    fn head_center_follows_the_whole_head_in_profile_and_front_views() {
+        let aspect = 16.0 / 9.0;
+        let landmarks =
+            |right_eye: (f32, f32), left_eye: (f32, f32), nose: (f32, f32)| FaceLandmarks {
+                right_eye: FacePoint {
+                    x: right_eye.0,
+                    y: right_eye.1,
+                },
+                left_eye: FacePoint {
+                    x: left_eye.0,
+                    y: left_eye.1,
+                },
+                nose: FacePoint {
+                    x: nose.0,
+                    y: nose.1,
+                },
+                right_mouth: FacePoint::default(),
+                left_mouth: FacePoint::default(),
+            };
+        // Samples from the owner's side-centering recording
+        // (2026-12-25 16-24-23 floating.mov, 1920x1080).
+        let front_box = FaceBox {
+            x: 0.397,
+            y: 0.181,
+            width: 0.217,
+            height: 0.465,
+        };
+        let front = landmarks((0.462, 0.346), (0.558, 0.333), (0.522, 0.441));
+        let (fx, fy) = front.head_center(&front_box, aspect);
+        let (bx, by) = front_box.center();
+        assert!(
+            (fx - bx).abs() < 0.003,
+            "front stays box-centered: {fx} vs {bx}"
+        );
+        assert!(fy < by && (by - fy - 0.065 * front_box.height).abs() < 0.002);
+
+        // Three-quarter turn to screen right: the whole head sits left of
+        // the face box center.
+        let three_box = FaceBox {
+            x: 0.430,
+            y: 0.178,
+            width: 0.206,
+            height: 0.479,
+        };
+        let three = landmarks((0.531, 0.357), (0.608, 0.341), (0.607, 0.448));
+        let (sx, _) = three.head_center(&three_box, aspect);
+        let three_center = three_box.center().0;
+        assert!(
+            (three_center - sx - 0.031).abs() < 0.005,
+            "three-quarter whole-head center {sx} from box center {three_center}"
+        );
+
+        // Strong profile: the correction grows as the nose moves away
+        // from the eye midpoint relative to the projected eye separation.
+        let profile_box = FaceBox {
+            x: 0.555,
+            y: 0.244,
+            width: 0.140,
+            height: 0.339,
+        };
+        let profile = landmarks((0.644, 0.368), (0.673, 0.363), (0.686, 0.416));
+        let (px, _) = profile.head_center(&profile_box, aspect);
+        let profile_center = profile_box.center().0;
+        assert!(
+            (profile_center - px - 0.050).abs() < 0.010,
+            "profile whole-head center {px} from box center {profile_center}"
+        );
+
+        // Mirroring the head mirrors the correction.
+        let mirrored = FaceBox {
+            x: 1.0 - profile_box.x - profile_box.width,
+            y: profile_box.y,
+            width: profile_box.width,
+            height: profile_box.height,
+        };
+        let mirrored_landmarks = FaceLandmarks {
+            right_eye: FacePoint {
+                x: 1.0 - profile.left_eye.x,
+                y: profile.left_eye.y,
+            },
+            left_eye: FacePoint {
+                x: 1.0 - profile.right_eye.x,
+                y: profile.right_eye.y,
+            },
+            nose: FacePoint {
+                x: 1.0 - profile.nose.x,
+                y: profile.nose.y,
+            },
+            ..profile
+        };
+        let (mx, _) = mirrored_landmarks.head_center(&mirrored, aspect);
+        assert!(
+            (mx - (1.0 - px)).abs() < 0.002,
+            "mirrored profile center {mx} vs {}",
+            1.0 - px
+        );
     }
 
     #[test]
