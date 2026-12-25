@@ -41,6 +41,13 @@ pub struct SubtitleCue {
     /// Whether the cue is interim or final.
     #[serde(default)]
     pub state: SubtitleCueState,
+    /// How long after the speech started this cue was delivered, in milliseconds.
+    #[serde(default)]
+    pub delay_ms: u64,
+    /// Whether this is the translated target-language cue rather than the
+    /// original spoken-language cue.
+    #[serde(default)]
+    pub translated: bool,
 }
 
 impl SubtitleCue {
@@ -271,6 +278,8 @@ mod tests {
             end_ms: 900,
             text: "Halo".into(),
             state: SubtitleCueState::Final,
+            delay_ms: 0,
+            translated: false,
         };
         assert_eq!(cue.data_key(), "caption.speech.id");
         assert!(!cue.active_at(99));
@@ -313,16 +322,26 @@ program = {{ enabled = false, encoder = {{ codec = "hevc" }} }}
 source = "speech"
 language = "id"
 size = 42.0
+line_height = 1.8
+wrap_width = 480
 background = "#112233cc"
 "##
             .trim_start(),
         )
         .unwrap();
         assert_eq!(source.data_key(), "caption.speech.id");
+        assert_eq!(source.style.max_font_size, 42.0);
         let text = source.text_source();
         assert_eq!(text.data.as_deref(), Some("caption.speech.id"));
         assert_eq!(text.size, 42.0);
+        assert_eq!(text.wrap_width, None);
+        assert_eq!(text.line_height, 1.0);
         assert_eq!(text.background.unwrap().0, "#112233cc");
+        let serialized = serde_json::to_value(&source).unwrap();
+        assert!(serialized.get("max_font_size").is_some(), "{serialized}");
+        assert!(serialized.get("size").is_none(), "{serialized}");
+        assert!(serialized.get("line_height").is_none(), "{serialized}");
+        assert!(serialized.get("wrap_width").is_none(), "{serialized}");
         assert!(text.text.is_none());
     }
 
@@ -372,7 +391,7 @@ background = "#112233cc"
         );
 
         let unavailable = subtitle_setup(
-            "[sources.subtitles]\ntarget_language = \"none\"",
+            "source_language = \"en\"\n[sources.subtitles]\ntarget_language = \"none\"",
             "source = \"speech\"\nlanguage = \"id\"",
         );
         let issues = unavailable.validate();
@@ -420,8 +439,12 @@ program = { enabled = false, encoder = { codec = "hevc" } }
             panic!("speech source");
         };
         let subtitles = speech.subtitles_settings().expect("subtitles settings");
-        assert!(subtitles.embed_container && subtitles.embed_file);
-        assert_eq!(subtitles.source_language, SubtitlesLanguage::Indonesian);
+        assert!(
+            subtitles.embed_stream_container
+                && subtitles.embed_record_container
+                && subtitles.embed_file
+        );
+        assert_eq!(subtitles.source_language, crate::SpeechLanguage::Indonesian);
         assert_eq!(
             subtitles.target_language,
             crate::SubtitlesTargetLanguage::English
@@ -543,6 +566,63 @@ program = { enabled = false, encoder = { codec = "hevc" } }
     }
 
     #[test]
+    fn speech_languages_autodetect_and_separate_container_embed_flags_round_trip() {
+        let setup = crate::Setup::from_toml(
+            r#"
+version = 1
+name = "t"
+canvas = { width = 1280, height = 720, fps = 30 }
+[[sources]]
+id = "mic"
+kind = "tone"
+[[sources]]
+id = "speech"
+kind = "speech"
+source = "mic"
+source_language = "auto"
+[sources.subtitles]
+target_language = "id"
+embed_stream_container = true
+embed_record_container = false
+embed_file = true
+[sources.dubbing]
+target_language = "en"
+[recording]
+folder = "."
+program = { enabled = false, encoder = { codec = "hevc" } }
+"#,
+        )
+        .unwrap();
+        assert!(setup.validate().is_empty(), "{:?}", setup.validate());
+        let crate::SourceKind::Speech(speech) = &setup.sources[1].kind else {
+            panic!("speech");
+        };
+        assert_eq!(speech.source_language, crate::SpeechLanguage::Auto);
+        assert_eq!(speech.source_language.code(), "auto");
+        assert_eq!(speech.source_language.language(), None);
+        let subtitles = speech.subtitles_settings().unwrap();
+        assert!(subtitles.embed_stream_container);
+        assert!(!subtitles.embed_record_container);
+        assert!(subtitles.embed_file);
+        assert_eq!(subtitles.source_language, crate::SpeechLanguage::Auto);
+        let value = serde_json::to_value(speech).unwrap();
+        assert_eq!(value["source_language"], "auto");
+        assert_eq!(value["subtitles"]["embed_stream_container"], true);
+        assert_eq!(value["subtitles"]["embed_record_container"], false);
+        assert!(value["subtitles"].get("embed_container").is_none());
+        let round_trip: crate::SpeechSource = serde_json::from_value(value).unwrap();
+        assert_eq!(&round_trip, speech);
+        assert_eq!(
+            crate::SpeechLanguage::default(),
+            crate::SpeechLanguage::Auto
+        );
+        assert_eq!(
+            crate::SubtitlesLanguage::parse_code("id"),
+            Some(crate::SubtitlesLanguage::Indonesian)
+        );
+    }
+
+    #[test]
     fn speaker_slots_select_caption_keys_and_validate() {
         let cue = SubtitleCue {
             source: "speech".into(),
@@ -553,6 +633,8 @@ program = { enabled = false, encoder = { codec = "hevc" } }
             end_ms: 500,
             text: "Hello".into(),
             state: SubtitleCueState::Final,
+            delay_ms: 0,
+            translated: false,
         };
         assert_eq!(cue.data_key(), "caption.speech.s2.en");
         let source: crate::SubtitlesSource =

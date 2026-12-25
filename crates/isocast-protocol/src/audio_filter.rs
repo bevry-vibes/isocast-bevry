@@ -635,17 +635,22 @@ pub struct Subtitles {
     /// Intelligence, slower but cleaner).
     #[serde(default)]
     pub translator_backend: SubtitlesTranslator,
-    /// Spoken language in this source's sound: `en` (default) or `id`.
+    /// Spoken language in this source's sound: `auto` (default; detect it),
+    /// `en`, or `id`.
     #[serde(default)]
-    pub source_language: SubtitlesLanguage,
+    pub source_language: SpeechLanguage,
     /// Language the captions are translated into: `id` (default), `en`, or
     /// `none` to show only the original-language captions without a translator backend.
     #[serde(default = "subtitles_target_language")]
     pub target_language: SubtitlesTargetLanguage,
-    /// Embed subtitle cues in the recording container and stream where
-    /// the protocol or container supports a timed-text track.
+    /// Embed subtitle cues in the streaming container where the protocol
+    /// or stream supports a timed-text track.
     #[serde(default)]
-    pub embed_container: bool,
+    pub embed_stream_container: bool,
+    /// Embed subtitle cues in the recording container where the container
+    /// supports a timed-text track (MOV/MP4 recordings).
+    #[serde(default)]
+    pub embed_record_container: bool,
     /// Write a subtitle sidecar file (for example `.srt`) alongside
     /// each recording file.
     #[serde(default)]
@@ -675,9 +680,10 @@ pub struct Dubbing {
     /// Translation engine: `opus` (default) or `foundation`.
     #[serde(default)]
     pub translator_backend: SubtitlesTranslator,
-    /// Spoken language in this source's sound: `en` (default) or `id`.
+    /// Spoken language in this source's sound: `auto` (default; detect it),
+    /// `en`, or `id`.
     #[serde(default)]
-    pub source_language: SubtitlesLanguage,
+    pub source_language: SpeechLanguage,
     /// Language the dub speaks: `id` (default) or `en`.
     #[serde(default = "dubbing_target_language")]
     pub target_language: SubtitlesLanguage,
@@ -785,6 +791,60 @@ impl SubtitlesLanguage {
             Self::Indonesian => "id",
         }
     }
+
+    /// Parse a recognized language code (including the aliases Whisper uses).
+    pub fn parse_code(code: &str) -> Option<Self> {
+        let code = code.trim().to_ascii_lowercase();
+        match code.as_str() {
+            "en" | "eng" | "english" => Some(Self::English),
+            "id" | "ind" | "indonesian" => Some(Self::Indonesian),
+            _ => None,
+        }
+    }
+}
+
+/// Spoken language setting for a speech source, including automatic
+/// detection from the audio.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechLanguage {
+    /// Detect the spoken language from the audio (multilingual model).
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "id")]
+    Indonesian,
+}
+
+impl SpeechLanguage {
+    /// The stored language code, including `auto`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::English => "en",
+            Self::Indonesian => "id",
+        }
+    }
+
+    /// The explicit language, or none when detection decides per utterance.
+    pub fn language(self) -> Option<SubtitlesLanguage> {
+        match self {
+            Self::Auto => None,
+            Self::English => Some(SubtitlesLanguage::English),
+            Self::Indonesian => Some(SubtitlesLanguage::Indonesian),
+        }
+    }
+}
+
+impl From<SubtitlesLanguage> for SpeechLanguage {
+    fn from(language: SubtitlesLanguage) -> Self {
+        match language {
+            SubtitlesLanguage::English => Self::English,
+            SubtitlesLanguage::Indonesian => Self::Indonesian,
+        }
+    }
 }
 
 fn subtitles_target_language() -> SubtitlesTargetLanguage {
@@ -808,9 +868,10 @@ impl Default for Subtitles {
         Self {
             asr_engine: SubtitlesAsr::Whisper,
             translator_backend: SubtitlesTranslator::Opus,
-            source_language: SubtitlesLanguage::English,
+            source_language: SpeechLanguage::English,
             target_language: SubtitlesTargetLanguage::Indonesian,
-            embed_container: false,
+            embed_stream_container: false,
+            embed_record_container: false,
             embed_file: false,
             diarize: false,
             speaker_count: 0,
@@ -845,7 +906,7 @@ impl Default for Dubbing {
         Self {
             asr_engine: SubtitlesAsr::Whisper,
             translator_backend: SubtitlesTranslator::Opus,
-            source_language: SubtitlesLanguage::English,
+            source_language: SpeechLanguage::English,
             target_language: dubbing_target_language(),
             tts_engine: DubbingTts::Arbo,
             voice: dubbing_voice(),

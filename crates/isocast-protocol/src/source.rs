@@ -763,9 +763,10 @@ pub struct CaptionStyle {
     /// A font family installed on this Mac, like "Helvetica Neue" or "Menlo".
     #[serde(default = "font")]
     pub font: String,
-    /// Font size in pixels.
-    #[serde(default = "text_size")]
-    pub size: f32,
+    /// Largest font size in pixels. The text shrinks as needed to fit the
+    /// box on one line; older setups using `size` load here.
+    #[serde(default = "text_size", alias = "size")]
+    pub max_font_size: f32,
     /// 100 (thin) to 900 (black); 400 is regular, 700 bold.
     #[serde(default = "regular")]
     pub weight: u16,
@@ -782,16 +783,9 @@ pub struct CaptionStyle {
     pub background: Option<Color>,
     #[serde(default)]
     pub align: TextAlign,
-    /// Wrap lines at this width in pixels; otherwise each line of the text
-    /// is one line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wrap_width: Option<u32>,
     /// Space around the text, in pixels.
     #[serde(default)]
     pub padding: u32,
-    /// Line spacing, as a multiple of the font size.
-    #[serde(default = "line_height")]
-    pub line_height: f32,
     /// A fixed width in pixels; defaults to 960 for a subtitle textbox.
     #[serde(default = "caption_width", skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
@@ -812,7 +806,7 @@ impl Default for CaptionStyle {
     fn default() -> Self {
         Self {
             font: font(),
-            size: 36.0,
+            max_font_size: 36.0,
             weight: regular(),
             italic: false,
             color: white(),
@@ -820,9 +814,7 @@ impl Default for CaptionStyle {
             shadow: None,
             background: Some(Color("#000000b0".into())),
             align: TextAlign::Center,
-            wrap_width: None,
             padding: 12,
-            line_height: line_height(),
             width: Some(960),
             height: Some(120),
         }
@@ -837,7 +829,7 @@ impl CaptionStyle {
             data,
             countdown_seconds: None,
             font: self.font.clone(),
-            size: self.size,
+            size: self.max_font_size,
             weight: self.weight,
             italic: self.italic,
             color: self.color.clone(),
@@ -845,9 +837,9 @@ impl CaptionStyle {
             shadow: self.shadow.clone(),
             background: self.background.clone(),
             align: self.align,
-            wrap_width: self.wrap_width,
+            wrap_width: None,
             padding: self.padding,
-            line_height: self.line_height,
+            line_height: 1.0,
             width: self.width,
             height: self.height,
         }
@@ -945,9 +937,10 @@ pub struct SpeechSource {
     /// Intelligence, slower but cleaner).
     #[serde(default)]
     pub translator_backend: crate::SubtitlesTranslator,
-    /// Spoken language in the audio source: `en` (default) or `id`.
+    /// Spoken language in the audio source: `auto` (default; detect it),
+    /// `en`, or `id`.
     #[serde(default)]
-    pub source_language: crate::SubtitlesLanguage,
+    pub source_language: crate::SpeechLanguage,
     /// Identify speakers on a shared microphone with ECAPA embeddings and
     /// publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`).
     #[serde(default)]
@@ -977,7 +970,7 @@ impl Default for SpeechSource {
             source: String::new(),
             asr_engine: crate::SubtitlesAsr::default(),
             translator_backend: crate::SubtitlesTranslator::default(),
-            source_language: crate::SubtitlesLanguage::default(),
+            source_language: crate::SpeechLanguage::default(),
             diarize: false,
             speaker_count: 0,
             diarizer_threshold: speech_diarizer_threshold(),
@@ -988,21 +981,52 @@ impl Default for SpeechSource {
 }
 
 /// Caption output settings of an Audio Subtitles & Dubbing source.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct SubtitlesOptions {
     /// Language the captions are translated into: `id` (default), `en`, or
     /// `none` to show only the original-language captions without a
     /// translator backend.
     #[serde(default = "speech_subtitles_target")]
     pub target_language: crate::SubtitlesTargetLanguage,
-    /// Embed subtitle cues in the recording container and stream where the
-    /// protocol or container supports a timed-text track.
+    /// Embed subtitle cues in the streaming container where the protocol or
+    /// stream supports a timed-text track.
     #[serde(default)]
-    pub embed_container: bool,
-    /// Write a subtitle sidecar file (for example `.srt`) alongside each
+    pub embed_stream_container: bool,
+    /// Embed subtitle cues in the recording container where the protocol or
+    /// container supports a timed-text track (MOV/MP4 recordings).
+    #[serde(default)]
+    pub embed_record_container: bool,
+    /// Write subtitle sidecar files (for example `.srt`) alongside each
     /// recording file.
     #[serde(default)]
     pub embed_file: bool,
+}
+
+impl<'de> Deserialize<'de> for SubtitlesOptions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default = "speech_subtitles_target")]
+            target_language: crate::SubtitlesTargetLanguage,
+            #[serde(default)]
+            embed_stream_container: bool,
+            #[serde(default)]
+            embed_record_container: bool,
+            #[serde(default)]
+            embed_file: bool,
+            /// Older setups had one switch for both stream and recording.
+            #[serde(default)]
+            embed_container: Option<bool>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let legacy = raw.embed_container.unwrap_or(false);
+        Ok(Self {
+            target_language: raw.target_language,
+            embed_stream_container: raw.embed_stream_container || legacy,
+            embed_record_container: raw.embed_record_container || legacy,
+            embed_file: raw.embed_file,
+        })
+    }
 }
 
 fn speech_subtitles_target() -> crate::SubtitlesTargetLanguage {
@@ -1013,7 +1037,8 @@ impl Default for SubtitlesOptions {
     fn default() -> Self {
         Self {
             target_language: speech_subtitles_target(),
-            embed_container: false,
+            embed_stream_container: false,
+            embed_record_container: false,
             embed_file: false,
         }
     }
@@ -1083,7 +1108,8 @@ impl SpeechSource {
             translator_backend: self.translator_backend,
             source_language: self.source_language,
             target_language: output.target_language,
-            embed_container: output.embed_container,
+            embed_stream_container: output.embed_stream_container,
+            embed_record_container: output.embed_record_container,
             embed_file: output.embed_file,
             diarize: self.diarize,
             speaker_count: self.speaker_count,

@@ -27,6 +27,8 @@ typedef int (*whisper_full_n_segments_fn)(struct whisper_context *);
 typedef const char *(*whisper_full_get_segment_text_fn)(struct whisper_context *, int);
 typedef int64_t (*whisper_full_get_segment_t0_fn)(struct whisper_context *, int);
 typedef int64_t (*whisper_full_get_segment_t1_fn)(struct whisper_context *, int);
+typedef int (*whisper_full_lang_id_fn)(struct whisper_context *);
+typedef const char *(*whisper_lang_str_fn)(int);
 
 struct isocast_whisper {
     struct whisper_context *ctx;
@@ -52,6 +54,8 @@ static struct {
     whisper_full_get_segment_text_fn full_get_segment_text;
     whisper_full_get_segment_t0_fn full_get_segment_t0;
     whisper_full_get_segment_t1_fn full_get_segment_t1;
+    whisper_full_lang_id_fn full_lang_id;
+    whisper_lang_str_fn lang_str;
 } api;
 
 static pthread_once_t api_once = PTHREAD_ONCE_INIT;
@@ -205,6 +209,8 @@ static void load_api(void) {
         (whisper_full_get_segment_t0_fn) dlsym(lib, "whisper_full_get_segment_t0");
     api.full_get_segment_t1 =
         (whisper_full_get_segment_t1_fn) dlsym(lib, "whisper_full_get_segment_t1");
+    api.full_lang_id = (whisper_full_lang_id_fn) dlsym(lib, "whisper_full_lang_id");
+    api.lang_str = (whisper_lang_str_fn) dlsym(lib, "whisper_lang_str");
     api.ok = api.context_default_params && api.init_from_file && api.free_ctx
         && api.full_default_params && api.full && api.full_n_segments
         && api.full_get_segment_text && api.full_get_segment_t0 && api.full_get_segment_t1;
@@ -253,10 +259,15 @@ int isocast_whisper_transcribe(
     int translate,
     int threads,
     struct isocast_whisper_segment **out_segments,
-    int *out_count
+    int *out_count,
+    char *out_language,
+    int out_language_size
 ) {
     *out_segments = NULL;
     *out_count = 0;
+    if (out_language && out_language_size > 0) {
+        out_language[0] = '\0';
+    }
     if (!api.ok || !raw || !samples || n_samples <= 0) {
         return -1;
     }
@@ -280,6 +291,12 @@ int isocast_whisper_transcribe(
     int rc = api.full(handle->ctx, params, samples, n_samples);
     if (rc != 0) {
         return rc;
+    }
+    if (out_language && out_language_size > 0 && api.full_lang_id && api.lang_str) {
+        const char *code = api.lang_str(api.full_lang_id(handle->ctx));
+        if (code && code[0]) {
+            snprintf(out_language, (size_t) out_language_size, "%s", code);
+        }
     }
     int count = api.full_n_segments(handle->ctx);
     if (count <= 0) {

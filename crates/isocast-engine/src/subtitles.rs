@@ -20,7 +20,7 @@ struct Pipeline {
     pipeline: String,
     languages: Vec<SubtitlesLanguage>,
     embed_file: bool,
-    embed_container: bool,
+    embed_record_container: bool,
 }
 
 impl Pipeline {
@@ -38,10 +38,13 @@ fn pipelines(setup: &Setup) -> Vec<Pipeline> {
         let Some(settings) = speech.subtitles_settings() else {
             continue;
         };
-        if !settings.embed_file && !settings.embed_container {
+        if !settings.embed_file && !settings.embed_record_container {
             continue;
         }
-        let mut languages = vec![settings.source_language];
+        let mut languages: Vec<SubtitlesLanguage> = match settings.source_language.language() {
+            Some(language) => vec![language],
+            None => vec![SubtitlesLanguage::English, SubtitlesLanguage::Indonesian],
+        };
         let target = match settings.target_language {
             SubtitlesTargetLanguage::None => None,
             SubtitlesTargetLanguage::English => Some(SubtitlesLanguage::English),
@@ -57,7 +60,7 @@ fn pipelines(setup: &Setup) -> Vec<Pipeline> {
             pipeline: source.id.clone(),
             languages,
             embed_file: settings.embed_file,
-            embed_container: settings.embed_container,
+            embed_record_container: settings.embed_record_container,
         });
     }
     out
@@ -218,7 +221,7 @@ fn supports_timed_text(path: &Path) -> bool {
 
 /// Write every enabled `subtitles` filter output for each finished file of
 /// `manifest`: SRT sidecars when `embed_file` is set and a tx3g timed-text
-/// track inside MOV/MP4 movies when `embed_container` is set.
+/// track inside MOV/MP4 movies when `embed_record_container` is set.
 pub fn write_outputs(
     folder: &Path,
     manifest: &SessionManifest,
@@ -284,7 +287,7 @@ pub fn write_outputs(
         let container_pipelines: Vec<&Pipeline> = matching
             .iter()
             .copied()
-            .filter(|pipeline| pipeline.embed_container)
+            .filter(|pipeline| pipeline.embed_record_container)
             .collect();
         let container_languages = languages_of(&container_pipelines);
         if container_languages.is_empty() {
@@ -348,7 +351,7 @@ mod tests {
     use isocast_protocol::manifest::{MANIFEST_VERSION, ManifestFile, SessionStatus};
     use isocast_protocol::{SubtitleCue, SubtitleCueState};
 
-    fn setup(target: &str, embed_file: bool, embed_container: bool) -> Setup {
+    fn setup(target: &str, embed_file: bool, embed_record_container: bool) -> Setup {
         let mut setup = Setup::from_toml(
             r##"
 version = 1
@@ -370,7 +373,7 @@ source_language = "en"
 [sources.subtitles]
 target_language = "id"
 embed_file = false
-embed_container = false
+embed_record_container = false
 [[scenes]]
 id = "main"
 items = []
@@ -391,7 +394,7 @@ encoder = { codec = "h264", quality = 70 }
                 _ => SubtitlesTargetLanguage::Indonesian,
             };
             settings.embed_file = embed_file;
-            settings.embed_container = embed_container;
+            settings.embed_record_container = embed_record_container;
         }
         setup
     }
@@ -448,6 +451,8 @@ encoder = { codec = "h264", quality = 70 }
             end_ms,
             text: text.into(),
             state: SubtitleCueState::Final,
+            delay_ms: 0,
+            translated: false,
         }
     }
 
@@ -504,7 +509,7 @@ encoder = { codec = "h264", quality = 70 }
     }
 
     #[test]
-    fn embed_container_adds_timed_text_tracks_to_a_finished_movie() {
+    fn embed_record_container_adds_timed_text_tracks_to_a_finished_movie() {
         use isocast_mux::mp4::{FragmentTrack, Track, TrackKind, Writer, aac_sample_entry};
         use isocast_protocol::Container;
         use std::time::SystemTime;

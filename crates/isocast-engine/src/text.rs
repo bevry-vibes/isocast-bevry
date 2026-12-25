@@ -234,6 +234,71 @@ pub(crate) fn render(settings: &TextSource, text: &str) -> Picture {
     render_checked(settings, text).picture
 }
 
+/// Render a subtitle on one line, shrinking the font from `settings.size`
+/// (its maximum) as needed so the whole line and its outline, shadow and
+/// padding fit inside `settings.width` x `settings.height`. No wrapping or
+/// line-height setting applies.
+pub(crate) fn render_subtitle_checked(settings: &TextSource, text: &str) -> Rendered {
+    let mut fitted = settings.clone();
+    fitted.wrap_width = None;
+    fitted.line_height = 1.0;
+    fitted.size = fitted_subtitle_size(&fitted, text);
+    render_checked(&fitted, text)
+}
+
+#[cfg(test)]
+pub(crate) fn render_subtitle(settings: &TextSource, text: &str) -> Picture {
+    render_subtitle_checked(settings, text).picture
+}
+
+/// The font size a single-line subtitle draws at: at most `settings.size`,
+/// smaller when its shaped width or height (plus padding, outline and
+/// shadow) would exceed the fixed box.
+fn fitted_subtitle_size(settings: &TextSource, text: &str) -> f32 {
+    let max_size = if settings.size.is_finite() {
+        settings.size.clamp(1.0, 1000.0)
+    } else {
+        72.0
+    };
+    let Some((box_w, box_h)) = settings.width.zip(settings.height) else {
+        return max_size;
+    };
+    if box_w == 0 || box_h == 0 {
+        return max_size;
+    }
+    let mut fonts = FONTS.lock();
+    let (font_system, _) = fonts.get_or_insert_with(fonts_found);
+    let (text, _) = truncate_text(text);
+    let (_, shadow_x, shadow_y, _, margin) = sanitized_bounds(settings);
+    let available_w = (box_w as f32 - 2.0 * margin - shadow_x.abs()).max(0.5);
+    let available_h = (box_h as f32 - 2.0 * margin - shadow_y.abs()).max(0.5);
+    let mut probe = settings.clone();
+    probe.size = max_size;
+    probe.wrap_width = None;
+    probe.line_height = 1.0;
+    let mut buffer = buffer(font_system, &probe, text, None);
+    buffer.shape_until_scroll(font_system, false);
+    let (mut text_w, mut text_h) = (0.0f32, 0.0f32);
+    for run in buffer.layout_runs() {
+        text_w = text_w.max(run.line_w);
+        text_h = text_h.max(run.line_top + run.line_height);
+    }
+    if text_w <= available_w && text_h <= available_h {
+        return max_size;
+    }
+    let by_width = if text_w > 0.0 {
+        available_w / text_w
+    } else {
+        1.0
+    };
+    let by_height = if text_h > 0.0 {
+        available_h / text_h
+    } else {
+        1.0
+    };
+    (max_size * by_width.min(by_height).min(1.0) * 0.995).clamp(0.1, max_size)
+}
+
 /// Like [`render`], also returning any warning when the text had to be
 /// truncated, wrapped or clipped to fit within the limits.
 pub(crate) fn render_checked(settings: &TextSource, text: &str) -> Rendered {
@@ -622,6 +687,47 @@ mod tests {
 
     fn settings(size: f32) -> TextSource {
         serde_json::from_str(&format!(r#"{{"text":"hi","size":{size}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn subtitles_shrink_to_fit_their_box_on_one_line() {
+        let mut settings = settings(72.0);
+        settings.width = Some(960);
+        settings.height = Some(120);
+        settings.padding = 12;
+        settings.line_height = 1.8;
+        let long = "Let me just close the door in the background so the room stays quiet while we record this long sentence";
+        let picture = render_subtitle(&settings, long);
+        assert_eq!((picture.width, picture.height), (960, 120));
+        let small = render_subtitle(&settings, "Hi");
+        assert_eq!((small.width, small.height), (960, 120));
+        let inside = |picture: &Picture, pad: u32| {
+            let mut min_x = picture.width;
+            let mut max_x = 0;
+            let mut min_y = picture.height;
+            let mut max_y = 0;
+            for y in 0..picture.height {
+                for x in 0..picture.width {
+                    let a = picture.rgba[((y * picture.width + x) * 4 + 3) as usize];
+                    if a > 0 {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            (min_x, max_x, min_y, max_y, pad)
+        };
+        let small_box = inside(&small, 12);
+        let long_box = inside(&picture, 12);
+        assert!(small_box.1 < 960 - 12, "{small_box:?}");
+        assert!(long_box.0 >= 12 && long_box.1 < 960 - 12, "{long_box:?}");
+        assert!(long_box.2 >= 12 && long_box.3 < 120 - 12, "{long_box:?}");
+        assert!(
+            long_box.3 - long_box.2 < small_box.3 - small_box.2,
+            "long text should use a smaller font: {long_box:?} vs {small_box:?}"
+        );
     }
 
     #[test]

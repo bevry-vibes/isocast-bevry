@@ -31,7 +31,7 @@ pub struct Transition {
     pub unknown: crate::UnknownFields,
 }
 
-crate::fields::keep_unknown_fields!(Transition, kind, TransitionKind);
+crate::fields::keep_unknown_fields!(Transition, kind, TransitionKind, |_, _| {});
 
 /// The longest a transition may take.
 pub const MAX_TRANSITION_MS: u32 = 10_000;

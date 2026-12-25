@@ -1472,9 +1472,15 @@ fn open_native<P: Platform>(
                 timeline,
                 setup.canvas.fps,
             ),
-            (None, Some(key)) => {
-                text_data(platform, settings, key, data, timeline, setup.canvas.fps)
-            }
+            (None, Some(key)) => text_data(
+                platform,
+                settings,
+                key,
+                data,
+                timeline,
+                setup.canvas.fps,
+                false,
+            ),
             (None, None) => {
                 let rendered =
                     text::render_checked(settings, settings.text.as_deref().unwrap_or(""));
@@ -1492,6 +1498,7 @@ fn open_native<P: Platform>(
                 data,
                 timeline,
                 setup.canvas.fps,
+                true,
             )
         }
         SourceKind::Tone(tone) => Ok(tone_generator(platform, id, tone, timeline)),
@@ -2672,9 +2679,17 @@ fn text_data<P: Platform>(
     data: &Arc<DataStore>,
     timeline: &Arc<Timeline>,
     fps: u32,
+    fit_subtitle: bool,
 ) -> Result<Opened<P>> {
+    let draw = move |settings: &TextSource, text: &str| {
+        if fit_subtitle {
+            text::render_subtitle_checked(settings, text)
+        } else {
+            text::render_checked(settings, text)
+        }
+    };
     let first_text = data.text(key);
-    let first_rendered = text::render_checked(settings, &first_text);
+    let first_rendered = draw(settings, &first_text);
     let first = first_rendered.picture;
     let warning = Arc::new(Mutex::new(first_rendered.warning));
     let (width, height) = (first.width, first.height);
@@ -2731,7 +2746,7 @@ fn text_data<P: Platform>(
                 if text == shown {
                     continue;
                 }
-                let rendered = text::render_checked(&settings, &text);
+                let rendered = draw(&settings, &text);
                 *warning.lock() = rendered.warning;
                 let picture = rendered.picture;
                 if (picture.width, picture.height) != size {

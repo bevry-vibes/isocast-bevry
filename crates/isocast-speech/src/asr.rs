@@ -21,6 +21,8 @@ pub struct TranscriptSegment {
 pub struct Transcript {
     pub segments: Vec<TranscriptSegment>,
     pub elapsed_ms: f64,
+    /// Language code Whisper detected or was given, when known.
+    pub language: Option<String>,
 }
 
 impl Transcript {
@@ -116,6 +118,8 @@ mod native {
             threads: c_int,
             out_segments: *mut *mut RawSegment,
             out_count: *mut c_int,
+            out_language: *mut c_char,
+            out_language_size: c_int,
         ) -> c_int;
         fn isocast_whisper_free_segments(segments: *mut RawSegment, count: c_int);
     }
@@ -145,9 +149,9 @@ mod native {
             language: &str,
             translate: bool,
             threads: usize,
-        ) -> Result<Vec<TranscriptSegment>> {
+        ) -> Result<(Vec<TranscriptSegment>, Option<String>)> {
             if pcm16k.is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), None));
             }
             let language = if language.trim().is_empty() {
                 None
@@ -158,6 +162,7 @@ mod native {
                 .map_err(|_| anyhow!("utterance is too long for whisper.cpp"))?;
             let mut segments: *mut RawSegment = std::ptr::null_mut();
             let mut count: c_int = 0;
+            let mut lang_buf = [0u8; 16];
             let rc = unsafe {
                 isocast_whisper_transcribe(
                     self.raw,
@@ -168,6 +173,8 @@ mod native {
                     c_int::try_from(threads.max(1)).unwrap_or(4),
                     &mut segments,
                     &mut count,
+                    lang_buf.as_mut_ptr().cast(),
+                    lang_buf.len() as c_int,
                 )
             };
             if rc != 0 {
@@ -194,7 +201,16 @@ mod native {
             if !segments.is_null() {
                 unsafe { isocast_whisper_free_segments(segments, count) };
             }
-            Ok(out)
+            let detected = if lang_buf[0] == 0 {
+                None
+            } else {
+                Some(
+                    unsafe { CStr::from_ptr(lang_buf.as_ptr().cast()) }
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            };
+            Ok((out, detected))
         }
     }
 
@@ -223,7 +239,7 @@ impl WhisperContext {
         _language: &str,
         _translate: bool,
         _threads: usize,
-    ) -> Result<Vec<TranscriptSegment>> {
+    ) -> Result<(Vec<TranscriptSegment>, Option<String>)> {
         bail!("whisper.cpp is not linked into this build")
     }
 }
@@ -276,10 +292,11 @@ impl WhisperAsr {
         let context = guard
             .as_mut()
             .ok_or_else(|| anyhow!("Whisper is not loaded"))?;
-        let segments = context.transcribe(pcm16k, language, translate, self.threads)?;
+        let (segments, detected) = context.transcribe(pcm16k, language, translate, self.threads)?;
         Ok(Transcript {
             segments,
             elapsed_ms: began.elapsed().as_secs_f64() * 1000.0,
+            language: detected,
         })
     }
 

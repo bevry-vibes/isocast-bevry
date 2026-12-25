@@ -10,9 +10,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use isocast_protocol::{
-    Dubbing, DubbingTts, Setup, SourceKind, SpeechPipelineStatus, SpeechStatus, SubtitleCue,
-    SubtitleCueState, Subtitles, SubtitlesAsr, SubtitlesLanguage, SubtitlesTargetLanguage,
-    SubtitlesTranslator,
+    Dubbing, DubbingTts, Setup, SourceKind, SpeechLanguage, SpeechPipelineStatus, SpeechStatus,
+    SubtitleCue, SubtitleCueState, Subtitles, SubtitlesAsr, SubtitlesLanguage,
+    SubtitlesTargetLanguage, SubtitlesTranslator,
 };
 use isocast_speech::{
     ArboTts, ArboVoice, Direction, EcapaEmbedder, EnergyVad, ModelRegistry, OnlineDiarizer, OpusMt,
@@ -159,6 +159,7 @@ impl CueStore {
             state.revision = state.revision.wrapping_add(1);
         }
         self.refresh(now_ms);
+        self.write_dock();
         self.wake.notify_all();
     }
 
@@ -174,6 +175,7 @@ impl CueStore {
             state.revision = state.revision.wrapping_add(1);
         }
         self.refresh(now_ms);
+        self.write_dock();
         self.wake.notify_all();
     }
 
@@ -190,6 +192,7 @@ impl CueStore {
             state.revision = state.revision.wrapping_add(1);
         }
         self.refresh(now_ms);
+        self.write_dock();
         self.wake.notify_all();
     }
 
@@ -324,6 +327,93 @@ impl CueStore {
             let _ = self.data.set(changed, None);
         }
         wait
+    }
+
+    /// Publish the dock's overall subtitle history and delay statistics for
+    /// clients polling `speech.dock.*` from the data store.
+    fn write_dock(&self) {
+        const MAX_LINES: usize = 80;
+        let state = self.state.lock();
+        let mut original: Vec<SubtitleCue> = Vec::new();
+        let mut translated: Vec<SubtitleCue> = Vec::new();
+        let (mut total, mut finals, mut partials, mut delay_sum, mut max_delay) =
+            (0u64, 0u64, 0u64, 0u64, 0u64);
+        for list in state.cues.values() {
+            for cue in list {
+                if cue.text.trim().is_empty() {
+                    continue;
+                }
+                total += 1;
+                match cue.state {
+                    SubtitleCueState::Final => finals += 1,
+                    SubtitleCueState::Partial => partials += 1,
+                }
+                delay_sum = delay_sum.saturating_add(cue.delay_ms);
+                max_delay = max_delay.max(cue.delay_ms);
+                if cue.translated {
+                    translated.push(cue.clone());
+                } else {
+                    original.push(cue.clone());
+                }
+            }
+        }
+        let key = |cue: &SubtitleCue| {
+            (
+                cue.start_ms,
+                cue.source.clone(),
+                cue.language.code(),
+                cue.speaker,
+            )
+        };
+        original.sort_by_key(key);
+        translated.sort_by_key(key);
+        if original.len() > MAX_LINES {
+            original.drain(..original.len() - MAX_LINES);
+        }
+        if translated.len() > MAX_LINES {
+            translated.drain(..translated.len() - MAX_LINES);
+        }
+        let lines = |cues: Vec<SubtitleCue>| -> Value {
+            Value::Array(
+                cues.into_iter()
+                    .map(|cue| {
+                        json!({
+                            "source": cue.source,
+                            "language": cue.language.code(),
+                            "speaker": cue.speaker,
+                            "time_ms": cue.start_ms,
+                            "start_ms": cue.start_ms,
+                            "end_ms": cue.end_ms,
+                            "delay_ms": cue.delay_ms,
+                            "text": cue.text,
+                            "state": cue.state,
+                        })
+                    })
+                    .collect(),
+            )
+        };
+        let stats = json!({
+            "total": total,
+            "finals": finals,
+            "partials": partials,
+            "average_delay_ms": delay_sum.checked_div(total).unwrap_or(0),
+            "max_delay_ms": max_delay,
+            "original_lines": original.len(),
+            "translated_lines": translated.len(),
+        });
+        drop(state);
+        let mut values = BTreeMap::new();
+        values.insert("speech.dock.original".to_string(), lines(original));
+        values.insert("speech.dock.translated".to_string(), lines(translated));
+        values.insert("speech.dock.stats".to_string(), stats);
+        let _ = self.data.set(values, None);
+    }
+
+    /// Publish dubbing synthesis statistics for the dock's third pane.
+    pub fn publish_dubbing_stats(&self, stats: Value) {
+        let mut values = BTreeMap::new();
+        values.insert("speech.dock.dubbing".to_string(), stats);
+        let _ = self.data.set(values, None);
     }
 
     /// The active cue for a data key, if any.
@@ -464,11 +554,23 @@ fn worker_configs(setup: &Setup) -> Vec<WorkerConfig> {
     }
     grouped.into_values().collect()
 }
-fn whisper_model_id(language: SubtitlesLanguage) -> &'static str {
+fn whisper_model_id(language: SpeechLanguage) -> &'static str {
     match language {
-        SubtitlesLanguage::English => "whisper-small-en",
-        SubtitlesLanguage::Indonesian => "whisper-small",
+        SpeechLanguage::English => "whisper-small-en",
+        SpeechLanguage::Indonesian | SpeechLanguage::Auto => "whisper-small",
     }
+}
+
+#[derive(Default)]
+struct DubbingDock {
+    clips: u64,
+    audio_ms: u64,
+    synth_ms: u64,
+    last_synth_ms: Option<u64>,
+    last_delay_ms: Option<u64>,
+    last_target: String,
+    last_voice: String,
+    last_engine: String,
 }
 
 struct Shared {
@@ -480,10 +582,43 @@ struct Shared {
     tts: Mutex<Option<(ArboVoice, Arc<Mutex<ArboTts>>)>>,
     ecapa: Mutex<Option<Arc<Mutex<EcapaEmbedder>>>>,
     dub: Arc<crate::dub::DubBus>,
+    dubbing: Mutex<DubbingDock>,
     warnings: Mutex<Vec<String>>,
 }
 
 impl Shared {
+    fn record_dub(
+        &self,
+        engine: &str,
+        target: &str,
+        voice: &str,
+        synth_ms: u64,
+        audio_ms: u64,
+        delay_ms: u64,
+    ) {
+        let mut dubs = self.dubbing.lock();
+        dubs.clips += 1;
+        dubs.audio_ms = dubs.audio_ms.saturating_add(audio_ms);
+        dubs.synth_ms = dubs.synth_ms.saturating_add(synth_ms);
+        dubs.last_synth_ms = Some(synth_ms);
+        dubs.last_delay_ms = Some(delay_ms);
+        dubs.last_target = target.to_owned();
+        dubs.last_voice = voice.to_owned();
+        dubs.last_engine = engine.to_owned();
+        let values = json!({
+            "clips": dubs.clips,
+            "audio_ms": dubs.audio_ms,
+            "average_synthesis_ms": dubs.synth_ms.checked_div(dubs.clips).unwrap_or(0),
+            "last_synthesis_ms": dubs.last_synth_ms,
+            "last_delay_ms": dubs.last_delay_ms,
+            "last_target_language": dubs.last_target,
+            "last_voice": dubs.last_voice,
+            "last_engine": dubs.last_engine,
+        });
+        drop(dubs);
+        self.cues.publish_dubbing_stats(values);
+    }
+
     fn warn(&self, message: String) {
         let mut warnings = self.warnings.lock();
         if !warnings.contains(&message) {
@@ -501,7 +636,7 @@ impl Shared {
         }
     }
 
-    fn asr(&self, language: SubtitlesLanguage) -> Arc<WhisperAsr> {
+    fn asr(&self, language: SpeechLanguage) -> Arc<WhisperAsr> {
         let model_id = whisper_model_id(language);
         let path = ModelRegistry::spec(model_id)
             .map(|spec| self.registry.path(spec))
@@ -612,9 +747,15 @@ fn parse_desert_ant_transcript(value: &Value, elapsed_ms: f64) -> Transcript {
             });
         }
     }
+    let language = value
+        .get("language")
+        .or_else(|| value.get("detected_language"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     Transcript {
         segments,
         elapsed_ms,
+        language,
     }
 }
 
@@ -659,6 +800,7 @@ impl SpeechRuntime {
                 tts: Mutex::new(None),
                 ecapa: Mutex::new(None),
                 dub,
+                dubbing: Mutex::new(DubbingDock::default()),
                 warnings: Mutex::new(Vec::new()),
             }),
             workers: Mutex::new(HashMap::new()),
@@ -782,8 +924,10 @@ impl SpeechRuntime {
                         config.source, pipeline.pipeline
                     ));
                 }
-                let translates = target_language(pipeline.settings.target_language)
-                    .is_some_and(|target| target != pipeline.settings.source_language);
+                let translates =
+                    target_language(pipeline.settings.target_language).is_some_and(|target| {
+                        pipeline.settings.source_language.language() != Some(target)
+                    });
                 if translates
                     && pipeline.settings.translator_backend == SubtitlesTranslator::Foundation
                 {
@@ -808,8 +952,8 @@ impl SpeechRuntime {
                         config.source, pipeline.pipeline
                     ));
                 }
-                let translates =
-                    pipeline.settings.target_language != pipeline.settings.source_language;
+                let translates = pipeline.settings.source_language.language()
+                    != Some(pipeline.settings.target_language);
                 if translates
                     && pipeline.settings.translator_backend == SubtitlesTranslator::Foundation
                 {
@@ -894,15 +1038,16 @@ impl SpeechRuntime {
                     models.push("ecapa-voxceleb".to_string());
                 }
                 if let Some(target) = target_language(pipeline.settings.target_language)
-                    && target != pipeline.settings.source_language
+                    && pipeline.settings.source_language.language() != Some(target)
                 {
-                    if translation_models_ready(
+                    if translation_models_ready_for(
                         &self.shared.registry,
                         pipeline.settings.source_language,
                         target,
                     ) {
                         detail.push_str("; translating");
-                        if let Some(prefix) = opus_prefix(pipeline.settings.source_language, target)
+                        if let Some(prefix) =
+                            opus_prefix_for(pipeline.settings.source_language, target)
                         {
                             models.push(prefix.to_string());
                         }
@@ -931,9 +1076,10 @@ impl SpeechRuntime {
                     model.as_ref().is_some_and(|m| m.installed)
                 };
                 let target = pipeline.settings.target_language;
-                let needs_translation = target != pipeline.settings.source_language;
+                let needs_translation =
+                    pipeline.settings.source_language.language() != Some(target);
                 let translation_ready = !needs_translation
-                    || translation_models_ready(
+                    || translation_models_ready_for(
                         &self.shared.registry,
                         pipeline.settings.source_language,
                         target,
@@ -983,7 +1129,7 @@ impl SpeechRuntime {
                     models.push("ecapa-voxceleb".to_string());
                 }
                 if translation_ready
-                    && let Some(prefix) = opus_prefix(pipeline.settings.source_language, target)
+                    && let Some(prefix) = opus_prefix_for(pipeline.settings.source_language, target)
                 {
                     models.push(prefix.to_string());
                 }
@@ -1033,6 +1179,37 @@ fn opus_prefix(source: SubtitlesLanguage, target: SubtitlesLanguage) -> Option<&
         (SubtitlesLanguage::Indonesian, SubtitlesLanguage::English) => Some("opus-mt-id-en"),
         _ => None,
     }
+}
+
+fn opus_prefix_for(source: SpeechLanguage, target: SubtitlesLanguage) -> Option<&'static str> {
+    match source.language() {
+        Some(source) => opus_prefix(source, target),
+        None => match target {
+            SubtitlesLanguage::English => Some("opus-mt-id-en"),
+            SubtitlesLanguage::Indonesian => Some("opus-mt-en-id"),
+        },
+    }
+}
+
+fn translation_models_ready_for(
+    registry: &ModelRegistry,
+    source: SpeechLanguage,
+    target: SubtitlesLanguage,
+) -> bool {
+    let source_ready = match source.language() {
+        Some(source) => source == target || translation_models_ready(registry, source, target),
+        // Automatic detection may be the target language already, or the
+        // one other supported language, which needs its translation pair.
+        None => target == SubtitlesLanguage::English || target == SubtitlesLanguage::Indonesian,
+    };
+    source_ready
+        && opus_prefix_for(source, target).is_none_or(|prefix| {
+            ["encoder", "decoder", "tokenizer"].iter().all(|suffix| {
+                ModelRegistry::spec(&format!("{prefix}-{suffix}"))
+                    .map(|spec| registry.status(spec).installed)
+                    .unwrap_or(false)
+            })
+        })
 }
 
 fn translation_models_ready(
@@ -1269,6 +1446,13 @@ fn job_window(job: &SpeechJob, hold_ms: u64, now_ms: u64) -> (u64, u64) {
     (start, end)
 }
 
+fn resolve_spoken_language(requested: SpeechLanguage, detected: Option<&str>) -> SubtitlesLanguage {
+    requested
+        .language()
+        .or_else(|| detected.and_then(SubtitlesLanguage::parse_code))
+        .unwrap_or(SubtitlesLanguage::English)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_speech_job(
     shared: &Shared,
@@ -1284,7 +1468,7 @@ fn process_speech_job(
     let state = job.state;
     let duration = end_ms.saturating_sub(start_ms);
     let hold = speech_hold(state, duration);
-    let mut language_engines: Vec<(SubtitlesLanguage, SubtitlesAsr)> = Vec::new();
+    let mut language_engines: Vec<(SpeechLanguage, SubtitlesAsr)> = Vec::new();
     for pipeline in &config.subtitles {
         let pair = (
             pipeline.settings.source_language,
@@ -1303,27 +1487,41 @@ fn process_speech_job(
             language_engines.push(pair);
         }
     }
+    // Try automatic detection first, so explicit pipelines with the same
+    // engine can reuse its transcript instead of running ASR twice.
+    language_engines.sort_by_key(|(language, _)| u8::from(*language != SpeechLanguage::Auto));
+    let mut translations: HashMap<(SubtitlesLanguage, SubtitlesLanguage), Option<String>> =
+        HashMap::new();
+    let mut done_languages: Vec<(SubtitlesAsr, SubtitlesLanguage)> = Vec::new();
     let mut utterance_speaker: Option<Option<u8>> = None;
-    for (language, engine) in language_engines {
+    for (requested_language, engine) in language_engines {
         if state == SubtitleCueState::Partial && job.seq < latest.load(Ordering::Relaxed) {
             return;
+        }
+        if let Some(language) = requested_language.language()
+            && done_languages.contains(&(engine, language))
+        {
+            continue;
         }
         // Diarized subtitles publish only final utterances, and dubbing
         // never publishes partials.
         if state == SubtitleCueState::Partial
             && !config.subtitles.iter().any(|pipeline| {
-                pipeline.settings.source_language == language
-                    && pipeline.settings.asr_engine == engine
+                pipeline.settings.asr_engine == engine
                     && !pipeline.settings.diarize
+                    && (pipeline.settings.source_language.language().is_none()
+                        || requested_language.language().is_none()
+                        || pipeline.settings.source_language == requested_language)
             })
         {
             continue;
         }
         let transcript = match engine {
             SubtitlesAsr::Whisper | SubtitlesAsr::Trelis => {
+                let code = requested_language.language().map_or("", |lang| lang.code());
                 shared
-                    .asr(language)
-                    .transcribe(samples, language.code(), false)
+                    .asr(requested_language)
+                    .transcribe(samples, code, false)
             }
             SubtitlesAsr::DesertAnt => shared.desert_ant_transcribe(samples),
         };
@@ -1333,15 +1531,20 @@ fn process_speech_job(
                 shared.warn(format!(
                     "speech: {} ({}): {err:#}",
                     config.source,
-                    language.code()
+                    requested_language.code()
                 ));
                 continue;
             }
         };
+        let language = resolve_spoken_language(requested_language, transcript.language.as_deref());
+        if done_languages.contains(&(engine, language)) {
+            continue;
+        }
         let text = clean_transcript(&transcript.text());
         if text.is_empty() {
             continue;
         }
+        done_languages.push((engine, language));
         if state == SubtitleCueState::Partial && job.seq < latest.load(Ordering::Relaxed) {
             return;
         }
@@ -1356,44 +1559,43 @@ fn process_speech_job(
         } else {
             None
         };
-        let mut translations: HashMap<(SubtitlesLanguage, SubtitlesLanguage), Option<String>> =
-            HashMap::new();
-        let mut translate = |target: SubtitlesLanguage| -> Option<String> {
-            if target == language {
-                return Some(text.clone());
-            }
-            let key = (language, target);
-            if let Some(cached) = translations.get(&key) {
-                return cached.clone();
-            }
-            let result = match shared.translate(language.code(), target.code(), &text) {
-                Ok(translated) => {
-                    let translated = clean_transcript(&translated);
-                    if translated.is_empty() {
+        let mut translate =
+            |source: SubtitlesLanguage, target: SubtitlesLanguage, text: &str| -> Option<String> {
+                if target == source {
+                    return Some(text.to_owned());
+                }
+                let key = (source, target);
+                if let Some(cached) = translations.get(&key) {
+                    return cached.clone();
+                }
+                let result = match shared.translate(source.code(), target.code(), text) {
+                    Ok(translated) => {
+                        let translated = clean_transcript(&translated);
+                        if translated.is_empty() {
+                            shared.warn(format!(
+                                "speech: {} translation {} -> {} returned empty text",
+                                config.source,
+                                source.code(),
+                                target.code()
+                            ));
+                            None
+                        } else {
+                            Some(translated)
+                        }
+                    }
+                    Err(err) => {
                         shared.warn(format!(
-                            "speech: {} translation {} -> {} returned empty text",
+                            "speech: {} translation {} -> {}: {err:#}",
                             config.source,
-                            language.code(),
+                            source.code(),
                             target.code()
                         ));
                         None
-                    } else {
-                        Some(translated)
                     }
-                }
-                Err(err) => {
-                    shared.warn(format!(
-                        "speech: {} translation {} -> {}: {err:#}",
-                        config.source,
-                        language.code(),
-                        target.code()
-                    ));
-                    None
-                }
+                };
+                translations.insert(key, result.clone());
+                result
             };
-            translations.insert(key, result.clone());
-            result
-        };
         if state == SubtitleCueState::Final
             && let Some(slot) = speaker
         {
@@ -1419,8 +1621,12 @@ fn process_speech_job(
             }
         }
         for pipeline in &config.subtitles {
-            if pipeline.settings.source_language != language
-                || pipeline.settings.asr_engine != engine
+            if pipeline.settings.asr_engine != engine
+                || pipeline
+                    .settings
+                    .source_language
+                    .language()
+                    .is_some_and(|source| source != language)
             {
                 continue;
             }
@@ -1444,12 +1650,14 @@ fn process_speech_job(
                         end_ms: end,
                         text: text.clone(),
                         state,
+                        delay_ms: now.saturating_sub(job.start_ms),
+                        translated: false,
                     },
                     now,
                 );
                 if let Some(target) = target_language(pipeline.settings.target_language)
                     && target != language
-                    && let Some(translated) = translate(target)
+                    && let Some(translated) = translate(language, target, &text)
                 {
                     let now = shared.cues.now_ms();
                     let (start, end) = job_window(job, hold, now);
@@ -1463,6 +1671,8 @@ fn process_speech_job(
                             end_ms: end,
                             text: translated,
                             state,
+                            delay_ms: now.saturating_sub(job.start_ms),
+                            translated: true,
                         },
                         now,
                     );
@@ -1471,8 +1681,12 @@ fn process_speech_job(
         }
         if state == SubtitleCueState::Final {
             for pipeline in &config.dubbing {
-                if pipeline.settings.source_language != language
-                    || pipeline.settings.asr_engine != engine
+                if pipeline.settings.asr_engine != engine
+                    || pipeline
+                        .settings
+                        .source_language
+                        .language()
+                        .is_some_and(|source| source != language)
                 {
                     continue;
                 }
@@ -1480,7 +1694,7 @@ fn process_speech_job(
                     continue;
                 }
                 let target = pipeline.settings.target_language;
-                let Some(dub_text) = translate(target) else {
+                let Some(dub_text) = translate(language, target, &text) else {
                     continue;
                 };
                 match pipeline.settings.tts_engine {
@@ -1497,13 +1711,19 @@ fn process_speech_job(
                         };
                         match shared.arbo(voice) {
                             Ok(tts) => {
+                                let began = std::time::Instant::now();
                                 let synthesized = {
                                     let mut tts = tts.lock();
                                     tts.synthesize(&dub_text, 1.0)
                                 };
+                                let synth_ms = began.elapsed().as_millis() as u64;
                                 match synthesized {
                                     Ok(audio) if !audio.samples.is_empty() => {
                                         let start_sample = ((current_ms + 40) as i64) * 48;
+                                        let audio_ms = (audio.samples.len() as u64 * 1000) / 48_000;
+                                        let delay_ms = current_ms
+                                            .saturating_add(40)
+                                            .saturating_sub(job.start_ms);
                                         shared.dub.schedule(
                                             &crate::dub::dub_track_id(
                                                 &config.source,
@@ -1511,6 +1731,14 @@ fn process_speech_job(
                                             ),
                                             start_sample,
                                             audio.samples,
+                                        );
+                                        shared.record_dub(
+                                            "arbo",
+                                            target.code(),
+                                            &pipeline.settings.voice,
+                                            synth_ms,
+                                            audio_ms,
+                                            delay_ms,
                                         );
                                     }
                                     Ok(_) => {}
@@ -1537,13 +1765,27 @@ fn process_speech_job(
                         } else {
                             requested
                         };
-                        match isocast_speech::say_voice(&dub_text, voice) {
+                        let began = std::time::Instant::now();
+                        let spoken = isocast_speech::say_voice(&dub_text, voice);
+                        let synth_ms = began.elapsed().as_millis() as u64;
+                        match spoken {
                             Ok(samples) if !samples.is_empty() => {
                                 let start_sample = ((current_ms + 40) as i64) * 48;
+                                let audio_ms = samples.len() as u64 * 1000 / 48_000;
+                                let delay_ms =
+                                    current_ms.saturating_add(40).saturating_sub(job.start_ms);
                                 shared.dub.schedule(
                                     &crate::dub::dub_track_id(&config.source, &pipeline.pipeline),
                                     start_sample,
                                     samples,
+                                );
+                                shared.record_dub(
+                                    "say",
+                                    target.code(),
+                                    voice,
+                                    synth_ms,
+                                    audio_ms,
+                                    delay_ms,
                                 );
                             }
                             Ok(_) => {}
@@ -1584,7 +1826,65 @@ mod tests {
             end_ms,
             text: text.into(),
             state,
+            delay_ms: 0,
+            translated: false,
         }
+    }
+
+    #[test]
+    fn automatic_language_resolution_uses_transcript_detection_and_shares_models() {
+        assert_eq!(
+            resolve_spoken_language(SpeechLanguage::Auto, Some("id")),
+            SubtitlesLanguage::Indonesian
+        );
+        assert_eq!(
+            resolve_spoken_language(SpeechLanguage::Auto, Some("en")),
+            SubtitlesLanguage::English
+        );
+        assert_eq!(
+            resolve_spoken_language(SpeechLanguage::English, Some("id")),
+            SubtitlesLanguage::English
+        );
+        assert_eq!(whisper_model_id(SpeechLanguage::Auto), "whisper-small");
+        assert_eq!(
+            whisper_model_id(SpeechLanguage::English),
+            "whisper-small-en"
+        );
+    }
+
+    #[test]
+    fn cue_store_publishes_dock_transcripts_delays_and_dubbing_stats() {
+        let data = DataStore::new();
+        let cues = CueStore::new(data.clone());
+        let mut original = cue(1000, 2000, "Hello", SubtitleCueState::Final);
+        original.language = SubtitlesLanguage::English;
+        original.delay_ms = 420;
+        cues.publish(original, 1000);
+        let mut translated = cue(1000, 2000, "Halo", SubtitleCueState::Final);
+        translated.language = SubtitlesLanguage::Indonesian;
+        translated.delay_ms = 780;
+        translated.translated = true;
+        cues.publish(translated, 1000);
+        let original_dock = data
+            .get("speech.dock.original")
+            .expect("original dock data");
+        let translated_dock = data
+            .get("speech.dock.translated")
+            .expect("translated dock data");
+        assert_eq!(original_dock[0]["text"], "Hello");
+        assert_eq!(original_dock[0]["delay_ms"], 420);
+        assert_eq!(original_dock[0]["time_ms"], 1000);
+        assert_eq!(translated_dock[0]["text"], "Halo");
+        assert_eq!(translated_dock[0]["delay_ms"], 780);
+        let stats = data.get("speech.dock.stats").expect("subtitle stats");
+        assert_eq!(stats["total"], 2);
+        assert_eq!(stats["average_delay_ms"], 600);
+        assert_eq!(stats["max_delay_ms"], 780);
+        cues.publish_dubbing_stats(json!({"clips": 1, "audio_ms": 1200}));
+        assert_eq!(
+            data.get("speech.dock.dubbing").expect("dubbing stats")["clips"],
+            1
+        );
     }
 
     #[test]

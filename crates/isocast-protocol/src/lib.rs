@@ -940,7 +940,17 @@ pub struct Source {
     pub unknown: fields::UnknownFields,
 }
 
-fields::keep_unknown_fields!(Source, kind, SourceKind);
+fn clean_source_aliases(unknown: &mut fields::UnknownFields, kind: &SourceKind) {
+    // CaptionStyle reads legacy `size` as max_font_size and ignores the
+    // removed single-line interfering `line_height` / `wrap_width`.
+    if matches!(kind, SourceKind::Subtitles(_)) {
+        for legacy in ["size", "line_height", "wrap_width"] {
+            unknown.remove(legacy);
+        }
+    }
+}
+
+fields::keep_unknown_fields!(Source, kind, SourceKind, clean_source_aliases);
 
 /// The fields every source has, besides its kind's.
 const SOURCE_FIELDS: &[&str] = &[
@@ -3397,7 +3407,10 @@ impl Setup {
                 continue;
             };
             let language = subtitles_source.language;
-            let produced = language == subtitles.source_language
+            let produced = subtitles
+                .source_language
+                .language()
+                .is_none_or(|source| language == source)
                 || match subtitles.target_language {
                     SubtitlesTargetLanguage::None => false,
                     SubtitlesTargetLanguage::English => language == SubtitlesLanguage::English,
