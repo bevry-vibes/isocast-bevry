@@ -892,7 +892,7 @@ Plus one of these, chosen by its tag:
 - `kind = "shape_mask"`: [ShapeMask](#shapemask)
 - `kind = "gradient_mask"`: [GradientMask](#gradientmask)
 - `kind = "source_mask"`: [SourceMask](#sourcemask)
-- `kind = "background_removal"`: [BackgroundRemovalFilter](#backgroundremovalfilter)
+- `kind = "background_processing"`: [BackgroundProcessingFilter](#backgroundprocessingfilter)
 - `kind = "face_crop"`: [FaceCropFilter](#facecropfilter)
 - `kind = "face_avatar"`: [FaceAvatarFilter](#faceavatarfilter)
 - `kind = "floating_face"`: [FloatingFaceFilter](#floatingfacefilter)
@@ -1220,26 +1220,37 @@ One of:
 - `"cover"`: Covers the picture, keeping its shape; its overflow is cut off.
 - `"none"`: Pixel for pixel, at its own size.
 
-## BackgroundRemovalFilter
+## BackgroundProcessingFilter
 
-Background Removal: a native human matte backed by MODNet (default) or PP-HumanSeg. Older setups using `kind = "matte"` still load.
+Background Processing: native person matting backed by MODNet (default) or PP-HumanSeg, with a mode for removing or blurring the background. Older setups using `kind = "background_removal"` or `kind = "matte"` still load.
 
 | Field | Type | Description |
 |---|---|---|
 | `backend` | [BackgroundRemovalBackend](#backgroundremovalbackend) | Segmentation backend: `modnet` (default; realtime open-weight portrait matting through the ONNX Runtime helper, letterboxed 16:9 capture) or `pphumanseg` (legacy open-weight fallback through tract). Default `"modnet"`. |
+| `blur` | number | Background blur strength as a fraction of the frame width, 0.0 to 0.5 (used when mode is `blur`). Default `0.06`. |
 | `feather` | number | Half-width of the alpha edge feather around `threshold`, 0.0 to 0.5. Default `0.06`. |
 | `fps` | integer | Detections per second, 1 to 30. Default `30`. |
+| `mode` | [BackgroundProcessingMode](#backgroundprocessingmode) | How to process the background: `remove` (default) cuts the person out over transparent alpha, `blur` keeps the full frame with a blurred background behind the sharp person. Default `"remove"`. |
 | `temporal` | number | Weight of each new mask in the temporal blend, 0.05 to 1.0. Default `1.0`. |
 | `threshold` | number | Person probability threshold, 0.1 to 0.9. Higher values reject low-confidence background halo; 0.5 keeps the raw soft mask. Default `0.5`. |
 
 ## BackgroundRemovalBackend
 
-Person segmentation backend for the native Background Removal filter.
+Person segmentation backend for the native Background Processing filter.
 
 One of:
 
 - `"pphumanseg"`: PP-HumanSeg via tract, bundled and cross-platform legacy fallback.
 - `"modnet"`: MODNet photographic portrait matting via the realtime ONNX Runtime helper, with a tract fallback (Apache-2.0).
+
+## BackgroundProcessingMode
+
+What Background Processing does with the background.
+
+One of:
+
+- `"remove"`: Cut the person out over transparent alpha (default; Background Removal).
+- `"blur"`: Keep the full frame with a blurred background behind the sharp person (Background Blur).
 
 ## FaceCropFilter
 
@@ -1278,7 +1289,7 @@ Face Avatar Fallback: shows a preset avatar image while no face is found in the 
 
 ## FloatingFaceFilter
 
-Floating Face: one combined square filter with shared bounds for face detection/cropping, avatar fallback, circle crop, optional circle border and radial audio spectrum. Face detection switches on face lookup (using the Face Avatar picture as the reference so multiple Floating Faces can follow different people), face cropping, and fallback to the avatar when the face is missing. The output is always square.
+Face Video: one combined square filter with shared bounds for face detection/cropping, avatar fallback, circle crop, optional circle border and radial audio spectrum. Face detection switches on face lookup (using the Face Avatar picture as the reference so multiple Face Video sources can follow different people), face cropping, and fallback to the avatar when the face is missing. The output is always square.
 
 | Field | Type | Description |
 |---|---|---|
@@ -1298,9 +1309,10 @@ Floating Face: one combined square filter with shared bounds for face detection/
 | `face_crop` | boolean | Crop the picture to the detected face. When off, the full frame fills the circle. Default `true`. |
 | `face_detection` | boolean | Enable face detection. When off, the Face Avatar picture fills the circle. Default `true`. |
 | `face_fraction` | number | Fraction of the square output height the detected face should fill, 0.1 to 0.9. Default `0.62`. |
-| `face_lookup` | boolean | Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people. Default `false`. |
+| `face_lookup` | boolean | Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Face Video sources can follow separate people. Default `false`. |
 | `face_model` | [FaceModel](#facemodel) | Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching). Default `"builtin"`. |
 | `fallback_avatar` | boolean | Show the Face Avatar picture while no face is found (or Face Lookup finds no match). Default `true`. |
+| `fallback_hold_ms` | integer | Time without a detected face before switching to the Face Avatar, in milliseconds, 0 to 10000. Default 3000 gives a few seconds of grace so brief detector misses never flash the avatar. Default `3000`. |
 | `glow` | number | Brightness of the inner ring glow, 0.0 to 1.0. Default `0.5`. |
 | `hold_ms` | integer | Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000. Default `500`. |
 | `mode` | [FaceCropMode](#facecropmode) | How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop). Default `"sitting"`. |
@@ -1313,7 +1325,7 @@ Floating Face: one combined square filter with shared bounds for face detection/
 
 ## FaceModel
 
-Which detector/descriptor model a Floating Face filter or source uses for face detection and Face Lookup.
+Which detector/descriptor model a Face Video filter or source uses for face detection and Face Lookup.
 
 One of:
 
@@ -1952,7 +1964,7 @@ One of:
 
 ## FloatingFaceSource
 
-Floating Face source: a square derived video source that displays a floating face/avatar inside a circle with the live audio spectrum ring, using one combined pipeline over an existing video source. It has the same settings as the combined Floating Face filter plus the source it derives from.
+Face Video source: a square derived video source that displays a floating face/avatar inside a circle with the live audio spectrum ring, using one combined pipeline over an existing video source. It has the same settings as the combined Face Video filter plus the source it derives from.
 
 | Field | Type | Description |
 |---|---|---|
@@ -1972,9 +1984,10 @@ Floating Face source: a square derived video source that displays a floating fac
 | `face_crop` | boolean | Crop the picture to the detected face. When off, the full frame fills the circle. Default `true`. |
 | `face_detection` | boolean | Enable face detection. When off, the Face Avatar picture fills the circle. Default `true`. |
 | `face_fraction` | number | Fraction of the square output height the detected face should fill, 0.1 to 0.9. Default `0.62`. |
-| `face_lookup` | boolean | Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people. Default `false`. |
+| `face_lookup` | boolean | Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Face Video sources can follow separate people. Default `false`. |
 | `face_model` | [FaceModel](#facemodel) | Face detector/descriptor model: `builtin` (YuNet, default) or `desert_ant` (Desert Ant Face CLI, better Face Lookup matching). Default `"builtin"`. |
 | `fallback_avatar` | boolean | Show the Face Avatar picture while no face is found (or Face Lookup finds no match). Default `true`. |
+| `fallback_hold_ms` | integer | Time without a detected face before switching to the Face Avatar, in milliseconds, 0 to 10000. Default 3000 gives a few seconds of grace so brief detector misses never flash the avatar. Default `3000`. |
 | `glow` | number | Brightness of the inner ring glow, 0.0 to 1.0. Default `0.5`. |
 | `hold_ms` | integer | Time to hold the last face before switching to the avatar, in milliseconds, 0 to 5000. Default `500`. |
 | `mode` | [FaceCropMode](#facecropmode) | How the crop follows the face: `sitting` (default, relaxed), `standing` (responsive), or `locked` (keeps the first crop). Default `"sitting"`. |
@@ -1982,7 +1995,7 @@ Floating Face source: a square derived video source that displays a floating fac
 | `radius` | number | Circle radius as a fraction of half the square side, 0.05 to 0.95. Default `0.74`. |
 | `rotation` | number | Rotation of the first bar in degrees clockwise. Default `0.0`. |
 | `smoothing` | number | Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0. Default `0.12`. |
-| `source` (required) | string | Existing video source whose frames feed this Floating Face source. |
+| `source` (required) | string | Existing video source whose frames feed this Face Video source. |
 | `spectrum` | boolean | Draw the radial audio spectrum ring around the circle. The bars start at the circle radius and stay inside the square bounds. Default `true`. |
 | `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
 

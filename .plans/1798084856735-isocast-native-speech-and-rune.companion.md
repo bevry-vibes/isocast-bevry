@@ -1,114 +1,482 @@
-* Assisted-by: OpenCode · DeepSeek V4.1 Flash <opencode-opencodego-deepseekv41flash@local>
-* Plan: [1798084856735-isocast-native-speech-and-rune.md](1798084856735-isocast-native-speech-and-rune.md)
+# response
 
-# Companion: native speech, Rune migration, and subtitle/dubbing refinement notes
-
-## Why the current sidecar and Slint stack should be dropped
-
-- The Python sidecar duplicates engine responsibilities behind a separate CLI/HTTP panel: PCM tap via `isocast listen`, JSON toggle recipes, caption data keys, file-based `dub` patching, model/venv lifecycle, and external `whisper-server` processes.
-- It adds packaging and platform burden: Python 3.12, `uv`, torch/transformers, SpeechBrain, Trelis harness, ONNX Runtime, network-dependent model downloads, and sidecar-specific logs/work folders.
-- The engine already owns the realtime pipeline: pre-mix source audio tap, mixer/filters, data store, scene text rendering, recording/stream outputs, and native model inference patterns (YuNet/tract, MODNet). Speech belongs there.
-- The fork restored the Slint app after upstream 0.0.16 moved to Rune. That slowed migration, created two UI stacks, and meant new features (Subtitles/Dubbing) were implemented against legacy UI instead of the app upstream maintains. The correct path is Rune-only parity then deletion.
-
-## Live shared-mic routing (2026-12-24)
-
-- Protocol fields: `Subtitles` and `Dubbing` carry `diarize`, `speaker_count` (0 = automatic), `diarizer_threshold` (0 to 1, default 0.45); `Dubbing` adds optional `speaker` (1-based slot). `SubtitlesSource` adds optional `speaker` (1-based slot). Per-speaker data keys use `caption.<source>.s<N>.<language>`; the mixed key remains for any-speaker textboxes.
-- Engine: the speech worker shares one ECAPA embedder per runtime, runs one `OnlineDiarizer` per source worker with the configured speaker limit, assigns/confirms speaker slots only for final utterances with non-empty transcripts, publishes speaker-specific plus mixed subtitle cues, and routes each `dubbing` filter only to matching speaker slots. Status reports ECAPA readiness/models. Rune renders the schema fields and a subtitle-source Speaker choice (Any/Speaker N).
-- Verified live on an isolated daemon with `examples/speaker-stage/shared-mic.toml` and cached models: `caption.shared-mic.s2.id`, `caption.shared-mic.s1.id`, `caption.shared-mic.s1.en` and mixed keys published recognized text during playback with no speech warnings.
-- Automatic active-speaker dimming from the retired sidecar toggle remains open; explicit `dim` color-correction filters remain available.
-
-## Corrected subtitle/dubbing object model
-
-```text
-Audio source
-  ├─ Subtitles audio filter (pipeline)
-  │    ASR → optional translation → timed cues + live caption keys
-  │    flags: embed_container, embed_file
-  └─ Dubbing audio filter (pipeline)
-       shared ASR/MT when available → TTS → native dub audio bus/track
-       options: separate track, replace original dialogue
-
-Subtitles source (Add Source → Subtitles)
-  └─ styled live textbox referencing (audio source + subtitles filter, language)
-       TextSource-style styling + normal item Edit Transform
-
-Recording / stream outputs
-  ├─ main program audio track
-  ├─ native dub audio track(s) (language/voice metadata)
-  ├─ container timed-text subtitle track when enabled/supported
-  ├─ stream subtitle cues/metadata where supported
-  └─ sidecar subtitle file alongside recording when enabled
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a62b248b001pgB1DuDVfgZMbP", "time": "2026-12-24T03:49:34.992Z" }
 ```
 
-## Native speech component mapping (recommended)
+You’re right on both counts.
 
-| Current sidecar piece | Native home | Implementation notes |
-|---|---|---|
-| `isocast-sidecar` CLI / stage HTTP panel | Removed | Controls become audio filter fields, source properties, mixer/mixer-track controls, status/warnings |
-| `isocast listen` child + PCM socket | Engine tap | Direct bounded channel from source pre-mix routes into speech workers; no subprocess |
-| RMS VAD + utterance queue + partials | Engine speech module | Port sequencing/priority behavior; later consider Silero/SAVA ONNX |
-| Whisper via `whisper-server` | `isocast-speech` | Embedded `whisper.cpp` or ONNX Whisper via `ort`; one warm model shared across sources |
-| OPUS-MT via torch/transformers | `isocast-speech` | ONNX export + Rust tokenizer, or alternative native MT; `none` bypasses loading |
-| Apple Foundation Models Swift service | Optional platform adapter | Native macOS FFI/framework integration only; never a required default/open-weight substitute |
-| ArboTTS Python helper + ONNX | `isocast-speech` | Port MIT frontend/G2P subset; Apache-2.0 Nina/Omar ONNX; resample to 48 kHz; PCM direct to dub track |
-| say/Siri Swift helpers | Optional platform adapter or dropped | Keep only as optional native macOS voices if feature remains desired |
-| SpeechBrain ECAPA diarization | `isocast-speech` | Export embeddings to ONNX; Rust online cosine clustering/slot assignment |
-| Trelis ASR/TTS/Tiron Python helpers | Out of product path | Keep research artifacts only; port later only with native runtime |
-| Python MODNet helper in `matte.rs` | Engine native inference | `ort`/ONNX Runtime in-process with existing tract fallback if useful |
+1. **The Python sidecar is the wrong architectural boundary.** It duplicates the engine’s audio tap, config, data store, overlays, audio playback, and model lifecycle behind a second CLI/HTTP panel/JSON toggle system, and it makes packaging, permissions, model downloads, and Linux support much harder.
+2. **Restoring Slint after merging 0.0.16 was a mistake.** The right move was to port the fork’s missing features into `isocast-rune` and delete the Slint app, not keep two UI stacks. The existing `DESIGN.md` decision to preserve Slint should be reversed.
 
-### Runtime/licence considerations
+## What “inside Isocast” should mean
 
-- Candidate native libraries: ONNX Runtime via Rust `ort` (MIT), `whisper.cpp` (MIT), Rust audio resampling (`rubato`), Rust tokenizers; verify each crate licence and app-bundle redistribution terms.
-- Avoid GPL contamination from phonemizer/espeak-ng in the default app binary; port or use permissively licensed G2P/lexicon code, or isolate optional components.
-- Model licences/attribution required for Whisper, OPUS-MT, ArboTTS, ECAPA, MODNet; keep license metadata in the native model registry and `THIRD_PARTY_NOTICES`.
-- Model cache locations stay outside repository/app bundle; model download/verification must work on macOS/Linux and avoid `uv`/Python/HF CLI.
+One stack:
 
-## Rune migration inventory (fork-only features to port)
+```text
+Rune app ──┐
+CLI ───────┼── isocastd / engine
+MCP ───────┘      ├─ audio pipeline (PCM taps, filters, mixes, tracks)
+                  ├─ speech subsystems (ASR → MT → TTS, diarization)
+                  ├─ data store + caption overlays
+                  └─ model manager/cache
+```
 
-- Add Source → **Subtitles** correct semantics: creates subtitle source textbox, not filter attachment; Properties selects pipeline/filter + language; styling/Edit Transform placement.
-- Audio filters: `subtitles` fields including embedding checkboxes; `dubbing` filter fields; target None disables Translator backend in Rune form.
-- Audio Mixer / Advanced Audio Properties: `follow_scene`, generated dub track controls/status.
-- Fork filters already schema-backed (`face_crop`, `matte`, `spectrum`, `subtitles`, `dubbing`) need clear labels/conditionals and tests in Rune.
-- Speaker Stage demo toggles/panel configs: replace with native filter/mixer/scene controls or plain setup presets; no HTTP panel/JSON toggle mechanism.
-- Release/build paths: Rune app target, fork bundle IDs, `Isocast (Bevry)` support folder, stable signing identity, notices/release docs; delete Slint crate/vendor/profile/scripts entries.
+No `isocast-sidecar` process, no Python venv, no `listen` subprocess for captions, no HTTP toggle panel, no file-patching a media source to play TTS. Also remove the hidden Python MODNet helper in `matte.rs` by moving it to the same native model runtime.
 
-## Existing wrong implementation to unwind
+## Brainstorm: ways to run speech inside Isocast
 
-`631fcc6` added a Slint Add Source → Subtitles flow that attaches a `subtitles` filter to an audio source, adds a scene item, and opens Filters. That contradicts the corrected model and is superseded by this plan. Contents worth preserving while migrating:
-- `SubtitlesTargetLanguage::None` support and skipping id-key/translation work.
-- Translator backend disabled state when target is None.
-- Sidecar port/fallback code is obsolete once the sidecar is removed.
-- Legacy feature tests/screenshots are baseline references, not a reason to keep Slint.
+### Option A — Native Rust speech subsystem (recommended)
 
-## Open checkpoints before implementation
+Add a workspace crate such as `isocast-speech`, owned by `isocast-engine`/`isocast-daemon`, with native worker threads and one shared scheduler.
 
-1. Where is the framework/Fedora push? `origin/main` = `631fcc6`, no matching branch on `origin`; `upstream/main` = `7ba99bb` (unmerged).
-2. Confirm desired MOV/MP4 subtitle track codec/metadata and sidecar file naming, plus fallback for RTMP/FLV subtitle delivery.
-3. Confirm dub track grouping for multi-speaker setups (per filter/language vs combined bus) and behavior of track 0 replacement.
-4. Confirm whether `Edit Transform` or source Properties hosts text styling fields; plan assumes text-box styling in the subtitle source's styling/transform UI and pipeline/language selection in Properties, matching user wording.
+| Sidecar function | Native replacement |
+|---|---|
+| PCM tap (`isocast listen`) | Engine-side pre-mix tap already exists internally; feed bounded queues directly |
+| VAD / partials / utterance ordering | Rust in engine worker; later swap in Silero/SAVA ONNX if needed |
+| Whisper ASR | Embed `whisper.cpp` (MIT) via a Rust FFI crate, or ONNX Whisper through `ort`; share one warm model across sources |
+| Translation | Native translator trait; default OPUS-MT exported to ONNX via `ort`, `tokenizers` crate; target `none` bypasses it |
+| ArboTTS dubbing | Port the MIT ArboTTS frontend/G2P subset to Rust; run the Apache-2.0 VITS ONNX models with `ort`; resample with `rubato`; emit PCM directly into a native dub source/track |
+| Speaker diarization | ECAPA exported to ONNX + Rust online cosine clustering; remove SpeechBrain/PyTorch dependency |
+| Model downloads/cache | Rust model registry with manifest, licence, SHA-256, progress, cache directories; no `uv`/pip/Hugging Face Python tooling |
+| Dubbing playback | Native in-memory speech audio source/track (scheduled clips, gain/mute/monitor, separate output audio track) instead of patching `Source.files` |
+| Apple extras | Optional native macOS adapters in `isocast-platform-macos` (Foundation Models / AVSpeechSynthesizer) behind the same traits; never required and not open-weight defaults |
+| Trelis experiments | Drop from the shipped app path; keep research scripts outside the product, or port only if a native runtime exists later |
 
-## Verification log (2026-12-24)
+Why this is the best fit:
+- Reuses the engine clock, PCM buffers, source filters, mixing, data store, caption overlays, and multi-track output directly.
+- No extra process/interface to secure or supervise; failures stay in worker threads and can be reported as source/filter warnings.
+- One config surface: the existing `Subtitles` audio filter and the setup schema.
+- `isocast speech`/MCP/CLI offline commands can call the same crate or daemon methods.
 
-- Fedora push resolution: `ea99f57` is already an ancestor of `main`; no missing Fedora work. Merged upstream `7ba99bb` into `main` as merge commit `b7003fe` with no conflicts.
-- Native speech tests: `cargo test -p isocast-speech --lib --offline` 15 passed (includes WAV round trip and macOS `say` adapter); integration tests pass for Whisper transcription when `ISOCAST_WHISPER_MODEL` is set, ArboTTS synthesis with ONNX Runtime, OPUS-MT translation, and ECAPA embedding (`tests/ecapa.rs`: 192-dim normalized embeddings, self-similarity 1.000000, cross-speaker 0.348296).
-- Native CLI/daemon: isolated daemon (`ISOCAST_SOCKET` temp socket) answered `speech_translate` (`Hello everyone` -> `Halo semuanya`), `speech_speak` (1.985 s, 95,295 samples, 73 ms), `speech_transcribe` (`id` output) and reverse `speech_translate` (`Halo semua` -> `Hello, everyone.`). `isocast speech diarize samples/shared-mic-conversation.wav --language id` found 2 speakers / 5 utterances in 43.4 s cold (includes 190 MB Whisper model load).
-- Subtitles outputs: `cargo test -p isocast-engine --lib --offline subtitles::` 6 passed covering SRT formatting, pause mapping, multi-language `.en.srt`/`.id.srt` naming, target-none source-only sidecar, and tx3g container embedding with a synthetic MP4. `isocast-mux::timed_text` tests 3 passed. Real `samples/genesis-reading-720p.m4v` copy rewritten with two tracks; `avmediainfo` reported 4 tracks (AAC, H.264, two `3GPP Text 'tx3g'` text tracks with language codes `eng` and `ind`, 4.5 s and 2.0 s durations, 0 errors).
-- Rune/UI and setup: `cargo test -p isocast-rune --offline` 132 passed, plus `speaker_stage_sample_setups_validate` passed after adding it; `isocast setup check examples/speaker-stage/*.toml` validated all five sample setups.
-- Protocol/mux: `cargo test -p isocast-protocol --offline` 190 passed; `cargo test -p isocast-mux --lib --offline` 7 passed; `cargo check --workspace --offline` passed after upstream merge; `cargo fmt --all -- --check` passed; generated-doc `--check` and `scripts/third-party-notices.sh --check` passed.
-- Added after the pass: `cargo test -p isocast-engine --lib --offline` 335 passed, 3 ignored; `cargo clippy -p isocast-mux -p isocast-speech --all-targets --offline -- -D warnings` passed after fixing clippy findings; `include_str!` sample setup validation passes in Rune.
-- Live shared-mic routing (2026-12-24): implemented in `engine/speech.rs` (`DiarizationConfig`, shared `EcapaEmbedder`, `OnlineDiarizer::with_limit`, per-worker slot assignment, per-speaker cue keys and dub routing). Isolated daemon run with `examples/speaker-stage/shared-mic.toml` and cached models published live keys ``caption.shared-mic.s2.id``, ``caption.shared-mic.s1.id``, ``caption.shared-mic.s1.en`` and mixed keys with recognized text; no speech warnings. Protocol/Rune validation and picker tests cover `diarize`, `speaker_count`, `diarizer_threshold` and `speaker`. <SCRATCH_VOLUME> cleanup: deleted stale Cargo incremental artifacts and isocast debug build-script caches, taking free space from 66 MiB to 31 GiB.
-- Not run/blocked: live native pipeline latency/RSS/CPU/drop measurements on M1 (in progress), full clippy for engine/cli/daemon/rune, automatic active-speaker dimming, and RTMP/FLV timed-text stream output.
+Tradeoffs:
+- Porting the ArboTTS frontend/G2P and ONNX/tokenizer pipelines is real work.
+- Need to verify ONNX Runtime/whisper.cpp latency and memory on the base M1 Mac mini, and sign native dylibs inside the app bundle.
+- Watch licences when replacing `phonemizer`/`espeak-ng`; prefer permissive Rust G2P/lexicon code or an isolated optional component if GPL becomes a concern.
 
-## Final verification (2026-12-24)
+### Option B — Pure Rust model runtime (`tract`/`candle`/`burn`)
 
-- Rune app rebuild/install: first `scripts/bevry-app.sh` attempt exposed Homebrew `libwhisper`/`libggml` linkage in the system-only dependency check. `whisper_shim.c` now resolves whisper.cpp/ggml via `dlopen` (`ISOCAST_WHISPER_LIB`, `ISOCAST_WHISPER_LIB_DIR`, app-relative paths, then standard Homebrew/system paths), and `build.rs` no longer links Homebrew dylibs; both the release app and the speech integration tests pass. Final `scripts/bevry-app.sh` built output `0.0.16-bevry-20261224-150455`, installed `~/Applications/Isocast (Bevry).app` (build 1798095895), signed with `Bevry Self-Signing`; `codesign --verify --deep --strict` passed; no Slint symbols; `isocast_rune::` present; bundled `isocast 0.0.16`; no sidecar/Python/uv files; isolated-support relaunch stayed running; read-only `permissions --json` reported all four TCC permissions granted.
-- M1 native measurements: `crates/isocast-speech/examples/m1_bench.rs` (release, cached models): Whisper multilingual GPU 6 threads load 558 ms, first 696 ms, warm 510 ms/2 s clip; OPUS-MT load 514 ms, warm 251 ms/sentence; ArboTTS Nina load 398 ms, warm 60–68 ms/2.4 s clip; ECAPA load 284 ms, warm 63–66 ms/utterance; resample 0.4 ms; all-model peak RSS 1,113,194,496 B (~1.04 GiB). Live release isolated daemon with `shared-mic.toml`: first caption key at 4.2 s from engine start; observed `caption.shared-mic.s1.*`, `s2.*`, and mixed keys; 15 s program recording 450 frames, 0 dropped, 0 audio dropouts, audio tracks program + `dub:shared-mic:dub-a` + `dub:shared-mic:dub-b`, daemon CPU avg 39.1% / peak 111.0% one core (18 one-second samples), RSS max 1146 MiB including recording. Full-scene MODNet 9 s release recording: 270 frames, 0 drops, 0 audio dropouts, daemon CPU avg 84.7% / peak 120.4% one core (13 samples), RSS max 272 MiB.
-- Final tests: format check passed; protocol 192 passed; mux 7 passed; speech 15 lib passed plus whisper/arbo/translate/ecapa integration tests passed; engine speech tests 6 passed and full engine 336 passed / 3 ignored; Rune speech tests 7 passed and full Rune 134 passed; clippy passed for protocol/mux/speech (all targets) and engine/cli/daemon/rune (libs/bins); generated-doc and notices checks passed.
-- Remaining open items at that pass (stream dub tracks and active-speaker focus were completed in the follow-up section below): stream dub tracks/RTMP/FLV subtitle behavior, automatic active-speaker dimming, long-duration (>15 s) native performance, and Developer ID notarization.
+Run everything in pure Rust:
+- Pros: no native C++ dylibs, easiest packaging.
+- Cons: engine’s `tract` fallback for MODNet is already slower than ONNX Runtime; Whisper/MT/TTS large-model support and performance would be uncertain on M1. Best as a fallback for small models, not the default for all speech.
 
-## Stream dub tracks and active-speaker focus (2026-12-24)
+### Option C — Native plugin tier
 
-- Engine: program taps now attach separate dub PCM from the mixer; the shared AAC encoder maintains one encoder per selected dub track and pairs frames with live/VOD frames. Streams snapshot enabled `dubbing` filters with `separate_track = true` (stable order), encode with Enhanced RTMP ExAudioTagHeader/OneTrack AAC, and advertise `audioTrackIdInfoMap` entries with ISO 639-2 `language` (`eng`/`ind`), stable `name` (`dub:<source>:<filter>`) and `voice`. Live program is implicit track 0; Twitch reserves track 1 for its VOD archive and assigns dub tracks IDs 2, 3, ... (other destinations start at 1). Reconnects repeat metadata/headers/track layout; explicit refusal logs a diagnostic warning and sends only the program track; missing/failed dub encoders are skipped without substituting live AAC.
-- Active-speaker focus: `ColorCorrection` gained optional `focus_speaker` (1-based) and `focus_source` (defaults to the setup's only diarizing source). `CueStore` publishes `speaker.<source>.active` and `speaker.active` data keys from final diarized utterances for their cue-hold window and clears them to 0 on silence; `filter::focus_applies` skips focus color correction unless a different slot is active, and focus filters are treated as moving so still frames re-render when the slot changes. `shared-mic.toml` enables focus dimming on speaker and ring sources; Rune renders Focus speaker/Focus source. Manual multi-camera `dim` filters remain explicit.
-- Verification: protocol 193 passed; engine 343 passed / 3 ignored (including `focus_color_correction_applies_only_while_another_speaker_is_active`, `active_speaker_slots_write_scoped_and_global_keys_and_expire`, `live_taps_receive_separate_dub_pcm_but_recording_routes_do_not` and 37 stream tests); Rune 135 passed (including `active_speaker_focus_fields_are_shown_in_rune` and sample validation); clippy passed for protocol/engine/rune/cli/daemon libs/bins. Live M1 mock Enhanced RTMP checks with the rebuilt release binaries: custom 15 s stream with `shared-mic.toml` sent tracks 0/1/2 (693 frames each, track 1/2 non-silent and distinct, 0 audio dropouts, target 384 kb/s, metadata keys 1/2 with language `eng`, names/voices); Twitch 15 s stream with `leave_out_of_vod` sent tracks 0, VOD 1, dub 2 and 3 (692 frames each, 0 audio dropouts, target 512 kb/s, metadata keys 1/2/3); Twitch 15 s stream without exclusions sent tracks 0/2/3 (692 frames each, 0 audio dropouts, target 384 kb/s, metadata keys 2/3, proving track 1 stays reserved on Twitch). Active-speaker focus live checks with the release daemon: `shared-mic.toml` published `speaker.shared-mic.active`/`speaker.active` transitions 1 -> 0 -> 1 -> 2 -> 0 -> 1; a temporary focus dim filter on a static image rendered through `frame program` had mean luma 75.15 at slots 0 and 1, 48.79 at slot 2, and 75.15 after returning to 0. Installed Rune app rebuild: `scripts/bevry-app.sh` output `0.0.16-bevry-20261224-162016` installed `~/Applications/Isocast (Bevry).app` (version 0.0.16, build 1798100416), signed with `Bevry Self-Signing`; `codesign --verify --deep --strict` passed, no Slint symbols and `isocast_rune::` present, bundled CLI 0.0.16 and engine contain `focus_speaker` schema, isolated-support relaunch stayed running (APP_RUNNING), and read-only `permissions --json` from the bundle reported screen_recording/camera/microphone/system_audio all granted with no TCC changes requested. Full ad-hoc DMG built and verified; Developer ID notarization not run.
-- Remaining open items: Enhanced RTMP/FLV timed-text subtitle behavior (live caption keys/rendered text fallback), per-source RMS active focus for non-diarized multi-camera setups, long-duration (>15 s) native runs, and Developer ID notarization.
+Expose ASR/MT/TTS as an internal plugin capability (WASM or native module):
+- Pros: isolates optional/experimental models and third-party engines.
+- Cons: WASI/Wasmtime is not a good fit for multi-GB ONNX/torch models, Metal/CoreML access, and realtime audio today. Process plugins would recreate the sidecar boundary you want gone.
+
+**Recommendation:** Option A with a small model-runtime abstraction: `ort` for ONNX models (Whisper/OPUS-MT/ArboTTS/ECAPA/MODNet), embedded `whisper.cpp` if ONNX Whisper is not fast enough, and optional macOS-only adapters for Apple extras. No Python anywhere in the app or engine.
+
+## How the UX becomes intuitive
+
+- **Subtitles is one object**: a source’s `Subtitles` audio filter owns ASR engine, source/target language, translator backend (`None / Do not translate`, OPUS-MT, optional Apple), dubbing voice/mode, and status. No separate sidecar panel or toggle JSON files.
+- **Dubbing is native audio routing**: synthesized speech feeds a real dub audio source/track in the engine. Mute/replace-original and separate-language-track behavior become normal mixer/track controls instead of external file patches and `apply --live` calls.
+- **Captions are already native**: engine data keys and automatic text overlays stay; Rune displays and edits them through normal source/filter/scene UI.
+- **Offline work shares the pipeline**: `isocast transcribe`, `translate`, `speak`, `diarize` and MCP tools use the same native code paths, not a second executable.
+- **Demo toggles disappear into real controls**: face fallback, filters, subtitle visibility, follow-scene, active-speaker focus, etc. belong in Rune’s Filters/Mixer/Scenes UI or source properties. Sample setups remain plain TOML.
+
+## Rune migration instead of keeping Slint
+
+The Rune app already has schema-driven source/filter forms, audio filter lists, mixer advanced properties, and add-source UI. Port the fork-only pieces into `crates/isocast-rune`:
+
+1. Add Source → **Subtitles** entry and Create Subtitles sheet: pick audio source, configure filter fields, attach filter, add audio-only scene item, open Filters with it selected.
+2. Conditional field behavior: disable Translator backend when target is `None / Do not translate`.
+3. Add missing `follow_scene` control in Rune’s Advanced Audio Properties.
+4. Ensure filter/property forms cover `Subtitles`, `face_crop`, `matte`, `spectrum`, and all fork fields with good labels/options.
+5. Replace sidecar panel-only stage toggles with Rune-native controls or scene/source preset setup.
+6. Add Rune snapshot/interaction tests for these flows.
+
+Then delete the legacy Slint stack:
+- `crates/isocast-ui`, `crates/isocast-ui-interface`, `vendor/i-slint-renderer-skia`
+- Slint workspace members/deps/profiles/scripts and `ISOCAST_APP_TARGET=isocast-ui`
+- Switch `scripts/bevry-app.sh`/release packaging to Rune (`isocast-rune`), keeping the fork bundle IDs and stable signing identity
+- Remove Slint references/decisions from `DESIGN.md`, `README.md`, `THIRD_PARTY_NOTICES`, docs
+- Verify Rune app build/install/TCC/permissions on macOS, plus Linux where relevant.
+
+## Suggested order
+
+1. **Rune-only UI migration** and delete Slint; keep the fork bundle/signing flow working.
+2. **Native speech foundation**: `isocast-speech` crate + model registry + in-engine tap + Subtitles filter worker + Whisper ASR producing caption keys; remove auto-spawn of sidecar.
+3. **Native translation** (OPUS-MT ONNX, target `None`) and optional macOS Foundation adapter.
+4. **Native TTS/dubbing** into engine audio sources/tracks; remove file patching.
+5. **Diarization + offline CLI/MCP commands + native MODNet**, then delete `sidecar/`, Python helpers, `.venv`/uv docs and samples that depend on them.
+
+This also naturally resolves the earlier “dub as a real additional audio track in streams/containers” requirement: once dubbing is a native engine audio bus, recordings and RTMP can expose it as an actual audio track without ISO routing workarounds.
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a6320fdd001cZwpgJWLa1rFna", "time": "2026-12-24T03:57:08.523Z" }
+```
+
+> - Add Source → Subtitles: attaches a subtitles filter to the chosen audio source, adds its audio-only scene item, and opens Filters with the new filter selected.
+
+THAT IS NOT WHAT I WANTED AT ALL
+
+the "Add Source -> Subtitles" should attach to an existing subtitles filter, it should function as a textbox to place the subtitles on the screen, with appropriate "Edit Transform" options for customising its style, and "Properties" for selecting which audio filter and which language it is for.
+
+So adding a subtitle filter creates a subtitle pipeline, it should have a checkbox for:
+embedding subtitles (.srt, or whatever format the container uses) into the stream and recording container.
+embedding subtitles alongside the recording file
+
+Add source subtitles extends textbox to place and position the subtitles on the screen, with transform options for customising its style/location/etc, and properties for customisgin which audio filter and language it is for.
+
+---
+
+As for your recent reply go with your recommendation. You have pulled in our framework/fedora push right?
+
+We'll let upstream review and consider our work for their plugin system.
+
+---
+
+# response
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a633886b001UZEbxDY948Y2s1", "time": "2026-12-24T03:58:44.849Z" }
+```
+
+You’re right — I built the wrong Subtitles flow. The correct model is:
+
+## Subtitles as two separate things
+
+### 1. `subtitles` audio filter = the caption pipeline
+Attached to an audio source in Filters. It produces timed caption cues and updates the live `caption.<source>.<lang>` data keys.
+
+It carries the embedding checkboxes:
+- **Embed subtitles in the stream and recording container** — mux a timed-text/subtitle track into the output container where the format supports it (and stream subtitle metadata/cues where the streaming format supports it).
+- **Write subtitles alongside the recording file** — write a sidecar file (`.srt` or container-appropriate format) next to each recording.
+
+Changing target language to `None / Do not translate` disables translation and the translator backend, as already added.
+
+### 2. Add Source → Subtitles = a subtitle textbox source
+It does **not** create or attach a filter. It:
+- References an existing subtitles filter pipeline and selects which language it displays (original or translated).
+- Behaves like a text source/toolbox for live captions: scene item rect, position, scale, rotation, crop and other Edit Transform controls.
+- Has text styling fields like a text source (font, size, weight, italic, color, outline, shadow, background, alignment, wrap, padding, line height).
+- In **Properties**, you choose the audio filter/pipeline and language; styling/placement lives in the subtitle source and scene item.
+- Multiple subtitle boxes can reference the same pipeline with different placement/styles.
+
+The auto-attach/add-scene-item/auto-overlay behavior from `631fcc6` is wrong and should be removed rather than extended. Existing manually data-bound text items can still work, but explicit Subtitles sources become the way you place captions on screen.
+
+## Framework/Fedora push status
+
+I fetched `origin` and `upstream`. I do **not** see a new Fedora/framework push on `origin`:
+- `origin/main` is still `631fcc6` (our subtitle commit).
+- No matching branch/commit appears on `origin`; the earlier Fedora work (`61680a1`, `2055d25`, etc.) is already in our history.
+- `upstream/main` has advanced from `52be36d` to `7ba99bb` (#390 and #392), which I have not merged yet.
+
+If the framework/Fedora push went to another remote/branch/repo, tell me where and I’ll pull it before changing code.
+
+## Direction
+
+Agreed on the recommendation: Rune-only app, native Rust speech subsystem inside Isocast, no Slint maintenance and no Python sidecar product path. The corrected Subtitles model fits that directly: the pipeline lives in the engine, subtitle boxes are native scene sources, and embedding/sidecar output consumes the pipeline’s timed cues. We can keep the model-backend boundary clean enough that optional engines could later slot into upstream’s plugin system rather than being a separate sidecar application.
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a63395040019B6blJBfQYCfrW", "time": "2026-12-24T03:59:21.860Z" }
+```
+
+Dub should also be an "Audio filter" alongside the Subtitles audio filter
+
+---
+
+# response
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a6341917001sdx7HcCG7cXAN7", "time": "2026-12-24T03:59:21.885Z" }
+```
+
+Agreed — dubbing belongs in the same Audio Filters model as subtitles, not as a sidecar panel toggle or a patched `dub` media source.
+
+## Revised audio filter model
+
+On an audio source’s **Filters → Audio Filters**:
+
+### `Subtitles` filter — caption pipeline
+- ASR engine, source language, translator backend, target language (`None / Do not translate`)
+- Checkbox: **Embed subtitles in stream and recording containers**
+- Checkbox: **Write subtitles alongside the recording file**
+- Produces timed caption cues and live `caption.<source>.<lang>` keys for Subtitle sources.
+
+### `Dubbing` filter — speech synthesis pipeline
+- Source language, target language, ASR/translation settings — or automatically shares the ASR/translation work with the source’s `Subtitles` filter when both are enabled for the same language
+- TTS engine + voice (ArboTTS Nina/Omar default; optional macOS voices)
+- Output mode: **Separate dub audio track** (default) and/or **Replace original dialogue**
+- The filter’s `enabled` toggle starts/stops dubbing, replacing the sidecar’s `dubbing` toggle.
+- Generated speech goes directly into a native engine dub bus/audio track — no file patching, no `dub` media source, no `dub_replaces_original` panel toggle.
+- The dub track is exposed in the Mixer as a normal generated audio track (mute/gain/monitor/status) and sent as a real separate audio track in recordings and streams with language/voice metadata.
+
+If a source has `Subtitles` and `Dubbing` filters that need the same target language, the engine runs one ASR → translation pipeline and feeds both the caption cues and the TTS output.
+
+So the old sample pattern of a `dub` source plus JSON `dubbing`/`dub_replaces_original` toggles disappears entirely; dubbing becomes a native, enableable audio filter with a generated output track.
+
+Still need the location/branch of the framework/Fedora push you mentioned — it isn’t on `origin/main` or any `origin` branch I fetched.
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a634e5b3001r25KkZmtT318ai", "time": "2026-12-24T04:00:14.304Z" }
+```
+
+write a plan for these refinements
+
+---
+
+# response
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a636b75d001FDsuw02mWGyqAN", "time": "2026-12-24T04:02:13.475Z" }
+```
+
+Wrote and pushed the plan:
+
+- [`.plans/1798084856735-isocast-native-speech-and-rune.md`](.plans/1798084856735-isocast-native-speech-and-rune.md)
+- [`.plans/1798084856735-isocast-native-speech-and-rune.companion.md`](.plans/1798084856735-isocast-native-speech-and-rune.companion.md)
+- Commit: `72e3ab5` on `origin/main`
+
+The plan covers:
+- **Corrected Subtitles model**: `subtitles` audio filter = caption pipeline with container-embedding and recording-sidecar-file checkboxes; `subtitles` source = styled, positional textbox referencing a pipeline and language; removal of the wrong auto-attach/auto-scene-item overlay behavior.
+- **Dubbing as an audio filter**: `dubbing` filter generating a native dub audio bus/track, sharing ASR/translation with Subtitles where possible, separate audio tracks in streams/recordings, optional replace-original mode, and removal of the `dub` media source/panel toggle pattern.
+- **Native Rust speech subsystem**: `isocast-speech`, embedded ASR, ONNX/native translation/TTS/ECAPA/MODNet, model registry/download/licensing, engine taps, offline CLI/MCP parity, removal of Python/uv/sidecar/HTTP panel helpers.
+- **Rune-only app migration**: port fork features to `isocast-rune`, delete Slint crates/vendor/profiles/scripts, preserve fork bundle ids and signing/TCC.
+- **Verification, risks, and open checkpoints**, including locating the missing framework/Fedora push, deciding MOV/MP4/RTMP subtitle representations, dub-track grouping rules, and native runtime/licence checks.
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a638cf780011A4wzdu9bBkyIq", "time": "2026-12-24T04:04:30.774Z" }
+```
+
+> I fetched origin and upstream. I do not see a new Fedora/framework push on origin:
+>
+> - origin/main is still 631fcc6 (our subtitle commit).
+> - No matching branch/commit appears on origin; the earlier Fedora work (61680a1, 2055d25, etc.) is already in our history.
+> - upstream/main has advanced from 52be36d to 7ba99bb (#390 and #392), which I have not merged yet.
+>
+> If the framework/Fedora push went to another remote/branch/repo, tell me where and I’ll pull it before changing code.
+
+the fedora session reported this earlier:
+Pushed main to origin: 9e3c976..ea99f57.
+
+Also updated the remote URL to the canonical lowercase location GitHub reported: https://github.com/bevry-vibes/isocast-bevry.git.
+
+---
+
+so you didn't get those commits?
+
+---
+
+# response
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a638e924001STHssE1kh0xJXM", "time": "2026-12-24T04:04:37.290Z" }
+```
+
+Yes — we have them. Those commits are in our history and on `origin/main`:
+
+```text
+ea99f57 fix(linux): label launcher as Isocast (Bevry)
+2055d25 docs: record Fedora Rune desktop build
+60b44ff docs: record Fedora baseline and Linux trials
+91ebc41 perf(trelis): lower streaming ASR load memory
+61680a1 feat(sidecar): add Linux and Fedora support
+```
+
+`git merge-base --is-ancestor ea99f57 HEAD` and `9e3c976` both succeed, and `main`/`origin/main` contain them. They were pulled into the fork earlier, before our later commits (`631fcc6`, `72e3ab5`). So the `9e3c976..ea99f57` push is not missing; my earlier check was only about whether there was a **newer** push after those commits. At that point `origin/main` pointed at our `631fcc6`, and now at `72e3ab5`.
+
+Our `origin` is also already the canonical lowercase repository, over SSH:
+
+```text
+git@github.com:bevry-vibes/isocast-bevry.git
+```
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d59c61f44ffeYnyB25bgn6Omz5", "message": "msg_2a63f0bd2001UvzGZybYLvhqVk", "time": "2026-12-24T04:11:48.756Z" }
+```
+
+from the plan:
+
+> Locate and pull the framework/Fedora push the owner mentioned. As of 2026-12-24, origin/main is at 631fcc6 and no Fedora/framework branch or newer commit appears on origin; upstream/main has advanced to 7ba99bb and is not merged.
+
+this is what the fedora session reported:
+
+> the fedora session reported this earlier:
+> Pushed main to origin: 9e3c976..ea99f57.
+>
+> Also updated the remote URL to the canonical lowercase location GitHub reported: https://github.com/bevry-vibes/isocast-bevry.git.
+
+---
+
+# response
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d59c61f44ffeYnyB25bgn6Omz5", "message": "msg_2a6b2ba57001W1oZWrIMThi5UM", "time": "2026-12-24T06:17:40.701Z" }
+```
+
+Continued the plan and pushed the native speech/Rune work through the next major phase.
+
+### Completed
+- **Merged upstream/main** (`7ba99bb`) cleanly in `b7003fe`; resolved the earlier Fedora push question (`ea99f57` is already in history).
+- **Embedded subtitle tracks**:
+  - Added `isocast-mux::timed_text` to rewrite finished MOV/MP4/M4V files with language-tagged `tx3g` timed-text tracks, preserving media offsets and skipping duplicate-language tracks.
+  - Wired `embed_container`/`embed_file` through engine recording outputs with pause mapping, multi-language SRT naming, and per-language tracks.
+  - Verified on a real sample with `avmediainfo`: intact AAC/H.264 streams plus `eng` and `ind` `tx3g` tracks, 0 errors.
+- **Native ECAPA diarization**:
+  - Added Apache-2.0 ECAPA-VoxCeleb ONNX embeddings through ONNX Runtime, with registry checksum/size metadata.
+  - Added offline `transcribe`, `translate`, `speak`, `diarize` helpers shared by CLI, daemon, and MCP.
+  - Verified: ECAPA self-similarity 1.000000, cross-speaker 0.348296; shared-mic diarization found 2 speakers / 5 utterances in 43.4 s cold.
+- **Protocol, daemon, CLI, MCP parity**:
+  - Added `speech_transcribe`, `speech_translate`, `speech_speak`, `speech_diarize` protocol methods with daemon handlers, network-root path validation, MCP tools, and regenerated CLI/setup/MCP/OpenRPC docs.
+  - Verified against an isolated daemon: translation, speech synthesis, and transcription all answered correctly.
+- **Optional macOS voice adapter**: `DubbingTts::Say` now uses `/usr/bin/say` with Damayanti/Samantha defaults; Siri and Foundation Models options warn and fall back.
+- **Docs, samples, notices**:
+  - Rewrote sample setup validation into Rune tests; all speaker-stage TOMLs validate.
+  - Added native measurements and historical-baseline notes to docs, upstream integration notes at `docs/native-speech-upstream.md`, and native model/library notices in `THIRD_PARTY_NOTICES`.
+  - Regenerated and checked reference docs and notices.
+- **Verification**:
+  - `cargo check --workspace --offline` passed.
+  - Protocol: 190 passed.
+  - Engine: 335 passed, 3 ignored.
+  - Mux: 7 passed.
+  - Speech: 15 lib tests plus integration tests.
+  - Rune: 133 passed.
+  - `cargo fmt --check`, targeted clippy for `isocast-mux`/`isocast-speech`, doc checks, and notices check passed.
+
+### Still open / unmeasured (recorded in the plan)
+- Live shared-microphone speaker routing into per-speaker caption/dub buses — ECAPA and offline diarization work, but live routing is not wired.
+- Stream output with separate dub audio tracks / VOD interaction — recordings carry dub tracks; streams still carry only the program mix.
+- Live M1 performance measurements of the native pipeline and MODNet after helper removal.
+- Full Rune release app rebuild/install/permission verification. The installed `~/Applications/Isocast (Bevry).app` is still the older Slint build; disk headroom on `<SCRATCH_VOLUME>` is ~1.8 GiB, so the release bundle rebuild was not attempted. No TCC permissions were requested or changed.
+- Full clippy across engine/CLI/daemon/Rune was not run.
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d59c61f44ffeYnyB25bgn6Omz5", "message": "msg_2a6e685e1001XoY7EkyHMswQa4", "time": "2026-12-24T07:14:23.559Z" }
+```
+
+removable volume perm granted
+
+---
+
+# response
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d59c61f44ffeYnyB25bgn6Omz5", "message": "msg_2a6f10fda001L96AGQ5U89Dohv", "time": "2026-12-24T07:25:45.828Z" }
+```
+
+Completed the next step: live shared-mic speaker routing is wired and verified, disk space was freed, the Rune app was rebuilt and installed, and M1 measurements were recorded.
+
+### Live shared-microphone routing
+- Added `diarize`, `speaker_count`, `diarizer_threshold` to `subtitles`/`dubbing` filters, `speaker` slot selection to `dubbing` filters and `subtitles` sources (Rune UI included).
+- Engine speech worker now shares one in-process ECAPA embedder, runs an `OnlineDiarizer` with speaker limits, assigns speaker slots for final utterances, publishes `caption.<source>.s<N>.<lang>` plus mixed keys, and routes `dubbing` filters to their matching speaker slots as separate dub tracks.
+- Updated `examples/speaker-stage/shared-mic.toml` with diarized captions, four speaker textboxes, and Nina/Omar dub tracks.
+- Converted Whisper loading to runtime `dlopen` (no Homebrew dylib linked into app binaries) and enabled GPU Whisper by default on macOS.
+
+### Rune app rebuild and verification
+- Initial release build exposed Homebrew `libwhisper`/`libggml` linkage; fixed with the runtime loader, then rebuilt via `scripts/bevry-app.sh`.
+- Installed `~/Applications/Isocast (Bevry).app` build `1798095895`:
+  - Signed with `Bevry Self-Signing`; `codesign --verify --deep --strict` passed.
+  - No Slint symbols (`i_slint_core` absent); contains `isocast_rune::`.
+  - Packaged binaries have system-only library dependencies.
+  - Relaunch with isolated support stayed running (`APP_RUNNING`).
+  - Read-only isolated `permissions --json` reported `screen_recording`, `camera`, `microphone`, `system_audio` all **granted**; no TCC changes requested.
+  - No sidecar/Python/uv/whisper-server files in the bundle.
+
+### M1 measurements recorded
+- `crates/isocast-speech/examples/m1_bench.rs` (release, cached models):
+  - Whisper multilingual GPU, 6 threads: load 558 ms, first 696 ms, warm 510 ms per 2 s clip.
+  - OPUS-MT: load 514 ms, warm 251 ms/sentence.
+  - ArboTTS Nina: load 398 ms, warm 60–68 ms per 2.4 s clip.
+  - ECAPA: load 284 ms, warm 63–66 ms/utterance.
+  - All-model peak RSS: ~1.04 GiB.
+- Live release isolated daemon with `shared-mic.toml`: first caption key at 4.2 s from cold engine start; both `s1.*`/`s2.*` and mixed keys observed.
+- 15 s shared-mic recording: 450 frames, 0 dropped frames, 0 audio dropouts; tracks `program` + `dub:shared-mic:dub-a` + `dub:shared-mic:dub-b`; daemon CPU avg ~39% / peak 111% of one core; RSS max ~1.15 GiB including recording.
+- 9 s full-scene MODNet recording: 270 frames, 0 dropped frames, 0 audio dropouts; CPU avg ~85% / peak 120% of one core; RSS max ~272 MiB.
+- <SCRATCH_VOLUME> cleaned from 66 MiB to ~23 GiB free.
+
+### Final verification
+- `cargo fmt --all -- --check` passed.
+- Protocol: 192 passed.
+- Engine: 336 passed, 3 ignored.
+- Rune: 134 passed (including 7 speech tests).
+- Mux: 7 passed.
+- Speech: 15 lib tests plus Whisper/Arbo/translate/ECAPA integration tests passed.
+- Clippy passed for protocol/mux/speech (all targets) and engine/CLI/daemon/Rune (libs/bins).
+- Generated reference-docs and third-party notices checks passed.
+
+### Remaining open items
+- Stream dub tracks and RTMP/FLV subtitle behavior (program recordings already carry separate dub tracks; streams still send only the program mix).
+- Automatic active-speaker dimming (manual `dim` filters remain available).
+- Long-duration (>15 s) native performance runs.
+- Developer ID notarization (ad-hoc app/DMG built and verified).
+
+Working tree is clean; final commits are `d55e328`, `d929aa8`, and `ab849fc`.
+
+---
+
+# response
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d59c61f44ffeYnyB25bgn6Omz5", "message": "msg_2a72706f0001QgPniKw92toBIH", "time": "2026-12-24T08:24:42.486Z" }
+```
+
+The Rune app rebuild is still running in the background. The stream dub-track implementation and active-speaker focus are complete, tested, and verified live on the M1; once the rebuild finishes I will verify the installed app and commit the final changes.
+
+---
+
+# response
+
+``` json
+{ "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d59c61f44ffeYnyB25bgn6Omz5", "message": "msg_2a72c71770012sqMcx1F4zf1gX", "time": "2026-12-24T08:30:37.436Z" }
+```
+
+Implemented and committed both remaining acceptance items.
+
+### 1. Native dub audio tracks over Enhanced RTMP
+- Program audio taps now carry separate dub PCM into the shared encoder, which encodes live, Twitch VOD, and dub AAC tracks together.
+- Streams snapshot enabled `dubbing` filters with `separate_track = true`, advertise each extra track in `audioTrackIdInfoMap` with `language` (ISO 639-2), `name` (`dub:<source>:<filter>`), and `voice`, and repeat headers/layout on reconnect.
+- Track numbering:
+  - Track 0: live program mix
+  - Twitch: track 1 reserved for the VOD archive; dub tracks start at ID 2
+  - Other destinations: dub tracks start at ID 1
+- Explicit server refusal falls back to the main track with a diagnostic warning.
+
+**Live verification on M1 using a mock Enhanced RTMP receiver:**
+- 15 s custom stream with `shared-mic.toml`: tracks 0/1/2, 693 frames each, non-silent distinct dub tracks, 0 audio dropouts, `target_audio_kbps = 384`, metadata keys 1/2 with `eng`, names/voices.
+- 15 s Twitch stream with `leave_out_of_vod`: tracks 0, VOD 1, dub 2/3; 692 frames each; 0 audio dropouts; `target_audio_kbps = 512`.
+- 15 s Twitch stream without exclusions: tracks 0/2/3; 692 frames each; metadata keys 2/3 only, confirming track 1 remains reserved on Twitch.
+
+### 2. Automatic active-speaker dimming for diarized slots
+- Added `focus_speaker` and `focus_source` to `color_correction` with setup validation.
+- Diarized final utterances publish `speaker.<source>.active` and `speaker.active` data keys until the cue hold expires.
+- Focus filters apply only while a different speaker slot is active, clear when nobody speaks, and still frames redraw when the active slot changes.
+- `examples/speaker-stage/shared-mic.toml` now enables focus dimming on both speakers and rings; Rune renders the new fields.
+
+**Live verification on M1:**
+- Speaker keys observed on the release daemon: `1 -> 0 -> 1 -> 2 -> 0 -> 1`.
+- Release `frame program` check with a focus dim filter on a static source: mean luma **75.15** at slots 0/1, **48.79** at slot 2, restored to **75.15** at slot 0.
+
+### App and final checks
+- Rebuilt and installed `Isocast (Bevry).app`: version `0.0.16`, build **1798100416**, signed with `Bevry Self-Signing`, `codesign --verify --deep --strict` passed, no Slint symbols, `isocast_rune::` present, bundled CLI/engine include the new focus schema.
+- Isolated relaunch stayed running (`APP_RUNNING`); read-only permissions reported `screen_recording`, `camera`, `microphone`, and `system_audio` all **granted**.
+- Final tests: protocol **193**, engine **343** passed / 3 ignored, Rune **135**, mux **7**, speech **15**; fmt, clippy, generated-doc and notices checks passed.
+- Commits: `[GOVERNMENT_ID_1]`, `700d3b5`, `0910d09`; working tree clean.
+
+Remaining open items are outside these two features: RTMP/FLV timed-text subtitle fallback, per-source RMS focus for non-diarized multi-camera setups, long-duration (>15 s) native measurements, and Developer ID notarization.

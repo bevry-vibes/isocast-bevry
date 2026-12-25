@@ -1848,23 +1848,8 @@
         },
         "type": "object"
       },
-      "BackgroundRemovalBackend": {
-        "description": "Person segmentation backend for the native Background Removal filter.",
-        "oneOf": [
-          {
-            "const": "pphumanseg",
-            "description": "PP-HumanSeg via tract, bundled and cross-platform legacy fallback.",
-            "type": "string"
-          },
-          {
-            "const": "modnet",
-            "description": "MODNet photographic portrait matting via the realtime ONNX Runtime\nhelper, with a tract fallback (Apache-2.0).",
-            "type": "string"
-          }
-        ]
-      },
-      "BackgroundRemovalFilter": {
-        "description": "Background Removal: a native human matte backed by MODNet (default) or\nPP-HumanSeg. Older setups using `kind = \"matte\"` still load.",
+      "BackgroundProcessingFilter": {
+        "description": "Background Processing: native person matting backed by MODNet (default)\nor PP-HumanSeg, with a mode for removing or blurring the background.\nOlder setups using `kind = \"background_removal\"` or `kind = \"matte\"`\nstill load.",
         "properties": {
           "backend": {
             "allOf": [
@@ -1874,6 +1859,12 @@
             ],
             "default": "modnet",
             "description": "Segmentation backend: `modnet` (default; realtime open-weight\nportrait matting through the ONNX Runtime helper, letterboxed 16:9\ncapture) or `pphumanseg` (legacy open-weight fallback through tract)."
+          },
+          "blur": {
+            "default": 0.06,
+            "description": "Background blur strength as a fraction of the frame width, 0.0 to 0.5 (used when mode is `blur`).",
+            "format": "float",
+            "type": "number"
           },
           "feather": {
             "default": 0.06,
@@ -1887,6 +1878,15 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BackgroundProcessingMode"
+              }
+            ],
+            "default": "remove",
+            "description": "How to process the background: `remove` (default) cuts the person out over transparent alpha, `blur` keeps the full frame with a blurred background behind the sharp person."
           },
           "temporal": {
             "default": 1.0,
@@ -1903,8 +1903,8 @@
         },
         "type": "object"
       },
-      "BackgroundRemovalFilterResult": {
-        "description": "Background Removal: a native human matte backed by MODNet (default) or\nPP-HumanSeg. Older setups using `kind = \"matte\"` still load.",
+      "BackgroundProcessingFilterResult": {
+        "description": "Background Processing: native person matting backed by MODNet (default)\nor PP-HumanSeg, with a mode for removing or blurring the background.\nOlder setups using `kind = \"background_removal\"` or `kind = \"matte\"`\nstill load.",
         "properties": {
           "backend": {
             "allOf": [
@@ -1914,6 +1914,12 @@
             ],
             "default": "modnet",
             "description": "Segmentation backend: `modnet` (default; realtime open-weight\nportrait matting through the ONNX Runtime helper, letterboxed 16:9\ncapture) or `pphumanseg` (legacy open-weight fallback through tract)."
+          },
+          "blur": {
+            "default": 0.06,
+            "description": "Background blur strength as a fraction of the frame width, 0.0 to 0.5 (used when mode is `blur`).",
+            "format": "float",
+            "type": "number"
           },
           "feather": {
             "default": 0.06,
@@ -1927,6 +1933,15 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BackgroundProcessingMode"
+              }
+            ],
+            "default": "remove",
+            "description": "How to process the background: `remove` (default) cuts the person out over transparent alpha, `blur` keeps the full frame with a blurred background behind the sharp person."
           },
           "temporal": {
             "default": 1.0,
@@ -1942,6 +1957,8 @@
           }
         },
         "required": [
+          "mode",
+          "blur",
           "fps",
           "temporal",
           "feather",
@@ -1949,6 +1966,36 @@
           "backend"
         ],
         "type": "object"
+      },
+      "BackgroundProcessingMode": {
+        "description": "What Background Processing does with the background.",
+        "oneOf": [
+          {
+            "const": "remove",
+            "description": "Cut the person out over transparent alpha (default; Background Removal).",
+            "type": "string"
+          },
+          {
+            "const": "blur",
+            "description": "Keep the full frame with a blurred background behind the sharp person (Background Blur).",
+            "type": "string"
+          }
+        ]
+      },
+      "BackgroundRemovalBackend": {
+        "description": "Person segmentation backend for the native Background Processing filter.",
+        "oneOf": [
+          {
+            "const": "pphumanseg",
+            "description": "PP-HumanSeg via tract, bundled and cross-platform legacy fallback.",
+            "type": "string"
+          },
+          {
+            "const": "modnet",
+            "description": "MODNet photographic portrait matting via the realtime ONNX Runtime\nhelper, with a tract fallback (Apache-2.0).",
+            "type": "string"
+          }
+        ]
       },
       "Binding": {
         "additionalProperties": false,
@@ -9304,7 +9351,7 @@
         ]
       },
       "FaceModel": {
-        "description": "Which detector/descriptor model a Floating Face filter or source uses\nfor face detection and Face Lookup.",
+        "description": "Which detector/descriptor model a Face Video filter or source uses\nfor face detection and Face Lookup.",
         "oneOf": [
           {
             "const": "builtin",
@@ -9827,12 +9874,12 @@
           {
             "allOf": [
               {
-                "$ref": "#/components/schemas/BackgroundRemovalFilter"
+                "$ref": "#/components/schemas/BackgroundProcessingFilter"
               }
             ],
             "properties": {
               "kind": {
-                "const": "background_removal",
+                "const": "background_processing",
                 "type": "string"
               }
             },
@@ -10204,12 +10251,12 @@
           {
             "allOf": [
               {
-                "$ref": "#/components/schemas/BackgroundRemovalFilterResult"
+                "$ref": "#/components/schemas/BackgroundProcessingFilterResult"
               }
             ],
             "properties": {
               "kind": {
-                "const": "background_removal",
+                "const": "background_processing",
                 "type": "string"
               }
             },
@@ -10450,7 +10497,7 @@
         "type": "string"
       },
       "FloatingFaceFilter": {
-        "description": "Floating Face: one combined square filter with shared bounds for face\ndetection/cropping, avatar fallback, circle crop, optional circle border\nand radial audio spectrum. Face detection switches on face lookup (using\nthe Face Avatar picture as the reference so multiple Floating Faces can\nfollow different people), face cropping, and fallback to the avatar when\nthe face is missing. The output is always square.",
+        "description": "Face Video: one combined square filter with shared bounds for face\ndetection/cropping, avatar fallback, circle crop, optional circle border\nand radial audio spectrum. Face detection switches on face lookup (using\nthe Face Avatar picture as the reference so multiple Face Video sources can\nfollow different people), face cropping, and fallback to the avatar when\nthe face is missing. The output is always square.",
         "properties": {
           "audio_source": {
             "default": "program",
@@ -10555,7 +10602,7 @@
           },
           "face_lookup": {
             "default": false,
-            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.",
+            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Face Video sources can follow separate people.",
             "type": "boolean"
           },
           "face_model": {
@@ -10571,6 +10618,13 @@
             "default": true,
             "description": "Show the Face Avatar picture while no face is found (or Face Lookup finds no match).",
             "type": "boolean"
+          },
+          "fallback_hold_ms": {
+            "default": 3000,
+            "description": "Time without a detected face before switching to the Face Avatar, in milliseconds, 0 to 10000. Default 3000 gives a few seconds of grace so brief detector misses never flash the avatar.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "glow": {
             "default": 0.5,
@@ -10633,7 +10687,7 @@
         "type": "object"
       },
       "FloatingFaceFilterResult": {
-        "description": "Floating Face: one combined square filter with shared bounds for face\ndetection/cropping, avatar fallback, circle crop, optional circle border\nand radial audio spectrum. Face detection switches on face lookup (using\nthe Face Avatar picture as the reference so multiple Floating Faces can\nfollow different people), face cropping, and fallback to the avatar when\nthe face is missing. The output is always square.",
+        "description": "Face Video: one combined square filter with shared bounds for face\ndetection/cropping, avatar fallback, circle crop, optional circle border\nand radial audio spectrum. Face detection switches on face lookup (using\nthe Face Avatar picture as the reference so multiple Face Video sources can\nfollow different people), face cropping, and fallback to the avatar when\nthe face is missing. The output is always square.",
         "properties": {
           "audio_source": {
             "default": "program",
@@ -10738,7 +10792,7 @@
           },
           "face_lookup": {
             "default": false,
-            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.",
+            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Face Video sources can follow separate people.",
             "type": "boolean"
           },
           "face_model": {
@@ -10754,6 +10808,13 @@
             "default": true,
             "description": "Show the Face Avatar picture while no face is found (or Face Lookup finds no match).",
             "type": "boolean"
+          },
+          "fallback_hold_ms": {
+            "default": 3000,
+            "description": "Time without a detected face before switching to the Face Avatar, in milliseconds, 0 to 10000. Default 3000 gives a few seconds of grace so brief detector misses never flash the avatar.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "glow": {
             "default": 0.5,
@@ -10826,6 +10887,7 @@
           "smoothing",
           "deadband",
           "hold_ms",
+          "fallback_hold_ms",
           "avatar",
           "circle_crop",
           "radius",
@@ -10846,7 +10908,7 @@
         "type": "object"
       },
       "FloatingFaceSource": {
-        "description": "Floating Face source: a square derived video source that displays a\nfloating face/avatar inside a circle with the live audio spectrum ring,\nusing one combined pipeline over an existing video source. It has the\nsame settings as the combined Floating Face filter plus the source it\nderives from.",
+        "description": "Face Video source: a square derived video source that displays a\nfloating face/avatar inside a circle with the live audio spectrum ring,\nusing one combined pipeline over an existing video source. It has the\nsame settings as the combined Face Video filter plus the source it\nderives from.",
         "properties": {
           "audio_source": {
             "default": "program",
@@ -10951,7 +11013,7 @@
           },
           "face_lookup": {
             "default": false,
-            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.",
+            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Face Video sources can follow separate people.",
             "type": "boolean"
           },
           "face_model": {
@@ -10967,6 +11029,13 @@
             "default": true,
             "description": "Show the Face Avatar picture while no face is found (or Face Lookup finds no match).",
             "type": "boolean"
+          },
+          "fallback_hold_ms": {
+            "default": 3000,
+            "description": "Time without a detected face before switching to the Face Avatar, in milliseconds, 0 to 10000. Default 3000 gives a few seconds of grace so brief detector misses never flash the avatar.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "glow": {
             "default": 0.5,
@@ -11015,7 +11084,7 @@
             "type": "number"
           },
           "source": {
-            "description": "Existing video source whose frames feed this Floating Face source.",
+            "description": "Existing video source whose frames feed this Face Video source.",
             "type": "string"
           },
           "spectrum": {
@@ -11036,7 +11105,7 @@
         "type": "object"
       },
       "FloatingFaceSourceResult": {
-        "description": "Floating Face source: a square derived video source that displays a\nfloating face/avatar inside a circle with the live audio spectrum ring,\nusing one combined pipeline over an existing video source. It has the\nsame settings as the combined Floating Face filter plus the source it\nderives from.",
+        "description": "Face Video source: a square derived video source that displays a\nfloating face/avatar inside a circle with the live audio spectrum ring,\nusing one combined pipeline over an existing video source. It has the\nsame settings as the combined Face Video filter plus the source it\nderives from.",
         "properties": {
           "audio_source": {
             "default": "program",
@@ -11141,7 +11210,7 @@
           },
           "face_lookup": {
             "default": false,
-            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Floating Faces can follow separate people.",
+            "description": "Face Lookup: follow the person in the Face Avatar picture instead of the largest face, so separate Face Video sources can follow separate people.",
             "type": "boolean"
           },
           "face_model": {
@@ -11157,6 +11226,13 @@
             "default": true,
             "description": "Show the Face Avatar picture while no face is found (or Face Lookup finds no match).",
             "type": "boolean"
+          },
+          "fallback_hold_ms": {
+            "default": 3000,
+            "description": "Time without a detected face before switching to the Face Avatar, in milliseconds, 0 to 10000. Default 3000 gives a few seconds of grace so brief detector misses never flash the avatar.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "glow": {
             "default": 0.5,
@@ -11205,7 +11281,7 @@
             "type": "number"
           },
           "source": {
-            "description": "Existing video source whose frames feed this Floating Face source.",
+            "description": "Existing video source whose frames feed this Face Video source.",
             "type": "string"
           },
           "spectrum": {
@@ -11234,6 +11310,7 @@
           "smoothing",
           "deadband",
           "hold_ms",
+          "fallback_hold_ms",
           "avatar",
           "circle_crop",
           "radius",

@@ -1,3 +1,6 @@
+* Assisted-by: OpenCode · DeepSeek V4.1 Flash <opencode-opencodego-deepseekv41flash@local>
+* Companion: [1798149460000-isocast-floating-face.companion.md](1798149460000-isocast-floating-face.companion.md)
+
 # Floating Face, Desert Ant models, subtitles and mixer follow-scene (2026-12-25)
 
 ## Objective

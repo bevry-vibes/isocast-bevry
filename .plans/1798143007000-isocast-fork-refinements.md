@@ -1,6 +1,7 @@
-# Isocast fork refinements (2026-12-25 feedback)
-
 * Assisted-by: OpenCode · DeepSeek V4.1 Flash <opencode-opencodego-deepseekv41flash@local>
+* Companion: [1798143007000-isocast-fork-refinements.companion.md](1798143007000-isocast-fork-refinements.companion.md)
+
+# Isocast fork refinements (2026-12-25 feedback)
 
 ## Objective
 
