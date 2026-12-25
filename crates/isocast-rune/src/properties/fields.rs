@@ -4,8 +4,10 @@ use rune::{El, FileDialogOptions, Tx, col, el, row};
 use serde_json::{Value, json};
 
 use super::schema::{self, Field, FieldType};
-use super::{Options, State, Tab, choice, devices, filters, form, input, line, section};
-use crate::{App, engine, kit, model, zoom};
+use super::{
+    Options, State, Tab, choice, choice_noted, devices, filters, form, input, line, section,
+};
+use crate::{App, engine, kit, model, model_info, zoom};
 
 pub(super) fn text(value: &Value) -> String {
     match value {
@@ -425,17 +427,45 @@ const FACE_CROP_GROUPS: &[FieldGroup] = &[
     },
 ];
 
+const SUBTITLES_GROUPS: &[FieldGroup] = &[
+    FieldGroup {
+        title: "Source",
+        fields: &["source", "speaker", "language"],
+    },
+    FieldGroup {
+        title: "Style",
+        fields: &[
+            "font",
+            "max_font_size",
+            "weight",
+            "italic",
+            "color",
+            "outline",
+            "shadow",
+            "background",
+            "align",
+            "padding",
+            "width",
+            "height",
+        ],
+    },
+];
+
 fn groups_for(kind: &str) -> &'static [FieldGroup] {
     match kind {
         "floating_face" => FLOATING_FACE_GROUPS,
         "background_processing" | "background_removal" | "matte" => BACKGROUND_GROUPS,
         "face_crop" => FACE_CROP_GROUPS,
+        "subtitles" => SUBTITLES_GROUPS,
         _ => &[],
     }
 }
 
 pub(super) fn append(s: &App, mut body: El, value: &Value, fields: &[Field]) -> El {
     let kind = value["kind"].as_str().unwrap_or_default();
+    if kind == "speech" && s.properties.tab == Tab::Properties {
+        return speech_properties(s, body, value, fields);
+    }
     let groups = groups_for(kind);
     if groups.is_empty() {
         for f in fields.iter().filter(|f| visible(s, value, &f.name)) {
@@ -475,6 +505,106 @@ pub(super) fn append(s: &App, mut body: El, value: &Value, fields: &[Field]) -> 
     body
 }
 
+fn speech_properties(s: &App, mut body: El, value: &Value, fields: &[Field]) -> El {
+    let pick = |name: &str| fields.iter().find(|f| f.name == name);
+    body = body.child(section("Source"));
+    for name in [
+        "source",
+        "source_language",
+        "asr_engine",
+        "translator_backend",
+        "diarize",
+        "speaker_count",
+        "diarizer_threshold",
+    ] {
+        if let Some(f) = pick(name).filter(|f| visible(s, value, &f.name)) {
+            body = field(s, body, value, f, &f.name);
+        }
+    }
+    for (name, title) in [
+        ("subtitles", "Subtitles Generation"),
+        ("dubbing", "Dub Generation"),
+    ] {
+        if let Some(f) = pick(name).filter(|f| visible(s, value, &f.name)) {
+            body = speech_generation(s, body, value, f, name, title);
+        }
+    }
+    let handled = [
+        "source",
+        "source_language",
+        "asr_engine",
+        "translator_backend",
+        "diarize",
+        "speaker_count",
+        "diarizer_threshold",
+        "subtitles",
+        "dubbing",
+    ];
+    for f in fields
+        .iter()
+        .filter(|f| !handled.contains(&f.name.as_str()) && visible(s, value, &f.name))
+    {
+        body = field(s, body, value, f, &f.name);
+    }
+    body
+}
+
+fn speech_generation(s: &App, mut body: El, obj: &Value, f: &Field, path: &str, title: &str) -> El {
+    let raw = &obj[path];
+    let on = !raw.is_null();
+    let key = format!("{}{path}", s.properties.scope());
+    let dest = path.to_owned();
+    let start = schema::start_value(f);
+    let toggle = kit::toggle(key, "Enabled", on, move |s| {
+        s.properties
+            .discard_inputs(&format!("{}{}.", s.properties.scope(), dest));
+        write_app(s, &dest, if on { Value::Null } else { start.clone() });
+    });
+    body = body.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(10.)
+            .h(30.)
+            .child(kit::title(title).shrink().truncate())
+            .child(el().grow(1.).h(1.).fill(kit::line()))
+            .child(toggle),
+    );
+    if on && let FieldType::Object(inner) = &f.ty {
+        for child in inner {
+            if path == "dubbing"
+                && child.name == "speaker"
+                && !s.properties.source["diarize"].as_bool().unwrap_or(false)
+            {
+                continue;
+            }
+            let name = format!("{path}.{}", child.name);
+            body = field(s, body, raw, child, &name);
+        }
+    }
+    body
+}
+
+fn voice_choices(engine: &str) -> (Options, Vec<Option<String>>) {
+    let values: &[&str] = match engine {
+        "arbo" => &["nina", "omar"],
+        "say" => &["Samantha", "Damayanti"],
+        _ => &[],
+    };
+    let mut options = Vec::new();
+    let mut notes = Vec::new();
+    for value in values {
+        let label = match *value {
+            "nina" => "Nina".to_owned(),
+            "omar" => "Omar".to_owned(),
+            other => other.to_string(),
+        };
+        options.push((json!(value), label));
+        notes.push(model_info::summary("voice", value));
+    }
+    (options, notes)
+}
+
 fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
     let raw = &obj[&f.name];
     let v = if raw.is_null() {
@@ -484,12 +614,28 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
     };
     let key = format!("{}{path}", s.properties.scope());
     let dest = path.to_owned();
-    let label = if f.unit.is_empty() {
+    // Nested object fields carry no kind of their own; keep the sheet's
+    // source kind so labels and model pickers know they are speech fields.
+    let kind = match obj["kind"].as_str() {
+        Some(kind) if !kind.is_empty() => kind,
+        _ => s.properties.kind(),
+    };
+    let label = if kind == "speech" {
+        match path.rsplit('.').next().unwrap_or(path) {
+            "source_language" => "Original Language".to_owned(),
+            "embed_stream_container" => "Embed inside the streaming container".to_owned(),
+            "embed_record_container" => "Embed inside the recording container".to_owned(),
+            "embed_file" => "Save as files alongside the recording".to_owned(),
+            "subtitles" => "Subtitles Generation".to_owned(),
+            "dubbing" => "Dub Generation".to_owned(),
+            _ if f.unit.is_empty() => f.label.clone(),
+            _ => format!("{} ({})", f.label, f.unit),
+        }
+    } else if f.unit.is_empty() {
         f.label.clone()
     } else {
         format!("{} ({})", f.label, f.unit)
     };
-    let kind = obj["kind"].as_str().unwrap_or_default();
     if s.properties.tab == Tab::Properties && kind == "audio_spectrum" && path == "spectra" {
         return body.child(line("Spectra", spectrum_options(s, "spectra")));
     }
@@ -633,6 +779,31 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
         choice(s, path, "Speaker", v, options, move |s, value| {
             write_app(s, &dest, value)
         })
+    } else if s.properties.tab == Tab::Properties
+        && kind == "speech"
+        && path.ends_with(".voice")
+        && obj["tts_engine"]
+            .as_str()
+            .is_some_and(|engine| matches!(engine, "arbo" | "say"))
+    {
+        let engine = obj["tts_engine"].as_str().unwrap_or("arbo");
+        let (mut options, mut notes) = voice_choices(engine);
+        let current = text(v);
+        if !options
+            .iter()
+            .any(|(value, _)| value.as_str() == Some(current.as_str()))
+        {
+            options.insert(0, (v.clone(), format!("{current} · custom")));
+            notes.insert(
+                0,
+                Some(format!(
+                    "{current} · custom voice name · availability and licence depend on the selected TTS engine; performance unmeasured."
+                )),
+            );
+        }
+        choice_noted(s, path, &label, v, options, notes, move |s, value| {
+            write_app(s, &dest, value)
+        })
     } else if kind == "face_crop" && path == "zoom" {
         let current = v.as_str().unwrap_or("custom").to_owned();
         let options: Options = vec![
@@ -758,47 +929,54 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                 kit::toggle(key, &label, on, move |s| write_app(s, &dest, json!(!on)))
             }
             FieldType::Enum(options) => {
-                let opts = options
-                    .iter()
-                    .map(|o| {
-                        let value = o.as_str().unwrap_or_default();
-                        let language = matches!(
-                            f.name.as_str(),
-                            "language" | "source_language" | "target_language"
-                        );
-                        let label = match (f.name.as_str(), value) {
-                            (_, _) if language && value == "en" => "English".to_owned(),
-                            (_, _) if language && value == "id" => "Indonesian".to_owned(),
-                            (_, _) if language && value == "none" => {
-                                "None / Do not translate".to_owned()
-                            }
-                            ("face_model", "builtin") => "Built-in YuNet".to_owned(),
-                            ("face_model", "desert_ant") => "Desert Ant Face".to_owned(),
-                            ("asr_engine", "desert_ant") => "Desert Ant Voz".to_owned(),
-                            ("mode", "remove")
-                                if matches!(
-                                    kind,
-                                    "background_processing" | "background_removal" | "matte"
-                                ) =>
-                            {
-                                "Background Removal".to_owned()
-                            }
-                            ("mode", "blur")
-                                if matches!(
-                                    kind,
-                                    "background_processing" | "background_removal" | "matte"
-                                ) =>
-                            {
-                                "Background Blur".to_owned()
-                            }
-                            _ => schema::humanize(&text(o)),
-                        };
-                        (o.clone(), label)
+                let language = matches!(
+                    f.name.as_str(),
+                    "language" | "source_language" | "target_language"
+                );
+                let mut opts: Options = Vec::new();
+                let mut notes: Vec<Option<String>> = Vec::new();
+                for o in options {
+                    let value = o.as_str().unwrap_or_default();
+                    let label = match (f.name.as_str(), value) {
+                        (_, _) if language && value == "auto" => "Autodetect".to_owned(),
+                        (_, _) if language && value == "en" => "English".to_owned(),
+                        (_, _) if language && value == "id" => "Indonesian".to_owned(),
+                        (_, _) if language && value == "none" => {
+                            "None / Do not translate".to_owned()
+                        }
+                        ("face_model", "builtin") => "Built-in YuNet".to_owned(),
+                        ("face_model", "desert_ant") => "Desert Ant Face".to_owned(),
+                        ("asr_engine", "desert_ant") => "Desert Ant Voz".to_owned(),
+                        ("mode", "remove")
+                            if matches!(
+                                kind,
+                                "background_processing" | "background_removal" | "matte"
+                            ) =>
+                        {
+                            "Background Removal".to_owned()
+                        }
+                        ("mode", "blur")
+                            if matches!(
+                                kind,
+                                "background_processing" | "background_removal" | "matte"
+                            ) =>
+                        {
+                            "Background Blur".to_owned()
+                        }
+                        _ => schema::humanize(&text(o)),
+                    };
+                    opts.push((o.clone(), label));
+                    notes.push(model_info::summary(f.name.as_str(), value));
+                }
+                if notes.iter().any(Option::is_some) {
+                    choice_noted(s, path, &label, v, opts, notes, move |s, value| {
+                        write_app(s, &dest, value)
                     })
-                    .collect();
-                choice(s, path, &label, v, opts, move |s, value| {
-                    write_app(s, &dest, value)
-                })
+                } else {
+                    choice(s, path, &label, v, opts, move |s, value| {
+                        write_app(s, &dest, value)
+                    })
+                }
             }
             FieldType::Object(inner) => {
                 let on = !raw.is_null();

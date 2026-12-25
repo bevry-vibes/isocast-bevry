@@ -272,6 +272,16 @@ const MENUS: &[Menu] = &[
                 ["Show Controls Dock", "Hide Controls Dock"],
                 SHOWN,
             ),
+            switch(
+                "Subtitles & Dubbing",
+                |s| s.layout.dubbing ^= true,
+                |s| s.layout.dubbing,
+                [
+                    "Show Subtitles & Dubbing Dock",
+                    "Hide Subtitles & Dubbing Dock",
+                ],
+                SHOWN,
+            ),
         ],
     ),
     (

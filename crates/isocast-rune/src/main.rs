@@ -16,6 +16,7 @@ mod cues;
 mod desk;
 mod desktop;
 mod diagnostics;
+mod dubbing;
 mod history;
 mod hotkeys;
 mod kit;
@@ -56,6 +57,7 @@ mod daemon;
 mod engine;
 #[allow(dead_code)]
 mod model;
+mod model_info;
 #[allow(dead_code)]
 mod session;
 

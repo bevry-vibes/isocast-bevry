@@ -38,6 +38,9 @@ impl Default for PreviewPrefs {
 pub struct Layout {
     pub preview: PreviewPrefs,
     pub visible: [bool; 5],
+    /// The Subtitles & Dubbing panel beside the program video.
+    pub dubbing: bool,
+    pub dubbing_width: f32,
     pub locked: bool,
     pub status: bool,
     pub transport: bool,
@@ -53,6 +56,8 @@ impl Default for Layout {
             widths: DEFAULT,
             height: 0.,
             visible: [true; 5],
+            dubbing: true,
+            dubbing_width: 360.,
             locked: false,
             start: DEFAULT,
             status: true,
@@ -116,6 +121,11 @@ impl Layout {
             l.status = obj["status_bar"].as_bool().unwrap_or(true);
             l.transport = obj["source_toolbar"].as_bool().unwrap_or(true);
             l.locked = obj["docks_locked"].as_bool().unwrap_or(false);
+            l.dubbing = obj["dubbing_dock"].as_bool().unwrap_or(true);
+            l.dubbing_width = obj["dubbing_width"]
+                .as_f64()
+                .unwrap_or(360.)
+                .clamp(240., 640.) as f32;
             l.preview.snapping = obj["snapping"]["enabled"].as_bool().unwrap_or(true);
             l.preview.distance = obj["snapping"]["distance"]
                 .as_f64()
@@ -139,6 +149,8 @@ impl Layout {
         obj["status_bar"] = json!(self.status);
         obj["source_toolbar"] = json!(self.transport);
         obj["docks_locked"] = json!(self.locked);
+        obj["dubbing_dock"] = json!(self.dubbing);
+        obj["dubbing_width"] = json!(self.dubbing_width);
         obj["docks_height"] = json!(self.height);
         obj["snapping"] = json!({"enabled":self.preview.snapping,"distance":self.preview.distance});
         obj["preview_rate"] = json!(if self.preview.limit_fps {
@@ -153,6 +165,8 @@ impl Layout {
         self.widths = DEFAULT;
         self.height = 0.;
         self.visible = [true; 5];
+        self.dubbing = true;
+        self.dubbing_width = 360.;
         self.locked = false;
     }
 

@@ -96,6 +96,11 @@ impl ClientState {
     pub fn collection(&self) -> Option<&str> {
         self.library.0.as_deref()
     }
+
+    /// Whether this client has live worker channels to ask the engine.
+    pub fn attached(&self) -> bool {
+        self.requests.is_some()
+    }
 }
 
 #[cfg(test)]

@@ -709,8 +709,27 @@ fn choice(
     options: Options,
     pick: impl Fn(&mut App, Value) + 'static,
 ) -> El {
+    choice_noted(s, key, label, current, options, Vec::new(), pick)
+}
+
+/// A picker whose model options can show short maker, licence, runtime and
+/// performance notes on hover, and the selected option's note below it.
+pub(super) fn choice_noted(
+    s: &App,
+    key: &str,
+    label: &str,
+    current: &Value,
+    options: Options,
+    notes: Vec<Option<String>>,
+    pick: impl Fn(&mut App, Value) + 'static,
+) -> El {
     let key = format!("{}{key}", s.properties.scope());
     let open = s.properties.menu == key;
+    let current_note = options
+        .iter()
+        .enumerate()
+        .find(|(_, (v, _))| v == current)
+        .and_then(|(i, _)| notes.get(i).cloned().flatten());
     let shown = options
         .iter()
         .find(|(v, _)| v == current)
@@ -726,7 +745,7 @@ fn choice(
         return kit::muted(shown).wrap().py(5.);
     }
     let menu_key = key.clone();
-    let trigger = row()
+    let mut trigger = row()
         .key(key.clone())
         .role("button")
         .focusable(true)
@@ -758,6 +777,9 @@ fn choice(
                 menu_key.clone()
             }
         });
+    if let Some(note) = &current_note {
+        trigger = trigger.help(note.clone());
+    }
     let mut view = col().w_full().gap(2.).child(trigger);
     if open {
         let height = (options.len() as f32 * 28.).min(168.);
@@ -766,37 +788,40 @@ fn choice(
         for (i, (value, name)) in options.into_iter().enumerate() {
             let selected = current == &value;
             let pick = pick.clone();
-            list = list.child(
-                row()
-                    .key(format!("{key}/{i}"))
-                    .h(28.)
-                    .px(9.)
-                    .center_y()
-                    .role("option")
-                    .focusable(true)
-                    .checked(selected)
-                    .label(&name)
-                    .tab_always(true)
-                    .focus_ring(2., 1., kit::accent())
-                    .press_on_return()
-                    .cursor(rune::Cursor::Pointer)
-                    .fill(if selected {
-                        kit::selected()
-                    } else {
-                        kit::inset()
-                    })
-                    .hover_fill(kit::hover())
-                    .child(
-                        kit::label(&name)
-                            .shrink()
-                            .truncate()
-                            .help_when_truncated(name),
-                    )
-                    .on_press(move |s: &mut App| {
-                        s.properties.menu.clear();
-                        pick(s, value.clone());
-                    }),
-            );
+            let note = notes.get(i).cloned().flatten();
+            let mut option = row()
+                .key(format!("{key}/{i}"))
+                .h(28.)
+                .px(9.)
+                .center_y()
+                .role("option")
+                .focusable(true)
+                .checked(selected)
+                .label(&name)
+                .tab_always(true)
+                .focus_ring(2., 1., kit::accent())
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .fill(if selected {
+                    kit::selected()
+                } else {
+                    kit::inset()
+                })
+                .hover_fill(kit::hover())
+                .child(
+                    kit::label(&name)
+                        .shrink()
+                        .truncate()
+                        .help_when_truncated(name),
+                )
+                .on_press(move |s: &mut App| {
+                    s.properties.menu.clear();
+                    pick(s, value.clone());
+                });
+            if let Some(note) = note {
+                option = option.help(note);
+            }
+            list = list.child(option);
         }
         view = view.child(
             col()
@@ -806,6 +831,15 @@ fn choice(
                 .h(height)
                 .scroll(Default::default())
                 .child(list),
+        );
+    }
+    if let Some(note) = current_note {
+        view = view.child(
+            kit::muted(note)
+                .key(format!("{key}/summary"))
+                .wrap()
+                .px(9.)
+                .py(2.),
         );
     }
     view

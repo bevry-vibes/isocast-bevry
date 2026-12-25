@@ -173,10 +173,11 @@ fn speech_properties_show_subtitles_dubbing_and_disable_translator_for_none() {
     with_speech(&mut desk, "none", true, true);
     desk.rt.update(|s, _| crate::properties::open(s, "speech"));
     desk.settle();
-    desk.shows("Subtitles");
-    desk.shows("Dubbing");
-    desk.shows("Embed container");
-    desk.shows("Embed file");
+    desk.shows("Subtitles Generation");
+    desk.shows("Dub Generation");
+    desk.shows("Embed inside the streaming container");
+    desk.shows("Embed inside the recording container");
+    desk.shows("Save as files alongside the recording");
     desk.shows("None / Do not translate");
     desk.shows("TTS engine");
     desk.shows("Voice");
@@ -571,9 +572,9 @@ fn add_subtitles_lists_pipelines_available_to_the_scene_and_names_live() {
     desk.click("source:add:subtitles");
     // Mic is an Audio Mixer source available to all scenes; the intro-only
     // source is not available to the main scene.
-    desk.shows("Reading Subtitles & Dubbing · en → id");
-    desk.shows("Second Subtitles & Dubbing · en → id");
-    desk.hides("Intro Speech · en → id");
+    desk.shows("Reading Subtitles & Dubbing · auto → id");
+    desk.shows("Second Subtitles & Dubbing · auto → id");
+    desk.hides("Intro Speech · auto → id");
     desk.click("source:new:choice:1");
     desk.click("source:new:add");
     let (id, params) = take_apply(&mut desk);
@@ -812,5 +813,305 @@ fn follow_scene_on_speech_tracks_the_underlying_source_scene() {
     assert!(
         has_key(&desk, "mixer:M:speech"),
         "follow-scene off shows speech in every scene"
+    );
+}
+
+#[test]
+fn speech_properties_offer_original_language_autodetect_generation_groups_and_model_summaries() {
+    let mut desk = Desk::sized((1280., 2400.));
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "speech",
+        "name": "Speech",
+        "kind": "speech",
+        "source": "mic",
+        "source_language": "auto",
+        "subtitles": {
+            "target_language": "id",
+            "embed_stream_container": true,
+            "embed_record_container": false,
+            "embed_file": true
+        },
+        "dubbing": {
+            "target_language": "id",
+            "tts_engine": "arbo",
+            "voice": "nina",
+            "separate_track": true,
+            "replace_original": false
+        }
+    }));
+    desk.changed("speech");
+    desk.wait(1.);
+    desk.rt.update(|s, _| crate::properties::open(s, "speech"));
+    desk.settle();
+    desk.shows("Original Language");
+    desk.shows("Autodetect");
+    desk.shows("Subtitles Generation");
+    desk.shows("Dub Generation");
+    desk.shows("Enabled");
+    desk.shows("Embed inside the streaming container");
+    desk.shows("Embed inside the recording container");
+    desk.shows("Save as files alongside the recording");
+    desk.hides("Embed container");
+    desk.hides("Embed file");
+    // Selected model summaries appear below their dropdowns.
+    desk.shows("Maker: OpenAI Whisper");
+    desk.shows("Maker: Helsinki-NLP OPUS-MT");
+    desk.shows("Maker: ARBO-TEAM ArboTTS");
+    desk.shows("Maker: ARBO-TEAM · License: Apache-2.0");
+    // Opening the language dropdown offers Autodetect and supported languages.
+    desk.click("properties/source/source_language");
+    desk.shows("Autodetect");
+    desk.shows("English");
+    desk.shows("Indonesian");
+    desk.click("properties/source/source_language");
+    // The model option hover help carries the same maker/licence/runtime note.
+    desk.click("properties/source/asr_engine");
+    let helps: Vec<String> = desk
+        .rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.help)
+        .collect();
+    assert!(
+        helps.iter().any(|h| h.contains("Maker: Trelis")),
+        "ASR option hover summary missing: {helps:?}"
+    );
+    assert!(
+        helps.iter().any(|h| h.contains("Maker: OpenAI Whisper")),
+        "selected ASR summary missing: {helps:?}"
+    );
+    desk.click("properties/source/asr_engine");
+    // Generation groups can be disabled and enabled.
+    desk.click("properties/source/subtitles");
+    desk.hides("Embed inside the streaming container");
+    desk.click("properties/source/subtitles");
+    desk.shows("Embed inside the streaming container");
+    desk.click("properties/source/dubbing");
+    desk.hides("TTS engine");
+    desk.click("properties/source/dubbing");
+    desk.shows("TTS engine");
+}
+
+#[test]
+fn subtitles_source_properties_put_source_speaker_language_first_and_use_max_font_size() {
+    let mut desk = Desk::sized((1280., 2400.));
+    with_speech(&mut desk, "id", true, false);
+    desk.setup["sources"].as_array_mut().unwrap().push(json!({
+        "id": "captions",
+        "kind": "subtitles",
+        "source": "speech",
+        "language": "id"
+    }));
+    desk.changed("captions");
+    desk.wait(1.);
+    desk.rt
+        .update(|s, _| crate::properties::open(s, "captions"));
+    desk.settle();
+    desk.shows("Source");
+    desk.shows("Style");
+    desk.shows("Max font size");
+    desk.hides("Line height");
+    desk.hides("Wrap width");
+    assert!(!has_key(&desk, "properties/source/line_height"));
+    assert!(!has_key(&desk, "properties/source/wrap_width"));
+    assert!(has_key(&desk, "properties/source/max_font_size"));
+    let top = |key: &str| {
+        desk.rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .0[1]
+    };
+    assert!(top("properties/source/source") < top("properties/source/speaker"));
+    assert!(top("properties/source/speaker") < top("properties/source/language"));
+    assert!(top("properties/source/language") < top("properties/source/font"));
+    assert!(top("properties/source/font") < top("properties/source/max_font_size"));
+}
+
+#[test]
+fn filter_model_dropdowns_show_model_summaries() {
+    let mut desk = Desk::sized((1280., 1600.));
+    desk.setup["sources"][0]["filters"] = json!([
+        {
+            "id": "background-processing",
+            "kind": "background_processing",
+            "mode": "blur",
+            "backend": "modnet"
+        },
+        {
+            "id": "face-crop",
+            "kind": "face_crop",
+            "zoom": "custom"
+        }
+    ]);
+    desk.changed("camera");
+    desk.wait(1.);
+    desk.rt.update(|s, _| crate::properties::open(s, "camera"));
+    desk.settle();
+    desk.click("properties/tab/Filters");
+    desk.click("properties/filters/background-processing");
+    desk.shows("Maker: MODNet");
+    desk.shows("License: Apache-2.0");
+    desk.click("properties/filters/background-processing/backend");
+    let helps: Vec<String> = desk
+        .rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.help)
+        .collect();
+    assert!(
+        helps
+            .iter()
+            .any(|h| h.contains("Maker: PaddleSeg PP-HumanSeg")),
+        "backend option summary missing: {helps:?}"
+    );
+}
+
+#[test]
+fn subtitles_dubbing_dock_shows_three_panes_selectable_lines_delay_and_stats() {
+    let mut desk = Desk::sized((1280., 900.));
+    desk.rt.update(|s, _| {
+        s.layout.dubbing = true;
+        s.dubbing.original = vec![json!({
+            "source": "speech",
+            "language": "en",
+            "time_ms": 5000,
+            "delay_ms": 120,
+            "text": "Original caption line",
+            "state": "final"
+        })];
+        s.dubbing.translated = vec![json!({
+            "source": "speech",
+            "language": "id",
+            "time_ms": 5000,
+            "delay_ms": 1800,
+            "text": "Baris terjemahan",
+            "state": "partial"
+        })];
+        s.dubbing.subtitle_stats = json!({
+            "total": 2, "finals": 1, "partials": 1,
+            "average_delay_ms": 960, "max_delay_ms": 1800,
+            "original_lines": 1, "translated_lines": 1
+        });
+        s.dubbing.dubbing_stats = json!({
+            "clips": 2, "audio_ms": 3400,
+            "average_synthesis_ms": 420, "last_synthesis_ms": 380,
+            "last_delay_ms": 640, "last_target_language": "id",
+            "last_voice": "nina", "last_engine": "arbo"
+        });
+    });
+    desk.settle();
+    for key in [
+        "dubbing-dock",
+        "dubbing-pane-original",
+        "dubbing-pane-translated",
+        "dubbing-pane-stats",
+        "dubbing:original:0",
+        "dubbing:translated:0",
+        "dubbing:original:0:delay",
+        "dubbing:translated:0:delay",
+        "dubbing-stats-delay",
+    ] {
+        assert!(has_key(&desk, key), "dock missing {key}");
+    }
+    desk.shows("Original Language");
+    desk.shows("Translated Language");
+    desk.shows("Statistics");
+    desk.shows("Original caption line");
+    desk.shows("Baris terjemahan");
+    desk.shows("0:05.0");
+    desk.shows("120 ms");
+    desk.shows("1.8s");
+    desk.shows("960 ms avg");
+    desk.shows("1 original · 1 translated");
+    desk.shows("2 · 3.4 s audio");
+    desk.shows("id · nina (arbo)");
+    // The dock sits on the right of the video stage, not below the docks.
+    let dock = desk.rt.presented("dubbing-dock").unwrap().0;
+    assert!(dock[2] > 200. && dock[0] + dock[2] <= 1281., "{dock:?}");
+    // Hiding the panel removes it from the workspace.
+    desk.rt.update(|s, _| s.layout.dubbing = false);
+    desk.wait(1.);
+    assert!(desk.rt.presented("dubbing-dock").is_none());
+}
+
+#[test]
+fn audio_mixer_and_advanced_audio_properties_remove_sources_with_dependents() {
+    let make = || {
+        let mut desk = Desk::sized((1280., 900.));
+        let sources = desk.setup["sources"].as_array_mut().unwrap();
+        sources.insert(
+            0,
+            json!({"id": "spare", "name": "Spare Tone", "kind": "tone"}),
+        );
+        sources.insert(
+            0,
+            json!({
+                "id": "spare-speech",
+                "name": "Spare Speech",
+                "kind": "speech",
+                "source": "spare",
+                "subtitles": {}
+            }),
+        );
+        sources.insert(
+            0,
+            json!({
+                "id": "spare-captions",
+                "name": "Spare Captions",
+                "kind": "subtitles",
+                "source": "spare-speech",
+                "language": "id"
+            }),
+        );
+        if let Some(audio) = desk.setup["recording"]["program"]["audio"].as_array_mut() {
+            audio.push(json!("spare"));
+        } else {
+            desk.setup["recording"]["program"]["audio"] = json!(["spare"]);
+        }
+        desk.changed("spare");
+        desk.wait(1.);
+        desk
+    };
+    let mut desk = make();
+    let [x, y, w, h] = desk.rt.presented("mixer:row:spare").unwrap().0;
+    desk.rt.secondary_down(x + w * 0.5, y + h * 0.5);
+    desk.rt.secondary_up(x + w * 0.5, y + h * 0.5);
+    desk.settle();
+    desk.shows("Remove source…");
+    desk.click("mixer:remove");
+    desk.shows("Remove “Spare Tone”?");
+    desk.click("confirm");
+    serve(&mut desk);
+    let sources = desk.setup["sources"].as_array().unwrap();
+    assert!(sources.iter().all(|s| s["id"] != "spare"));
+    assert!(sources.iter().all(|s| s["id"] != "spare-speech"));
+    assert!(sources.iter().all(|s| s["id"] != "spare-captions"));
+    assert!(
+        desk.setup["recording"]["program"]["audio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v != "spare")
+    );
+    let setup: isocast_protocol::Setup =
+        serde_json::from_value(desk.setup.clone()).expect("cleaned setup");
+    assert!(setup.validate().is_empty(), "{:?}", setup.validate());
+
+    let mut desk = make();
+    desk.rt.update(|s, _| s.open_dialog("mixer", ""));
+    desk.settle();
+    let [x, y, _w, h] = desk.rt.presented("mixer:audio-row:spare").unwrap().0;
+    desk.rt.secondary_down(x + 30., y + h * 0.5);
+    desk.rt.secondary_up(x + 30., y + h * 0.5);
+    desk.settle();
+    desk.shows("Remove “Spare Tone”?");
+    desk.click("confirm");
+    serve(&mut desk);
+    assert!(
+        desk.setup["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["id"] != "spare")
     );
 }

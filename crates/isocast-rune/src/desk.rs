@@ -100,6 +100,7 @@ impl Desk {
                     "get" => self.live(),
                     "status" => self.status.clone(),
                     "hello" => Value::Null,
+                    "data_get" => json!({"revision": 1, "values": {}, "missing": []}),
                     "cue_list" => self.cues.clone(),
                     "hotkeys_actions" => {
                         serde_json::to_value(isocast_protocol::hotkeys::catalogue()).unwrap()

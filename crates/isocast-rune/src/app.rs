@@ -11,8 +11,8 @@ use rune::{Tx, Waker};
 
 use crate::{
     alerts, canvas, client, clock, controls, cover, cues, daemon::Link, desktop, diagnostics,
-    engine, history, hotkeys, library, mixer, palette, preview, projectors, properties, remote,
-    scenes, session::Session, settings, shows, sources, wizard,
+    dubbing, engine, history, hotkeys, library, mixer, palette, preview, projectors, properties,
+    remote, scenes, session::Session, settings, shows, sources, wizard,
 };
 
 /// Ask for a wake this soon to draw at the next refresh. Due before it at 60
@@ -88,6 +88,7 @@ pub struct App {
     pub alerts: alerts::State,
     pub cues: cues::State,
     pub mixer: mixer::State,
+    pub dubbing: dubbing::State,
     pub properties: properties::State,
     pub settings: settings::State,
     pub remote: remote::State,
@@ -285,6 +286,7 @@ fn pump(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= cover::poll(s);
     changed |= canvas::poll(s);
     changed |= cues::poll(s, now, tx);
+    changed |= dubbing::poll(s, now, tx);
     changed |= history::poll(s, now, tx);
     shows::poll(s, now, tx);
     changed |= remote::poll(s, now, tx);

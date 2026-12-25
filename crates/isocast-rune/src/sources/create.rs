@@ -334,6 +334,10 @@ fn choices(s: &App, kind: &str) -> Vec<Choice> {
                 isocast_protocol::SubtitlesTargetLanguage::English => "en",
                 isocast_protocol::SubtitlesTargetLanguage::Indonesian => "id",
             };
+            let language = settings
+                .source_language
+                .language()
+                .unwrap_or(isocast_protocol::SubtitlesLanguage::English);
             pipelines.push((
                 format!(
                     "{} · {} → {target}",
@@ -342,7 +346,7 @@ fn choices(s: &App, kind: &str) -> Vec<Choice> {
                 ),
                 json!({
                     "source": src.id,
-                    "language": settings.source_language.code()
+                    "language": language.code()
                 }),
             ));
         }

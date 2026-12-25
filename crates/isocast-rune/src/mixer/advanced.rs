@@ -5,7 +5,9 @@ use isocast_protocol::{Monitoring, SceneItem, Setup, Source, SourceKind};
 use rune::{El, InputMode, Key, TextStyle, col, el, row};
 use serde_json::json;
 
-use super::{Param, edit_audio, set_monitor, slider, source, streams_to_twitch, toggle_mute};
+use super::{
+    Param, confirm_remove, edit_audio, set_monitor, slider, source, streams_to_twitch, toggle_mute,
+};
 use crate::controls::{live_on_twitch, warning};
 use crate::{App, kit, model};
 
@@ -613,6 +615,10 @@ fn audio_row(s: &App, setup: &Setup, src: &Source, width: f32, attached: &str) -
     .h(ROW + if open { PICKER } else { 0. })
     .fill(kit::panel())
     .border_sides([0., 0., 1., 0.], kit::line())
+    .on_secondary_press({
+        let id = src.id.clone();
+        move |s: &mut App, _, _| confirm_remove(s, &id)
+    })
 }
 
 fn close() -> El {
@@ -746,7 +752,14 @@ pub(super) fn actions(s: &App) -> El {
             "mixer:all",
             "Advanced Audio Properties…",
             |s| s.open_dialog("mixer", ""),
-        ));
+        ))
+        .child(kit::danger("mixer:remove", "Remove source…", {
+            let id = id.clone();
+            move |s| {
+                s.close_dialog();
+                confirm_remove(s, &id);
+            }
+        }));
     kit::sheet(
         name,
         376.,

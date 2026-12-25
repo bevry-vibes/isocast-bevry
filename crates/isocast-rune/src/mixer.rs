@@ -57,6 +57,193 @@ fn edit_audio(s: &mut App, id: &str, fields: Value) {
     }
 }
 
+/// Remove a source from the setup along with everything that depends on
+/// it: Speech / Subtitles / Face Video children, scene placements, recording
+/// routes and filter references. Sources without any scene still reach this
+/// through the Audio Mixer and Advanced Audio Properties.
+pub(super) fn confirm_remove(s: &mut App, id: &str) {
+    let Some(src) = source(s, id) else {
+        return;
+    };
+    let name = model::source_name(src).to_owned();
+    let id = id.to_owned();
+    s.confirm(
+        format!("Remove “{name}”?"),
+        "This removes the source from the setup, every scene, the Audio Mixer and recording routes. Any Audio Subtitles & Dubbing or Face Video sources that depend on it are removed too.",
+        move |s| {
+            s.close_dialog();
+            remove_source(s, &id);
+        },
+    );
+}
+
+fn remove_references(scene: &mut Value, removed: &HashSet<String>) {
+    fn clean_items(items: &mut Vec<Value>, removed: &HashSet<String>) {
+        items.retain_mut(|item| {
+            let gone = item
+                .get("source")
+                .and_then(Value::as_str)
+                .is_some_and(|id| removed.contains(id));
+            if gone {
+                return false;
+            }
+            clean_filters(item, removed);
+            if let Some(children) = item.get_mut("children").and_then(Value::as_array_mut) {
+                clean_items(children, removed);
+            }
+            true
+        });
+    }
+    fn clean_filters(value: &mut Value, removed: &HashSet<String>) {
+        for field in ["filters", "audio_filters"] {
+            if let Some(filters) = value.get_mut(field).and_then(Value::as_array_mut) {
+                filters.retain_mut(|filter| {
+                    if filter
+                        .get("mask_source")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| removed.contains(id))
+                    {
+                        return false;
+                    }
+                    if filter
+                        .get("sidechain_source")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| removed.contains(id))
+                        && let Some(obj) = filter.as_object_mut()
+                    {
+                        obj.remove("sidechain_source");
+                    }
+                    true
+                });
+            }
+        }
+    }
+    if let Some(items) = scene.get_mut("items").and_then(Value::as_array_mut) {
+        clean_items(items, removed);
+    }
+    clean_filters(scene, removed);
+    if let Some(layout) = scene.get_mut("vertical")
+        && let Some(items) = layout.get_mut("items").and_then(Value::as_array_mut)
+    {
+        clean_items(items, removed);
+    }
+    if let Some(canvases) = scene.get_mut("canvases").and_then(Value::as_object_mut) {
+        for layout in canvases.values_mut() {
+            if let Some(items) = layout.get_mut("items").and_then(Value::as_array_mut) {
+                clean_items(items, removed);
+            }
+        }
+    }
+}
+
+fn cleaned_setup(setup: &Value, id: &str) -> Value {
+    let mut setup = setup.clone();
+    let sources = setup
+        .get("sources")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut removed: HashSet<String> = [id.to_owned()].into_iter().collect();
+    loop {
+        let before = removed.len();
+        for src in &sources {
+            let Some(src_id) = src.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if removed.contains(src_id) {
+                continue;
+            }
+            let dependent = matches!(
+                src.get("kind").and_then(Value::as_str),
+                Some("speech" | "subtitles" | "floating_face")
+            ) && src
+                .get("source")
+                .and_then(Value::as_str)
+                .is_some_and(|dep| removed.contains(dep));
+            if dependent {
+                removed.insert(src_id.to_owned());
+            }
+        }
+        if removed.len() == before {
+            break;
+        }
+    }
+    let mut kept: Vec<Value> = Vec::new();
+    for mut src in sources {
+        let src_id = src
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if removed.contains(&src_id) {
+            continue;
+        }
+        if src
+            .get("audio_source")
+            .and_then(Value::as_str)
+            .is_some_and(|audio| removed.contains(audio))
+        {
+            src["audio_source"] = json!("program");
+        }
+        remove_references(&mut src, &removed);
+        kept.push(src);
+    }
+    setup["sources"] = Value::Array(kept);
+    if let Some(scenes) = setup.get_mut("scenes").and_then(Value::as_array_mut) {
+        for scene in scenes {
+            remove_references(scene, &removed);
+        }
+    }
+    if let Some(recording) = setup.get_mut("recording") {
+        let clean_list = |value: &mut Value| {
+            if let Some(list) = value.as_array_mut() {
+                list.retain(|item| !item.as_str().is_some_and(|id| removed.contains(id)));
+            }
+        };
+        if let Some(program) = recording.get_mut("program") {
+            clean_list(&mut program["audio"]);
+        }
+        if let Some(iso) = recording.get_mut("iso") {
+            clean_list(&mut iso["sources"]);
+            clean_list(&mut iso["audio"]);
+            if let Some(source_audio) = iso.get_mut("source_audio").and_then(Value::as_object_mut) {
+                source_audio.retain(|source, _| !removed.contains(source));
+                for list in source_audio.values_mut() {
+                    clean_list(list);
+                }
+            }
+        }
+    }
+    if let Some(camera) = setup.get_mut("virtual_camera") {
+        let target = camera.get("source").and_then(Value::as_str);
+        if target.is_some_and(|source| removed.contains(source)) {
+            camera["target"] = json!("program");
+            camera["source"] = Value::Null;
+            camera["scene"] = Value::Null;
+        }
+    }
+    setup
+}
+
+fn remove_source(s: &mut App, id: &str) {
+    let Some(setup) = s.session.setup_json().cloned() else {
+        return;
+    };
+    let name = setup
+        .get("sources")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|src| src["id"] == id))
+        .map(|src| src["name"].as_str().unwrap_or(id).to_owned())
+        .unwrap_or_else(|| id.to_owned());
+    let cleanup = cleaned_setup(&setup, id);
+    s.mixer.solo = None;
+    s.mixer.hidden.remove(id);
+    s.mixer.number = None;
+    s.select("");
+    s.replace_setup(cleanup);
+    s.toast(format!("Removed {name}."));
+}
+
 // The daemon has mute, not solo. Change the mix in one undoable patch and
 // keep the original mutes across switches from one solo to another.
 struct Solo {

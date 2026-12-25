@@ -14,8 +14,9 @@ pub use quit::Quit;
 use rune::{Color, Cx, El, Transition, col, row};
 
 use crate::{
-    App, alerts, canvas, controls, cues, daemon::Link, diagnostics, history, hotkeys, kit, library,
-    mixer, palette, projectors, properties, remote, scenes, settings, shows, sources, wizard,
+    App, alerts, canvas, controls, cues, daemon::Link, diagnostics, dubbing, history, hotkeys, kit,
+    library, mixer, palette, projectors, properties, remote, scenes, settings, shows, sources,
+    wizard,
 };
 
 pub fn open_panel(s: &mut App, panel: &str) {
@@ -119,14 +120,24 @@ fn workspace(s: &App, cx: &mut Cx<App>) -> El {
     if s.connected() {
         if s.session.setup.is_some() {
             body = body.child(palette::behind_monitors(s, || {
-                col()
+                let video = col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .min_h(0.)
+                    .clip_soft(0.)
+                    .fill(kit::stage())
+                    .child(canvas::view(s, cx));
+                let mut stage = row()
                     .key("stage")
                     .w_full()
                     .min_h(0.)
                     .grow(1.)
-                    .clip_soft(0.)
                     .fill(kit::stage())
-                    .child(canvas::view(s, cx))
+                    .child(video);
+                if s.layout.dubbing {
+                    stage = stage.child(dubbing::dock(s));
+                }
+                stage
             }));
             s.lines.set(layout::lines(s));
             body = body.children(alerts::strip(s)).children(cues::strip(s));
@@ -333,7 +344,11 @@ mod tests {
         let inset = Chrome::DEFAULT.titlebar_inset();
         assert!(inset > 0.);
         for &(w, h) in &[(1280., 800.), (960., 620.)] {
-            let mut rt = Runtime::new(connected_app(None, false), view, (w, h), Env::new(true, 1.));
+            let mut app = connected_app(None, false);
+            // The separate Subtitles & Dubbing dock changes the stage width;
+            // this test covers the header inside the canvas itself.
+            app.layout.dubbing = false;
+            let mut rt = Runtime::new(app, view, (w, h), Env::new(true, 1.));
             settle(&mut rt);
 
             let fmt0 = rt.presented("canvas:editor:format").unwrap().0;
@@ -412,12 +427,9 @@ mod tests {
         let inset = Chrome::DEFAULT.titlebar_inset();
 
         // Short Studio window: header drops below the 28 pt titlebar band under chrome insets.
-        let mut short = Runtime::new(
-            connected_app(None, true),
-            view,
-            (1280., 620.),
-            Env::new(true, 1.),
-        );
+        let mut studio = connected_app(None, true);
+        studio.layout.dubbing = false;
+        let mut short = Runtime::new(studio, view, (1280., 620.), Env::new(true, 1.));
         settle(&mut short);
         let head_plain = short.presented("canvas:editor:head").unwrap().0;
         // Linux draws the menu bar in the window, above the stage.
@@ -440,12 +452,9 @@ mod tests {
         );
 
         // Tall Studio window: already well below 28 pt, so layout is unchanged.
-        let mut tall = Runtime::new(
-            connected_app(None, true),
-            view,
-            (1280., 800.),
-            Env::new(true, 1.),
-        );
+        let mut tall_app = connected_app(None, true);
+        tall_app.layout.dubbing = false;
+        let mut tall = Runtime::new(tall_app, view, (1280., 800.), Env::new(true, 1.));
         settle(&mut tall);
         let tall_plain = tall.presented("canvas:editor:head").unwrap().0;
         assert!(
