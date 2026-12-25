@@ -27,3 +27,20 @@ These @Screenshot 2026-12-25 at 4.39.07 pm.png options are labelled weirdly, t
 Any model dropdown anywhere for our fork's features should include a short summary of details about the model, inc performance, license, maker, etc. This summary should show on mouseover of a dropdown option, or below the dropdown on the selected model.
 
 There currently is no ability to delete a "Audio Mixer" option. Right clicking them should allow removal. And "Advanced Audio Propreties" should also allow right click to remove. Especially as some can be without any scenes so that is the only place where they can be removed @Screenshot 2026-12-25 at 4.44.06 pm.png
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d59c61f44ffeYnyB25bgn6Omz5", "message": "msg_2ac65f860001LZEYt2BYZRxCpT", "time": "2026-12-25T08:51:34.477Z" }
+```
+
+Note for the face side centering task, you can use these as additional references:
+@Screenshot 2026-12-25 at 4.47.15 pm.png  - the scene and its input in the bottom left and the currently incorrectly offset face circle on the top right
+
+@Screenshot 2026-12-25 at 4.50.50 pm.png - the incorrectly offset face circle, more or less
+
+@Screenshot 2026-12-25 at 4.47.56 pm.png  - the desired crop that should have been inside the face circle
+
+@Screenshot 2026-12-25 at 4.49.14 pm.png  - the camera input at the time, more or less
