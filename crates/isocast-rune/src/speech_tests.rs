@@ -614,7 +614,66 @@ fn background_processing_and_face_crop_expose_their_controls() {
     desk.shows("Matting");
     desk.click("properties/filters/face-crop");
     desk.shows("Face Crop");
+    desk.shows("Zoom");
     desk.shows("Face size");
+}
+
+#[test]
+fn face_crop_zoom_presets_configure_face_fraction_and_custom_keeps_prior_value() {
+    let mut desk = Desk::sized((1280., 1600.));
+    desk.setup["sources"][0]["filters"] = json!([
+        {
+            "id": "face-crop",
+            "kind": "face_crop",
+            "zoom": "eyes",
+            "face_fraction": 0.6
+        }
+    ]);
+    desk.changed("camera");
+    desk.wait(1.);
+    desk.rt.update(|s, _| crate::properties::open(s, "camera"));
+    desk.settle();
+    desk.click("properties/tab/Filters");
+    desk.click("properties/filters/face-crop");
+    desk.shows("Eyes");
+    desk.hides("Face size");
+    desk.click("properties/filters/face-crop/zoom");
+    desk.shows("Neck");
+    desk.shows("Shoulders");
+    desk.shows("Bust");
+    desk.shows("Hips");
+    desk.shows("Knees");
+    desk.shows("Toes");
+    desk.shows("Custom");
+    desk.rt.wheel(800., 960., -200.);
+    for _ in 0..8 {
+        desk.settle();
+    }
+    // Selecting Custom after Eyes keeps the Eyes fraction (2.5) as the
+    // custom starting value instead of jumping to the old 0.6 value.
+    desk.click("properties/filters/face-crop/zoom/7");
+    desk.shows("Face size");
+    desk.click("properties/apply");
+    let (id, params) = take_apply(&mut desk);
+    let filters = &params["patch"]["sources"][0]["filters"];
+    assert_eq!(filters[0]["id"], "face-crop");
+    assert_eq!(filters[0]["zoom"], "custom");
+    assert!((filters[0]["face_fraction"].as_f64().unwrap() - 2.5).abs() < 1e-6);
+    desk.setup = merge_patch(&desk.setup, &params["patch"]);
+    answer(&mut desk, id);
+
+    // Selecting a preset writes both the preset and its face fraction.
+    desk.click("properties/filters/face-crop/zoom");
+    desk.click("properties/filters/face-crop/zoom/4");
+    desk.shows("Hips");
+    desk.hides("Face size");
+    desk.click("properties/apply");
+    let (id, params) = take_apply(&mut desk);
+    let filters = &params["patch"]["sources"][0]["filters"];
+    assert_eq!(filters[0]["zoom"], "hips");
+    assert!((filters[0]["face_fraction"].as_f64().unwrap() - 0.28).abs() < 1e-6);
+    desk.setup = merge_patch(&desk.setup, &params["patch"]);
+    answer(&mut desk, id);
 }
 
 #[test]

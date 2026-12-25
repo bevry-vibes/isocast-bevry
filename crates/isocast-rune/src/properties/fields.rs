@@ -333,6 +333,7 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
             | "color_low" | "color_high" | "opacity",
         ) => obj["spectrum"].as_bool() != Some(false),
         ("background_processing" | "background_removal" | "matte", "blur") => obj["mode"] == "blur",
+        ("face_crop", "face_fraction") => obj["zoom"].as_str().is_none_or(|zoom| zoom == "custom"),
         (_, "animations") => false,
         _ => true,
     }
@@ -408,12 +409,19 @@ const BACKGROUND_GROUPS: &[FieldGroup] = &[
 
 const FACE_CROP_GROUPS: &[FieldGroup] = &[
     FieldGroup {
-        title: "Face Crop",
-        fields: &["mode", "face_fraction", "threshold", "detect_fps"],
+        title: "Zoom",
+        fields: &["zoom", "face_fraction"],
     },
     FieldGroup {
         title: "Tracking",
-        fields: &["smoothing", "deadband", "hold_ms"],
+        fields: &[
+            "mode",
+            "threshold",
+            "detect_fps",
+            "smoothing",
+            "deadband",
+            "hold_ms",
+        ],
     },
 ];
 
@@ -625,6 +633,51 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
         choice(s, path, "Speaker", v, options, move |s, value| {
             write_app(s, &dest, value)
         })
+    } else if kind == "face_crop" && path == "zoom" {
+        let current = v.as_str().unwrap_or("custom").to_owned();
+        let options: Options = vec![
+            (json!("eyes"), "Eyes".into()),
+            (json!("neck"), "Neck".into()),
+            (json!("shoulders"), "Shoulders".into()),
+            (json!("bust"), "Bust".into()),
+            (json!("hips"), "Hips".into()),
+            (json!("knees"), "Knees".into()),
+            (json!("toes"), "Toes".into()),
+            (json!("custom"), "Custom".into()),
+        ];
+        choice(
+            s,
+            path,
+            &label,
+            &json!(current),
+            options,
+            move |s, value| {
+                let selected = value.as_str().unwrap_or("custom");
+                if selected == "custom" {
+                    let previous = s.properties.source["zoom"]
+                        .as_str()
+                        .unwrap_or(current.as_str());
+                    if previous != "custom"
+                        && let Ok(zoom) = serde_json::from_value::<isocast_protocol::FaceCropZoom>(
+                            json!(previous),
+                        )
+                        && let Some(fraction) = zoom.fraction()
+                    {
+                        write(&mut s.properties, "face_fraction", json!(fraction));
+                    }
+                    write(&mut s.properties, "zoom", value);
+                } else {
+                    write(&mut s.properties, "zoom", value.clone());
+                    if let Ok(zoom) =
+                        serde_json::from_value::<isocast_protocol::FaceCropZoom>(value)
+                        && let Some(fraction) = zoom.fraction()
+                    {
+                        write(&mut s.properties, "face_fraction", json!(fraction));
+                    }
+                }
+                super::preview_live(s);
+            },
+        )
     } else if f.name == "transition" && kind == "slideshow" {
         let kinds = vec![(json!("cut"), "Cut".into()), (json!("fade"), "Fade".into())];
         let kind = v["kind"].as_str().unwrap_or("fade");
