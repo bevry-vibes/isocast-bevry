@@ -31,3 +31,14 @@ Provider types are plain Rust traits/structs in `isocast-speech`, so an upstream
 - Live shared-microphone speaker routing uses ECAPA online clustering in the engine speech worker for per-speaker caption keys, per-speaker dub audio and active-speaker focus (`speaker.<source>.active`/`speaker.active` data keys with `color_correction.focus_speaker`/`focus_source`).
 - M1 native component and live recording measurements and stream track checks are recorded in `docs/options-and-hardware.md` and the plan companion; long-duration runs remain unmeasured.
 - CI stays disabled on the fork while billing is unresolved.
+
+## Upstream 0.0.17 sync (2026-12-29)
+
+Merged upstream `7b0ca43` (Isocast 0.0.17) into the fork. Inherited code remains MIT OR Apache-2.0; conflict resolutions keep the fork features on the new upstream surfaces:
+
+- Upstream retired `crates/isocast-app` and moved icons to `assets/Isocast.icon`; the fork accepts the retirement (Rune remains the only desktop app) and keeps `isocast-speech` for offline CLI speech commands after adopting the CLI's `isocast-engine` decoupling.
+- Upstream removed `parking_lot` from `isocast-engine` and `isocast-platform-macos`; fork modules (`dub`, `matte`, `spectrum`, `speech`, `vision`) now use `record::Lock` and `std::sync` with poison recovery.
+- Upstream's size-focused `[profile.dist]` is adopted, with fork hot paths (`isocast-speech`, `tract-*` inference for YuNet and PP-HumanSeg) pinned to opt-level 3 alongside upstream's media, GPU, and codec pins.
+- Upstream stream `VodAudio` states, AAC encoder restart, pooled frame caching, mixer nudge and cover-gated pending blocks, and poison-recovering critical sections are adopted while retaining fork dub tracks, spectrum stores, and speech buses. Shader frame/feedback state is keyed by filter key; fork face and matte tracker cleanup is wired into upstream `forget_source`, `drop_chain`, and `retain_sources`; source filter assets pre-decode with fork avatar images included.
+- Fork `audio_stream` follows upstream daemon guards (label checks, shutdown, per-request caller scope, and Cover gating), and the exhaustive `Method` lists in protocol, Rune, and CLI MCP are updated for the fork methods.
+- `scripts/release.sh` follows upstream's `--build-only`/`--sign-only` flow and `assets/Isocast.icon`, retaining the fork's Cargo target-dir lookup; `scripts/ci_gate.py` classifies `isocast-speech` as shared.
