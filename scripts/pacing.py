@@ -38,7 +38,7 @@ def main():
     signal.signal(signal.SIGTERM, expired)
     signal.alarm(600)
     try:
-        scratch = Path(os.environ.get("ISOCAST_SCRATCH", "/Volumes/IsocastBuild"))
+        scratch = Path(os.environ.get("ISOCAST_SCRATCH", tempfile.gettempdir()))
         lock = open(scratch / ".bench.lock", "a")
         # Keep the lock through engine shutdown, including failures.
         fcntl.flock(lock, fcntl.LOCK_EX)

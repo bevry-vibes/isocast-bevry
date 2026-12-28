@@ -12680,8 +12680,7 @@ def summary(report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
-    scratch = Path(os.environ.get("ISOCAST_SCRATCH", "/Volumes/IsocastBuild" if
-                                 Path("/Volumes/IsocastBuild").exists() else tempfile.gettempdir()))
+    scratch = Path(os.environ.get("ISOCAST_SCRATCH", tempfile.gettempdir()))
     parser.add_argument("--daemon", type=Path, default=target / "release/isocastd")
     parser.add_argument("--work", type=Path, default=scratch / "e2e")
     parser.add_argument("--report", type=Path, default=Path("e2e-report.json"))

@@ -40,7 +40,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-SCRATCH = Path(os.environ.get("ISOCAST_SCRATCH", "/Volumes/IsocastBuild"))
+SCRATCH = Path(os.environ.get("ISOCAST_SCRATCH", tempfile.gettempdir()))
 TITLE_BAR = 28  # points, a standard macOS title bar
 LINE = (0x24, 0x24, 0x24)  # Theme.line: the splitters' hairline
 CUA = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"

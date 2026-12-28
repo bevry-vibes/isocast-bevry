@@ -34,12 +34,12 @@ These setups use the files in `samples/` with the native Bevry fork effects and 
 Open the fork app (`Isocast (Bevry).app`) or drive an isolated engine:
 
 ```sh
-export ISOCAST_SOCKET=$ISOCAST_CACHE_DIR/stage.sock
-export ISOCAST_CACHE_DIR=$ISOCAST_CACHE_DIR
+export ISOCAST_CACHE_DIR="${ISOCAST_CACHE_DIR:-$HOME/Library/Caches/isocast-bevry}"
+export ISOCAST_SOCKET="$ISOCAST_CACHE_DIR/stage.sock"
 cargo build -p isocast-cli -p isocast-daemon
-/Users/balupton/.cargo/target/debug/isocast apply --revision 0 examples/speaker-stage/floating.toml
-/Users/balupton/.cargo/target/debug/isocast scene floating --cut
-/Users/balupton/.cargo/target/debug/isocast engine start
+target/debug/isocast apply --revision 0 examples/speaker-stage/floating.toml
+target/debug/isocast scene floating --cut
+target/debug/isocast engine start
 ```
 
 Model files stay outside the repository in the model cache (`ISOCAST_CACHE_DIR`, `XDG_CACHE_HOME`, or `~/Library/Caches/dev.isocast.bevry/models` on macOS). The native whisper.cpp, ONNX Runtime, ArboTTS and OPUS-MT backends are selected automatically when their libraries and cached models are present. On macOS install whisper.cpp and ONNX Runtime or point `ISOCAST_ONNXRUNTIME_LIB` at `libonnxruntime.dylib`. Model status is shown in `isocast status --json` under `engine.speech` and in Settings -> Advanced -> Speech models and pipelines.

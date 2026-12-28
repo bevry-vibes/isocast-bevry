@@ -1,6 +1,6 @@
 # OBS real-time effects: plugin and ability viability with open-source/open-weight stack
 
-> **2026-12-22 update:** A re-imagined, Isocast-first proposal is in [PROPOSAL-ISOCAST.md](./PROPOSAL-ISOCAST.md). The model, licence and OBS-plugin evidence in this report still applies; its OBS-first architecture is superseded for new work if Isocast is adopted as the base.
+> **2026-12-22 update:** A re-imagined, Isocast-first proposal is in [isocast-proposal.md](./isocast-proposal.md). The model, licence and OBS-plugin evidence in this report still applies; its OBS-first architecture is superseded for new work if Isocast is adopted as the base.
 
 Researched 2026-12-15. Scope: open-source code and open-weight models only. No commercial feature gates, no non-commercial weights, no proprietary SDKs. The result must appear in OBS; it does not have to be a native OBS plugin.
 

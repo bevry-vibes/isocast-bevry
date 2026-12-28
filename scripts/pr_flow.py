@@ -31,7 +31,7 @@ The merger writes the PRs' STATE notes as one docs-only commit and passes it
 as --notes: it is tested and lands with them, so main moves once per batch.
 
 After interruption, repeat the same merge-pr.sh command. Under $ISOCAST_CI_DIR
-(default /Volumes/IsocastBuild/ci), merge-<command hash>.json checkpoints the
+(default $ISOCAST_SCRATCH/ci, or the system temp directory/ci), merge-<command hash>.json checkpoints the
 remaining groups and the landing receipt, and gate/<tree>.json the evidence.
 After main advances a repeat retries only publication/PR closure, not the
 merge. Every command first finishes (or refuses) interrupted landings, even
@@ -40,7 +40,7 @@ Pass skipped PRs again once fixed.
 
 prs.sh also says whether main itself is green (prs.sh --main: only that).
 
-REPORT.md (default /Volumes/IsocastBuild/<lane>/scratch/REPORT.md):
+REPORT.md (default $ISOCAST_SCRATCH/<lane>/scratch/REPORT.md, or the system temp directory):
 
     # Title of the pull request
     ## What and why
@@ -74,8 +74,9 @@ MARKER = re.compile(r"<!--\s*isocast-pr\s+(\{.*?\})\s*-->", re.DOTALL)
 QA_VERDICT = re.compile(r"^\s*\**QA:\s*(approved|changes requested)\b", re.IGNORECASE)
 LANE_RE = re.compile(r"^(?![.-])[A-Za-z0-9._-]+(?<![.-])$")
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
-CI_DIR = os.environ.get("ISOCAST_CI_DIR", "/Volumes/IsocastBuild/ci")
-MERGE_DIR = os.environ.get("ISOCAST_MERGE_DIR", "/Volumes/IsocastBuild/merge")
+SCRATCH_DIR = os.environ.get("ISOCAST_SCRATCH", tempfile.gettempdir())
+CI_DIR = os.environ.get("ISOCAST_CI_DIR", os.path.join(SCRATCH_DIR, "ci"))
+MERGE_DIR = os.environ.get("ISOCAST_MERGE_DIR", os.path.join(SCRATCH_DIR, "merge"))
 PUBLIC_DIR = os.environ.get("ISOCAST_PUBLIC_DIR", os.path.expanduser("~/dev/isocast-public"))
 # A neutral directory for gh, so it never reads a local checkout's remotes.
 GH_CWD = tempfile.gettempdir()
@@ -351,7 +352,7 @@ def cmd_pr(a):
     commits = git("log", "--no-merges", "--format=- %h %s", f"main..{source}", cwd=top)
     if not commits:
         raise Refused(f"pr: {branch} has no commits that main doesn't have")
-    report = a.report or f"/Volumes/IsocastBuild/{lane}/scratch/REPORT.md"
+    report = a.report or os.path.join(SCRATCH_DIR, lane, "scratch", "REPORT.md")
     if not os.path.isfile(report):
         raise Refused(f"pr: no REPORT at {report} (pass --report FILE); its format is in scripts/pr_flow.py")
     title, secs = sections(open(report).read())
@@ -1078,7 +1079,7 @@ def main():
     g = pr.add_mutually_exclusive_group()
     g.add_argument("--draft", action="store_true", help="open as, or turn it back into, a draft")
     g.add_argument("--ready", action="store_true", help="open it, or mark it, ready for review")
-    pr.add_argument("--report", help="the lane's REPORT.md (default /Volumes/IsocastBuild/<lane>/scratch/REPORT.md)")
+    pr.add_argument("--report", help="the lane's REPORT.md (default $ISOCAST_SCRATCH/<lane>/scratch/REPORT.md)")
     pr.add_argument("--title")
     pr.add_argument("--hw", help=f"hardware needed: {', '.join(HARDWARE)} (overrides the REPORT)")
     pr.add_argument("--area", action="append", choices=AREAS + ("documentation",))

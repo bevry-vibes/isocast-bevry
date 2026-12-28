@@ -58,8 +58,8 @@ Every run and case writes one JSON line to --report (default
 DIR/report.jsonl), then a summary line. Exit status: 0 all passed, 1 any
 failure, 2 usage or environment error. Nothing is deleted on reuse: a
 --work that already holds runs/ (matrix) or own/ (ownership) is refused. Each run holds the machine-wide
-benchmark lock ($ISOCAST_SCRATCH/.bench.lock, default
-/Volumes/IsocastBuild/.bench.lock) when its folder exists.
+benchmark lock ($ISOCAST_SCRATCH/.bench.lock, defaulting to the system temp
+directory when ISOCAST_SCRATCH is unset) when its folder exists.
 """
 
 import argparse
@@ -74,6 +74,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -169,7 +170,7 @@ def fingerprint(path):
 
 @contextlib.contextmanager
 def bench_lock(enabled):
-    scratch = Path(os.environ.get("ISOCAST_SCRATCH", "/Volumes/IsocastBuild"))
+    scratch = Path(os.environ.get("ISOCAST_SCRATCH", tempfile.gettempdir()))
     if not enabled or not scratch.is_dir():
         yield
         return

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure isocastd on a fixed scenario, optionally A/B against another build.
 
-    scripts/bench.py --work /Volumes/IsocastBuild/me/bench \
+    scripts/bench.py --work $ISOCAST_SCRATCH/me/bench \
         --daemon target/release/isocastd [--compare /path/to/old/isocastd] \
         [--scenario flagship] [--runs 3] [--seconds 20] [--real] \
         [--plugins DIR] [--compare-plugins DIR] \
@@ -31,7 +31,7 @@ on); the --compare-… forms are the baseline's. --developer turns developer mod
 
 With --compare, runs alternate between the two builds (A B A B …) so load
 from the rest of the machine hits both alike; the summary gives medians.
-Each run holds a machine-wide lock (/Volumes/IsocastBuild/.bench.lock), so
+Each run holds a machine-wide lock ($ISOCAST_SCRATCH/.bench.lock), so
 benchmarks started by different agents never measure at the same time (they
 share the GPU, the hardware encoders and the devices); a run waits for it.
 Results are appended to `<work>/results.jsonl`. Recorded media is deleted
@@ -95,13 +95,13 @@ import signal
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-# Scratch space: Ryan's build volume here; elsewhere (the test Mac) set
-# ISOCAST_SCRATCH.
-SCRATCH = Path(os.environ.get("ISOCAST_SCRATCH", "/Volumes/IsocastBuild"))
+# Scratch space: set ISOCAST_SCRATCH; defaults to the system temp directory.
+SCRATCH = Path(os.environ.get("ISOCAST_SCRATCH", tempfile.gettempdir()))
 LOCK = SCRATCH / ".bench.lock"
 DESKTOP_CLIP = "desktop-4k60.mov"
 CAMERA_CLIP = "camera-1080p60.mov"

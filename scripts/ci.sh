@@ -139,7 +139,9 @@ if [ ${#workflows[@]} -eq 0 ]; then
         windows) workflows=("Windows") ;;
     esac
 fi
-scratch="${ISOCAST_CI_DIR:-/Volumes/IsocastBuild/ci}/$lane"
+scratch_root="${ISOCAST_CI_DIR:-${TMPDIR:-/tmp}/isocast-ci}"
+scratch_root="${scratch_root%/}"
+scratch="$scratch_root/$lane"
 g() { git -C "$here" "$@"; }
 
 if [ -n "$source_ref" ]; then

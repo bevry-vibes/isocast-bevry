@@ -1493,8 +1493,7 @@ def main():
                 pass
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     target = Path(os.environ.get("CARGO_TARGET_DIR", e2e.REPO / "target"))
-    scratch = Path(os.environ.get("ISOCAST_SCRATCH", "/Volumes/IsocastBuild" if
-                                 Path("/Volumes/IsocastBuild").exists() else tempfile.gettempdir()))
+    scratch = Path(os.environ.get("ISOCAST_SCRATCH", tempfile.gettempdir()))
     parser.add_argument("--hours", type=float, default=5.0)
     parser.add_argument("--deadline", type=float, help="Unix time by which the report must be written")
     parser.add_argument("--scale", type=float, default=1.0,

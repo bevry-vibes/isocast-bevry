@@ -39,7 +39,7 @@ import time
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(SCRIPTS)
-CI_DIR = os.environ.get("ISOCAST_CI_DIR", "/Volumes/IsocastBuild/ci")
+CI_DIR = os.environ.get("ISOCAST_CI_DIR", os.path.join(tempfile.gettempdir(), "isocast-ci"))
 LANE = os.environ.get("ISOCAST_GATE_LANE", "gate")
 GREEN, RED, NO_VERDICT = 0, 1, 3
 # remote-build.sh's own exit codes, and ssh's: the command never got a verdict.

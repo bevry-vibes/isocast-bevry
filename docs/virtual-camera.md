@@ -210,10 +210,11 @@ This uses Xcode's **automatic Apple Development signing**, team **9G68SMNHEU**,
 the same provisioning approach as Studio NDI. XcodeGen and shellcheck are
 already available on Ryan's Mac; the installer requires XcodeGen, Xcode's
 command-line tools, Python 3, Cargo, an Xcode-signed-in Apple account and the
-team's signing access. Default Cargo output is
-`/Volumes/IsocastBuild/g1-vcam/target`; packaging is under
-`/Volumes/IsocastBuild/g1-vcam/scratch/vcam-installer`. Keep the build volume
-mounted with at least 20 GiB free. `CARGO_TARGET_DIR`, `ISOCAST_VCAM_BUILD` or
+team's signing access. Default Cargo output is `$ISOCAST_VCAM_WORK/target` and
+packaging is under `$ISOCAST_VCAM_WORK/vcam-installer`, where
+`ISOCAST_VCAM_WORK` defaults to `${TMPDIR:-/tmp}/isocast-vcam`. Set
+`ISOCAST_VCAM_SHARED_BUILD=1` to enforce a 20 GiB free-space floor on a shared
+build volume. `CARGO_TARGET_DIR`, `ISOCAST_VCAM_WORK`, `ISOCAST_VCAM_BUILD` or
 `--build-dir /absolute/path` can choose other build locations.
 
 1. **Confirm the terminal's three system steps.** It shows the commands and

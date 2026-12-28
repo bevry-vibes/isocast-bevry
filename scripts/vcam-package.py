@@ -126,12 +126,11 @@ def destination(app):
 
 
 def prepare(repo, stage):
-    shared = str(stage).startswith("/Volumes/IsocastBuild/")
-    if shared:
-        require(Path("/Volumes/IsocastBuild").is_mount(), "mount IsocastBuild before building; no internal-disk fallback")
+    shared = os.environ.get("ISOCAST_VCAM_SHARED_BUILD") == "1"
     stage.mkdir(parents=True, exist_ok=True)
-    # The shared build disk's 20 GiB floor (agent rules). Elsewhere (a CI
-    # runner after the Rust build, for example) the extension needs only MBs.
+    # A shared build disk can enforce a 20 GiB floor with ISOCAST_VCAM_SHARED_BUILD=1.
+    # Elsewhere (a CI runner after the Rust build, for example) the extension
+    # needs only MBs.
     require(not shared or shutil.disk_usage(stage).free >= 20 * 1024**3,
             "build volume has less than 20 GiB free; free space before building")
     version = next_version(stage)

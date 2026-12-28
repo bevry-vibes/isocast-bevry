@@ -1,6 +1,6 @@
 # Proposal: re-imagining the speaker effects stack on Isocast
 
-Researched 2026-12-22. This is an Isocast-first proposal for the same goal as `FINDINGS.md` (open-source/open-weight realtime face auto-crop, human-only background removal, a circular audio spectrum around the speaker's face or avatar, plus later-phase per-speaker effects, live captions, translated captions and dubbing). The OBS-first architecture in `FINDINGS.md` is superseded here as the suggested build path; its model, licence and OBS-plugin evidence remains the reference for model choices and fallbacks.
+Researched 2026-12-22. This is an Isocast-first proposal for the same goal as [obs-findings.md](./obs-findings.md) (open-source/open-weight realtime face auto-crop, human-only background removal, a circular audio spectrum around the speaker's face or avatar, plus later-phase per-speaker effects, live captions, translated captions and dubbing). The OBS-first architecture in obs-findings.md is superseded here as the suggested build path; its model, licence and OBS-plugin evidence remains the reference for model choices and fallbacks.
 
 **Evidence snapshot.** GitHub repo [anomalyco/isocast](https://github.com/anomalyco/isocast) at `main` commit `60d13ab971f6d2580c1b4883563867b1f676170e` (2026-12-22 08:50 -0500, "Isocast 0.0.12: agents can run a show, with history and undo"). `Cargo.toml` and `changelog/0.0.12.md` say 0.0.12; the latest GitHub Release on that date is still v0.0.11 (2026-12-19). GitHub metadata on 2026-12-22: 322 stars, 13 forks, 17 open issues, Rust. The repo was cloned and read only for this proposal; nothing from Isocast was installed or run.
 
@@ -457,8 +457,8 @@ All Isocast code/doc links pinned to commit `60d13ab971f6d2580c1b4883563867b1f67
 
 Model and licence evidence:
 
-- Local report: [FINDINGS.md](./FINDINGS.md) — §2 face tracking, §3 background removal + democratic-ai segmentation audit, §4 spectrum, §5 captions/translation/dubbing + democratic-ai model audit, §6–§8 OBS-first plan/measurement/licences.
+- Local report: [obs-findings.md](./obs-findings.md) — §2 face tracking, §3 background removal + democratic-ai segmentation audit, §4 spectrum, §5 captions/translation/dubbing + democratic-ai model audit, §6–§8 OBS-first plan/measurement/licences.
 - Democratic AI catalogue snapshot 2026-12-08 (local `~/Projects/vibes/democratic-ai`, [democratic-ai.bevry.me](https://democratic-ai.bevry.me)); model cards linked in FINDINGS §5.1–§5.6.
 - Earlier measured surveys: `<PROJECTS_VOLUME>/Projects/translation-comparison-en-id/docs/model-survey.md`, `<PROJECTS_VOLUME>/Projects/translation-comparison-en-id/docs/recommendation.json`, `<PROJECTS_VOLUME>/Projects/tts-comparison/FINDINGS.md`.
 - Rust crates checked on crates.io 2026-12-22: `ort` 2.0.0-rc.15 (MIT OR Apache-2.0), `tract-onnx` 0.23.12 (MIT OR Apache-2.0), `burn-core` 0.23.0-pre.4 (MIT OR Apache-2.0), `realfft` 3.5.1 (MIT; 3.5.0 already in Isocast's `Cargo.lock`); `wgpu` 30.0.1, `rustfft` 6.4.1, `realfft` 3.5.0, `nnnoiseless` 0.5.2, `wasmtime` 49.0.7 in `Cargo.lock`.
-- Owner Kagi session archived at `~/AI/kagi/2026-12-08 14-14 - a834a8ec - MacOS M1 Background Removal for OBS.md` (session share [0555c15f-258a-4281-980e-bfdbccafcb5a](https://assistant.kagi.com/share/0555c15f-258a-4281-980e-bfdbccafcb5a)); referenced through FINDINGS for the OBS plugin/visualizer evidence.
+- Owner Kagi session archived at `~/AI/kagi/2026-12-08 14-14 - a834a8ec - MacOS M1 Background Removal for OBS.md` (session share [0555c15f-258a-4281-980e-bfdbccafcb5a](https://assistant.kagi.com/share/0555c15f-258a-4281-980e-bfdbccafcb5a)); referenced through obs-findings.md for the OBS plugin/visualizer evidence.

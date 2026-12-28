@@ -10,8 +10,9 @@ VCAM_APP='/Applications/Isocast Camera Host.app'
 VCAM_DRY_RUN=0
 VCAM_MODE=install
 VCAM_REPO=$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd -P)
-VCAM_TARGET=${CARGO_TARGET_DIR:-/Volumes/IsocastBuild/g1-vcam/target}
-VCAM_BUILD=${ISOCAST_VCAM_BUILD:-/Volumes/IsocastBuild/g1-vcam/scratch/vcam-installer}
+VCAM_WORK=${ISOCAST_VCAM_WORK:-${TMPDIR:-/tmp}/isocast-vcam}
+VCAM_TARGET=${CARGO_TARGET_DIR:-$VCAM_WORK/target}
+VCAM_BUILD=${ISOCAST_VCAM_BUILD:-$VCAM_WORK/vcam-installer}
 
 vcam_command() { printf '  '; printf '%q ' "$@"; printf '\n'; }
 
