@@ -4,13 +4,11 @@
 //! Hann-windowed FFT and stores 64 log-spaced band levels for a source id.
 //! The GPU filters read the latest [`Bands`] through [`SpectrumStore`].
 
-use std::collections::HashMap;
-use std::f32::consts::PI;
-use std::sync::{Arc, LazyLock};
-
-use parking_lot::RwLock;
 use realfft::num_complex::Complex32;
 use realfft::{RealFftPlanner, RealToComplex};
+use std::collections::HashMap;
+use std::f32::consts::PI;
+use std::sync::{Arc, LazyLock, RwLock};
 
 /// Number of frequency bands exposed to visualizers.
 pub const BANDS: usize = 64;
@@ -71,12 +69,20 @@ impl SpectrumStore {
 
     /// Store the newest bands for `source`.
     pub fn set(&self, source: &str, bands: Bands) {
-        self.bands.write().insert(source.to_string(), bands);
+        self.bands
+            .write()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(source.to_string(), bands);
     }
 
     /// Read the latest bands for `source`; silence when none have arrived.
     pub fn get(&self, source: &str) -> Bands {
-        self.bands.read().get(source).copied().unwrap_or_default()
+        self.bands
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(source)
+            .copied()
+            .unwrap_or_default()
     }
 }
 

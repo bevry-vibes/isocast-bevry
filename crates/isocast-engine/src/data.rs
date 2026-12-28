@@ -4,7 +4,6 @@
 //! it and listens for changes, so a text showing a key is drawn again when
 //! its value changes, never per frame.
 
-use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +17,8 @@ use isocast_protocol::data::{
 };
 use serde_json::Value;
 
+use crate::record::Lock;
+
 /// How many `set` timings are kept for their percentiles.
 const TIMINGS: usize = 1000;
 
@@ -29,8 +30,8 @@ pub type OnChange = dyn Fn(&[Arc<str>]) + Send + Sync;
 /// The data store. Cheap to read; every change is one short lock.
 #[derive(Default)]
 pub struct DataStore {
-    values: Mutex<Values>,
-    listeners: Mutex<Vec<(u64, Weak<OnChange>)>>,
+    values: Lock<Values>,
+    listeners: Lock<Vec<(u64, Weak<OnChange>)>>,
     next_listener: AtomicU64,
 }
 
@@ -362,54 +363,82 @@ impl DataStore {
     /// changed.
     pub fn replace_persisted(&self, values: BTreeMap<String, Value>) -> (Changed, Vec<String>) {
         let mut skipped = Vec::new();
+        let mut valid: Vec<(String, Value, usize)> = Vec::with_capacity(values.len());
+        for (key, value) in values {
+            if let Some(problem) = key_problem(&key) {
+                skipped.push(problem);
+                continue;
+            }
+            let val_size = value_bytes(&value);
+            if val_size > MAX_VALUE_BYTES {
+                skipped.push(format!("{key:?}: over the data store's size limits"));
+                continue;
+            }
+            let size = key.len() + val_size;
+            valid.push((key, value, size));
+        }
         let changed = {
             let mut store = self.values.lock();
             let mut changed = Changed::default();
-            let gone: Vec<Arc<str>> = store
+            // Drain every previously persisted entry first so skipped or
+            // oversized keys from the new collection never keep the old
+            // collection's persisted value, and unchanged/shrinking keys do
+            // not double-count against `MAX_TOTAL_BYTES`.
+            let persisted_keys: Vec<Arc<str>> = store
                 .map
                 .iter()
-                .filter(|(key, entry)| entry.persist && !values.contains_key(&***key))
+                .filter(|(_, entry)| entry.persist)
                 .map(|(key, _)| key.clone())
                 .collect();
-            for key in gone {
+            let mut drained = BTreeMap::new();
+            for key in persisted_keys {
                 if let Some(entry) = store.map.remove(&key) {
                     store.bytes -= entry.bytes;
                     store.persisted -= 1;
-                    changed.keys.push(key);
+                    drained.insert(key, entry);
                 }
             }
-            for (key, value) in values {
-                if let Some(problem) = key_problem(&key) {
-                    skipped.push(problem);
-                    continue;
-                }
-                let size = key.len() + value_bytes(&value);
-                if size > MAX_VALUE_BYTES + key.len() || store.bytes + size > MAX_TOTAL_BYTES {
+            // Apply entries that shrink an existing unpersisted key first so
+            // they free headroom before growing/new entries are checked.
+            let (shrinking, rest): (Vec<_>, Vec<_>) = valid.into_iter().partition(|(k, _, sz)| {
+                store
+                    .map
+                    .get(k.as_str())
+                    .is_some_and(|old| *sz <= old.bytes)
+            });
+            for (key, value, size) in shrinking.into_iter().chain(rest) {
+                let old_bytes = store.map.get(key.as_str()).map_or(0, |entry| entry.bytes);
+                let next_bytes = store.bytes.saturating_sub(old_bytes).saturating_add(size);
+                if next_bytes > MAX_TOTAL_BYTES {
                     skipped.push(format!("{key:?}: over the data store's size limits"));
                     continue;
                 }
-                if let Some(entry) = store.map.get(key.as_str())
-                    && *entry.value == value
-                    && entry.persist
-                {
-                    continue;
-                }
-                let key: Arc<str> = key.into();
-                if let Some(old) = store.map.insert(
-                    key.clone(),
-                    Entry {
+                let key_arc: Arc<str> = key.into();
+                let old_persisted = drained.remove(&key_arc);
+                let unchanged = old_persisted
+                    .as_ref()
+                    .is_some_and(|entry| *entry.value == value);
+                let entry = match old_persisted {
+                    Some(entry) if unchanged && entry.bytes == size => entry,
+                    _ => Entry {
                         value: Arc::new(value),
                         bytes: size,
                         persist: true,
                     },
-                ) {
+                };
+                if let Some(old) = store.map.insert(key_arc.clone(), entry) {
                     store.bytes -= old.bytes;
                     store.persisted -= usize::from(old.persist);
                 }
                 store.bytes += size;
                 store.persisted += 1;
-                changed.keys.push(key);
+                if !unchanged {
+                    changed.keys.push(key_arc);
+                }
             }
+            // Any drained entry still left was removed or skipped.
+            changed.keys.extend(drained.into_keys());
+            changed.keys.sort();
             if !changed.keys.is_empty() {
                 store.revision += 1;
             }
@@ -466,7 +495,7 @@ mod tests {
     #[test]
     fn sets_gets_and_deletes_by_key() {
         let store = DataStore::new();
-        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let heard = Arc::new(Lock::new(Vec::<String>::new()));
         let _listening = store.listen({
             let heard = heard.clone();
             Arc::new(move |keys: &[Arc<str>]| {
@@ -583,5 +612,48 @@ mod tests {
             values(&[("b", json!(2)), ("d", json!(4))])
         );
         assert_eq!(store.text("c"), "3");
+    }
+
+    #[test]
+    fn replace_persisted_near_cap_drops_skipped_old_keys_and_subtracts_overwrites() {
+        let store = DataStore::new();
+        let chunk = json!("y".repeat(MAX_VALUE_BYTES - 100));
+        let mut loaded = BTreeMap::new();
+        let mut n = 0usize;
+        while store
+            .set(values(&[(&format!("p{n}"), chunk.clone())]), Some(true))
+            .is_ok()
+        {
+            loaded.insert(format!("p{n}"), chunk.clone());
+            n += 1;
+        }
+        assert!(n > 200);
+        // Oversized p0 must be skipped AND removed from the old persisted set;
+        // unchanged p1.. must all stay without false MAX_TOTAL_BYTES overflow.
+        loaded.insert("p0".into(), json!("z".repeat(MAX_VALUE_BYTES)));
+        let (changed, skipped) = store.replace_persisted(loaded);
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert!(store.get("p0").is_none());
+        assert_eq!(store.status().persisted, (n - 1) as u64);
+        let keys: Vec<&str> = changed.keys.iter().map(|k| &**k).collect();
+        assert_eq!(keys, ["p0"]);
+
+        // Shrinking an existing unpersisted key frees room for an earlier key.
+        let store = DataStore::new();
+        let mut m = 0usize;
+        while store
+            .set(values(&[(&format!("u{m}"), chunk.clone())]), None)
+            .is_ok()
+        {
+            m += 1;
+        }
+        let smaller = json!("x".repeat(MAX_VALUE_BYTES - 200));
+        let (changed, skipped) =
+            store.replace_persisted(values(&[("a", smaller), ("u0", json!("ok"))]));
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert!(store.status().bytes <= MAX_TOTAL_BYTES as u64);
+        assert_eq!(store.status().persisted, 2);
+        let keys: Vec<&str> = changed.keys.iter().map(|k| &**k).collect();
+        assert_eq!(keys, ["a", "u0"]);
     }
 }

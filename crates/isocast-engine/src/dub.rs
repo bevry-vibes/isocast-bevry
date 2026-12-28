@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::record::Lock as Mutex;
 use isocast_protocol::{DubbingTts, Setup, SourceKind};
-use parking_lot::Mutex;
 
 /// One block of stereo PCM per native dub track, keyed by track index.
 pub(crate) type DubMix = BTreeMap<usize, Arc<[f32]>>;

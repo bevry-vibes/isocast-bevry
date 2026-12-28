@@ -54,6 +54,25 @@ pub struct State {
     preview_source: Option<Value>,
 }
 
+fn resettable(kind: &str, field: &schema::Field) -> bool {
+    // Keep capture targets, exclusions, and fields required as a group.
+    field.optional
+        && !matches!(
+            (kind, field.name.as_str()),
+            (_, "name" | "audio" | "filters" | "audio_filters")
+                // Not something to show again in passing.
+                | ("display", hidden::FIELD)
+                | ("display" | "application", "display")
+                | ("window", "title")
+                | ("microphone", "device")
+                | ("camera" | "microphone", "device_name" | "device_model")
+                | ("system_audio", "exclude")
+                | ("text", "text" | "file" | "data" | "countdown_seconds")
+                | ("subtitles", "source" | "language")
+                | ("browser", "url" | "file")
+        )
+}
+
 fn source<'a>(s: &'a App, id: &str) -> Option<&'a Value> {
     s.session.setup_json()?["sources"]
         .as_array()?
@@ -100,6 +119,11 @@ impl State {
             || self.inputs.values().any(|(_, error)| error.is_some())
     }
 
+    fn has_defaults(&self) -> bool {
+        let kind = self.kind();
+        self.fields.iter().any(|f| resettable(kind, f)) || self.source.get("encoder").is_some()
+    }
+
     fn defaults(&mut self) {
         self.discard_inputs(&self.scope());
         match self.tab {
@@ -107,18 +131,7 @@ impl State {
                 let kind = self.kind().to_owned();
                 if let Some(obj) = self.source.as_object_mut() {
                     for f in &self.fields {
-                        // These are optional individually, required as a group.
-                        if f.optional
-                            && !matches!(
-                                (kind.as_str(), f.name.as_str()),
-                                (_, "name" | "audio" | "filters" | "audio_filters")
-                                    // Not something to show again in passing.
-                                    | ("display", hidden::FIELD)
-                                    | ("text", "text" | "file" | "data" | "countdown_seconds")
-                                    | ("subtitles", "source" | "language")
-                                    | ("browser", "url" | "file")
-                            )
-                        {
+                        if resettable(&kind, f) {
                             obj.remove(&f.name);
                         }
                     }
@@ -180,13 +193,23 @@ pub fn open(s: &mut App, source_id: &str) {
     }
 }
 
-/// Included alongside the monitor targets in the window's shared feed pool.
-pub fn target(s: &App) -> Option<(String, u32, u32, u32)> {
-    (s.dialog == "properties"
+fn shows_preview(s: &App) -> bool {
+    s.dialog == "properties"
         && s.properties.video
         && s.properties.tab != Tab::Transform
-        && !s.arg.is_empty())
-    .then(|| (s.arg.clone(), 960, 540, 30))
+        && !s.arg.is_empty()
+}
+
+/// Included alongside the monitor targets in the window's shared feed pool.
+/// Skips sources already known to be failed or awaiting a picker so opening
+/// Properties doesn't trigger failing `shared_frames`/`snapshot` retries.
+pub fn target(s: &App) -> Option<(String, u32, u32, u32)> {
+    let unavailable = s
+        .session
+        .running
+        .get(&s.arg)
+        .is_some_and(|r| r.needs_pick || r.state == SourceRun::Failed);
+    (shows_preview(s) && !unavailable).then(|| (s.arg.clone(), 960, 540, 30))
 }
 
 /// Sparse object edits. Sending the whole typed object would materialize
@@ -257,9 +280,31 @@ fn patch(s: &App) -> Result<Value, String> {
                 changed.insert(hidden::FIELD.into(), json!(added));
             }
         }
+        let mut extra_sources = Vec::new();
+        if p.kind() == "browser"
+            && let Some(setup) = s.session.setup.as_deref()
+        {
+            let was_audio = p.original["control_audio"] == true;
+            let now_audio = draft["control_audio"] == true;
+            if was_audio != now_audio {
+                if !now_audio {
+                    for field in ["audio", "audio_filters"] {
+                        if current.get(field).is_some() || draft.get(field).is_some() {
+                            changed.insert(field.into(), Value::Null);
+                        }
+                    }
+                }
+                extra_sources = sync_browser_audio(setup, &s.arg, now_audio, &mut patch);
+            }
+        }
+        let mut sources = Vec::new();
         if !changed.is_empty() {
             changed.insert("id".into(), json!(s.arg));
-            patch["sources"] = json!([changed]);
+            sources.push(Value::Object(changed));
+        }
+        sources.extend(extra_sources);
+        if !sources.is_empty() {
+            patch["sources"] = Value::Array(sources);
         }
     }
     if let Some(item) = p.item.as_ref().filter(|item| item.dirty()) {
@@ -317,11 +362,86 @@ fn revert(s: &mut App) {
     reload(s);
 }
 
+/// Keep audio routes and sidechain references valid when a browser source's
+/// `control_audio` flips (which toggles `SourceKind::has_audio`).
+fn sync_browser_audio(
+    setup: &isocast_protocol::Setup,
+    id: &str,
+    enable: bool,
+    patch: &mut Value,
+) -> Vec<Value> {
+    let mut extra_sources = Vec::new();
+    if enable {
+        if !setup.recording.program.audio.iter().any(|v| v == id) {
+            let mut audio = setup.recording.program.audio.clone();
+            audio.push(id.to_owned());
+            patch["recording"]["program"]["audio"] = json!(audio);
+        }
+        return extra_sources;
+    }
+    let without = |list: &[String]| -> Vec<String> {
+        list.iter().filter(|v| v.as_str() != id).cloned().collect()
+    };
+    if setup.recording.program.audio.iter().any(|v| v == id) {
+        patch["recording"]["program"]["audio"] = json!(without(&setup.recording.program.audio));
+    }
+    if let Some(list) = &setup.recording.iso.audio
+        && list.iter().any(|v| v == id)
+    {
+        patch["recording"]["iso"]["audio"] = json!(without(list));
+    }
+    for (iso, list) in &setup.recording.iso.source_audio {
+        if list.iter().any(|v| v == id) {
+            let kept = without(list);
+            patch["recording"]["iso"]["source_audio"][iso] = if iso == id && kept.is_empty() {
+                Value::Null
+            } else {
+                json!(kept)
+            };
+        }
+    }
+    for other in &setup.sources {
+        if other.id == id {
+            continue;
+        }
+        let cleared: Vec<Value> = other
+            .audio_filters
+            .iter()
+            .filter(|f| f.sidechain() == Some(id))
+            .map(|f| {
+                let mut entry = Map::new();
+                if let Some(fid) = &f.id {
+                    entry.insert("id".into(), json!(fid));
+                } else {
+                    entry.insert("kind".into(), json!(f.kind.label()));
+                }
+                entry.insert(
+                    isocast_protocol::plugin::SIDECHAIN_PARAM.into(),
+                    Value::Null,
+                );
+                Value::Object(entry)
+            })
+            .collect();
+        if !cleared.is_empty() {
+            extra_sources.push(json!({"id": other.id, "audio_filters": cleared}));
+        }
+    }
+    extra_sources
+}
+
 fn reload(s: &mut App) {
     let tab = s.properties.tab;
     let selection = filters::selection_after_reload(&s.properties, source(s, &s.arg));
     let id = s.arg.clone();
+    let before = s.properties.generation;
+    s.properties.saving = false;
     open(s, &id);
+    if s.properties.generation == before {
+        if s.dialog == "properties" {
+            s.close_dialog();
+        }
+        return;
+    }
     let p = &mut s.properties;
     if tab != Tab::Transform || p.item.is_some() {
         p.tab = tab;
@@ -392,15 +512,44 @@ fn apply(s: &mut App, then: Then) {
         s.properties.cue = None;
         return finish(s, calls.into(), then);
     }
+    let cleared_audio = s.properties.kind() == "browser"
+        && s.properties.original["control_audio"] == true
+        && s.properties.source["control_audio"] != true
+        && (s.properties.original.get("audio").is_some()
+            || s.properties
+                .original
+                .get("audio_filters")
+                .and_then(Value::as_array)
+                .is_some_and(|list| !list.is_empty()));
     s.edit_then(patch, move |s, ok| {
         // It may be the change that made it a countdown.
         if ok {
             set_cue(s);
+            if cleared_audio {
+                s.toast("Cleared this browser source’s audio settings and routes.");
+            }
         }
         if s.dialog != "properties" || s.arg != id || s.properties.generation != generation {
+            if s.properties.generation == generation {
+                s.properties.saving = false;
+            }
+            if ok && !calls.is_empty() {
+                drain_hides(s, calls.into(), false);
+            }
             return;
         }
         if ok && !calls.is_empty() {
+            let pending = s.properties.source.get(hidden::FIELD).cloned();
+            if let Some(current) = source(s, &id).cloned() {
+                s.properties.original = current.clone();
+                s.properties.source = current;
+                hidden::put_draft(&mut s.properties, pending);
+            }
+            s.properties.renames.clear();
+            s.properties.cue = None;
+            if let Some(item) = &mut s.properties.item {
+                item.commit();
+            }
             return finish(s, calls.into(), then);
         }
         s.properties.saving = false;
@@ -411,26 +560,56 @@ fn apply(s: &mut App, then: Then) {
     });
 }
 
+/// If the sheet was dismissed mid-save, still finish queued `HideApp` calls
+/// (never unstarted `UnhideApp` calls) and surface any error.
+fn drain_hides(s: &mut App, mut calls: VecDeque<Method>, ran: bool) {
+    while let Some(next) = calls.pop_front() {
+        if matches!(next, Method::HideApp(_)) {
+            s.call(next, move |s, reply| match reply {
+                Ok(_) => drain_hides(s, calls, true),
+                Err(error) => s.error(error.message),
+            });
+            return;
+        }
+    }
+    if ran {
+        s.reload();
+    }
+}
+
 /// What a patch can't do, one call after the other.
 fn finish(s: &mut App, mut calls: VecDeque<Method>, then: Then) {
     let Some(next) = calls.pop_front() else {
+        s.properties.saving = false;
         if then != Then::Stay {
             return then.go(s);
         }
         // The setup may not have been read again yet; the answers have.
         let hidden = s.properties.source[hidden::FIELD].clone();
+        let id = s.arg.clone();
         reload(s);
-        hidden::set(&mut s.properties, hidden);
+        if s.dialog == "properties" && s.arg == id {
+            hidden::set(&mut s.properties, hidden);
+        }
+        s.reload();
         return;
     };
     let (generation, id) = (s.properties.generation, s.arg.clone());
+    let step = hidden::step(&next);
     s.call(next, move |s, reply| {
         if s.dialog != "properties" || s.arg != id || s.properties.generation != generation {
+            if s.properties.generation == generation {
+                s.properties.saving = false;
+            }
+            match reply {
+                Ok(_) => drain_hides(s, calls, true),
+                Err(error) => s.error(error.message),
+            }
             return;
         }
         match reply {
             Ok(answer) => {
-                hidden::answered(&mut s.properties, &id, answer);
+                hidden::answered(&mut s.properties, &id, step.as_ref(), answer);
                 finish(s, calls, then);
             }
             Err(error) => {
@@ -469,13 +648,14 @@ fn preview(s: &App) -> El {
     let p = &s.properties;
     let status = s.session.running.get(&s.arg);
     let mut view = col().w_full().fill(kit::stage());
-    if let Some((target, ..)) = target(s) {
+    if shows_preview(s) {
+        let target = s.arg.as_str();
         let note = match status {
             Some(r) if r.needs_pick => Some("Choose a screen or window to start capture."),
             Some(r) if r.state == SourceRun::Failed => Some("Source unavailable"),
-            _ if s.feeds.has_picture(&target) => None,
-            _ => (s.feeds.error(&target))
-                .or_else(|| s.feeds.is_late(&target).then_some("Waiting for video…")),
+            _ if s.feeds.has_picture(target) => None,
+            _ => (s.feeds.error(target))
+                .or_else(|| s.feeds.is_late(target).then_some("Waiting for video…")),
         };
         let height = (s.height * 0.23).clamp(90., 200.);
         let picture = match note {
@@ -485,11 +665,9 @@ fn preview(s: &App) -> El {
                 .center()
                 .child(kit::muted(message).wrap()),
             None => {
-                let [w, h] = picture_size(s, &target)
-                    .unwrap_or([16, 9])
-                    .map(|v| v as f32);
+                let [w, h] = picture_size(s, target).unwrap_or([16, 9]).map(|v| v as f32);
                 let scale = ((width(s) - 58.) / w).min((height - 16.) / h);
-                s.feeds.picture(&target).size(w * scale, h * scale)
+                s.feeds.picture(target).size(w * scale, h * scale)
             }
         };
         view = view.child(col().h(height).w_full().center().padding(8.).child(picture));
@@ -613,7 +791,7 @@ pub fn dialog(s: &App) -> Option<El> {
         let defaults = match p.tab {
             Tab::Transform if p.item.as_ref().is_some_and(|i| !i.locked) => Some("Reset Transform"),
             Tab::Filters if p.filter.is_some() => Some("Reset Filter"),
-            Tab::Properties => Some("Defaults"),
+            Tab::Properties if p.has_defaults() => Some("Defaults"),
             _ => None,
         };
         if let Some(label) = defaults {
@@ -873,14 +1051,13 @@ fn input(
             s.properties.inputs.remove(&key);
         }
     });
+    let mut wrap = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(3.)
+        .child(row().w_full().child(field));
     if let Some((_, Some(error))) = current {
-        col()
-            .grow(1.)
-            .min_w(0.)
-            .gap(3.)
-            .child(row().child(field))
-            .child(kit::muted(error).color(kit::danger_color()).wrap())
-    } else {
-        field
+        wrap = wrap.child(kit::muted(error).color(kit::danger_color()).wrap());
     }
+    wrap
 }

@@ -2,18 +2,19 @@
 //! source's audio filters, gain, mute and balance (leaving out those
 //! monitored only, and those only heard as sidechains), plus level meters.
 
-use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use isocast_protocol::{AudioSettings, PanLaw, Setup};
 
 use super::engine::Routes;
 use super::{AUDIO_CHUNK, AUDIO_JITTER, Packet, SessionControl, Shared};
-use crate::audio_filter::{AudioChain, LiveAudioFilters};
+use crate::audio_filter::{
+    AudioChain, LiveAudioFilters, MAX_FILTERED_SAMPLE as MAX_METER_LINEAR, clean_filtered_sample,
+};
 use crate::cover::Cover;
 use crate::dub::DubBus;
 use crate::spectrum::{Analyzer, SpectrumStore};
@@ -24,6 +25,124 @@ use crate::{Platform, SAMPLE_RATE, Time};
 /// Only a stopping recording or an ending mixer can drain complete blocks
 /// early; missing input still gets this allowance while draining.
 pub(crate) const MIX_DELAY: Duration = Duration::from_millis(200);
+/// Drop incoming audio stamped further ahead of `now` than this (above the
+/// +2000 ms maximum `offset_ms`) so a corrupt timestamp cannot anchor an
+/// input's buffer in the future and discard subsequent audio.
+const MAX_FUTURE_PTS: Duration = Duration::from_millis(2500);
+/// Hard cap on buffered frames and silence-gap insertion per input (~4 s at
+/// 48 kHz; covers +2000 ms `offset_ms`, `MIX_DELAY` and 1 s lookahead).
+const MAX_INPUT_FRAMES: usize = SAMPLE_RATE as usize * 4;
+/// Bound on retained `MixPlan`s if a mixer is stalled or absent.
+const MAX_PLANS: usize = 64;
+/// Maximum wait while active so `Shared::stop_at` and `mix_drain_until`
+/// remain responsive even if a caller did not register a packet nudge.
+const ACTIVE_WAIT_CAP: Duration = Duration::from_millis(10);
+/// Poll interval while draining and waiting on a stinger chunk (which
+/// arrives through `StingerAudio`, not `packets`).
+const STINGER_DRAIN_WAIT: Duration = Duration::from_millis(5);
+
+type Nudge = Arc<dyn Fn() + Send + Sync>;
+
+/// Leaf wake signal for `Mixer::run`: parks idle mixers on a `Condvar` with
+/// zero periodic wakeups and nudges an active mixer out of
+/// `packets.recv_timeout` on stop, drain, route add, publish, edit, or stinger
+/// switch.
+#[derive(Default)]
+pub(super) struct MixWake {
+    seq: Mutex<u64>,
+    cv: Condvar,
+    in_recv: AtomicBool,
+    nudge: Mutex<(u64, Option<Nudge>)>,
+}
+
+impl MixWake {
+    fn snapshot(&self) -> u64 {
+        *self.seq.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn notify(&self) {
+        {
+            let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+            *seq = seq.wrapping_add(1);
+        }
+        self.cv.notify_all();
+        if self.in_recv.load(Ordering::SeqCst) {
+            let nudge = self
+                .nudge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .1
+                .clone();
+            if let Some(nudge) = nudge {
+                nudge();
+            }
+        }
+    }
+
+    fn wait_since(&self, seen: u64) {
+        let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        while *seq == seen {
+            seq = self.cv.wait(seq).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn wait_timeout_since(&self, seen: u64, timeout: Duration) {
+        let seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.cv.wait_timeout_while(seq, timeout, |cur| *cur == seen));
+    }
+
+    fn set_nudge(&self, nudge: Nudge) -> u64 {
+        let mut slot = self.nudge.lock().unwrap_or_else(|e| e.into_inner());
+        slot.0 = slot.0.wrapping_add(1);
+        slot.1 = Some(nudge);
+        slot.0
+    }
+
+    fn clear_nudge(&self, token: u64) {
+        let mut slot = self.nudge.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.0 == token {
+            slot.1 = None;
+        }
+    }
+}
+
+/// Weak subscriber list of [`MixWake`] handles. Always a leaf lock; never held
+/// while calling [`MixWake::notify`].
+#[derive(Default)]
+pub(super) struct MixWakers(super::Lock<Vec<Weak<MixWake>>>);
+
+impl MixWakers {
+    pub(super) fn watch(&self, wake: &Arc<MixWake>) {
+        let weak = Arc::downgrade(wake);
+        let mut list = self.0.lock();
+        list.retain(|entry| entry.strong_count() > 0);
+        if !list.iter().any(|entry| entry.ptr_eq(&weak)) {
+            list.push(weak);
+        }
+    }
+
+    pub(super) fn notify(&self) {
+        let targets: Vec<Arc<MixWake>> = {
+            let mut list = self.0.lock();
+            if list.is_empty() {
+                return;
+            }
+            list.retain(|entry| entry.strong_count() > 0);
+            list.iter().filter_map(Weak::upgrade).collect()
+        };
+        for wake in targets {
+            wake.notify();
+        }
+    }
+}
+
+fn try_recv_as_timeout<T>(rx: &Receiver<T>) -> Result<T, RecvTimeoutError> {
+    match rx.try_recv() {
+        Ok(item) => Ok(item),
+        Err(TryRecvError::Empty) => Err(RecvTimeoutError::Timeout),
+        Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+    }
+}
 
 /// The transition is part of the program, never a source or a sidechain.
 /// Keep its timed PCM across mixer restarts and the live mix's jitter delay:
@@ -31,20 +150,51 @@ pub(crate) const MIX_DELAY: Duration = Duration::from_millis(200);
 #[derive(Default)]
 pub(crate) struct StingerAudio {
     playing: Option<(String, Time, Time)>,
-    chunks: VecDeque<(Time, Vec<f32>)>,
+    /// `(began, pts, stereo_samples)` so Cover cancels only transitions
+    /// that began before the cover was lifted.
+    chunks: VecDeque<(Time, Time, Vec<f32>)>,
 }
 
 impl StingerAudio {
     /// Stop the old play at the exact switch sample, including any audio
     /// the decoder already queued ahead of the switch.
     pub(super) fn switch(&mut self, at: Time, next: Option<(&str, Duration)>) {
-        while self.chunks.back().is_some_and(|(pts, _)| *pts >= at) {
+        while self.chunks.back().is_some_and(|(_, pts, _)| *pts >= at) {
             self.chunks.pop_back();
         }
-        if let Some((pts, samples)) = self.chunks.back_mut() {
+        if let Some((_, pts, samples)) = self.chunks.back_mut() {
             samples.truncate(at.ticks_since(*pts, SAMPLE_RATE).max(0) as usize * 2);
         }
         self.playing = next.map(|(file, length)| (stinger_id(file), at, at + length));
+    }
+
+    /// Cancel only plays that began before `not_before` (leaving a
+    /// transition started after `Cover::off` intact).
+    fn cancel_before(&mut self, not_before: Time) {
+        if not_before.as_nanos() == i64::MIN {
+            return;
+        }
+        self.chunks.retain(|(began, _, _)| *began >= not_before);
+        if self
+            .playing
+            .as_ref()
+            .is_some_and(|(_, began, _)| *began < not_before)
+        {
+            self.playing = None;
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.playing.is_some() || !self.chunks.is_empty()
+    }
+
+    fn earliest_start(&self) -> Option<Time> {
+        let playing = self.playing.as_ref().map(|(_, began, _)| *began);
+        let chunk = self.chunks.front().map(|(_, pts, _)| *pts);
+        match (playing, chunk) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(crate) fn since(&self, id: &str) -> Option<Time> {
@@ -63,7 +213,7 @@ impl StingerAudio {
         }
         // As with source inputs, don't turn rounded container timestamps
         // (e.g. WebM milliseconds) into tiny gaps or repeated samples.
-        if let Some((at, previous)) = self.chunks.back()
+        if let Some((_, at, previous)) = self.chunks.back()
             && *at >= began
         {
             let next = at.add_ticks((previous.len() / 2) as u64, SAMPLE_RATE);
@@ -74,7 +224,7 @@ impl StingerAudio {
         let count = (end.ticks_since(pts, SAMPLE_RATE).max(0) as usize * 2).min(samples.len());
         // A media reader can deliver slightly overlapping packet stamps.
         // Never add the same sample twice.
-        let skip = self.chunks.back().map_or(0, |(at, previous)| {
+        let skip = self.chunks.back().map_or(0, |(_, at, previous)| {
             (previous.len() as i64 / 2 - pts.ticks_since(*at, SAMPLE_RATE)).max(0) as usize * 2
         });
         if skip < count {
@@ -83,6 +233,7 @@ impl StingerAudio {
                 self.chunks.pop_front();
             }
             self.chunks.push_back((
+                began,
                 pts.add_ticks((skip / 2) as u64, SAMPLE_RATE),
                 samples[skip..count]
                     .iter()
@@ -93,37 +244,52 @@ impl StingerAudio {
         count == samples.len()
     }
 
-    fn ready(&self, from: Time, until: Time) -> bool {
+    fn ready(&self, from: Time, until: Time, not_before: Time) -> bool {
         let Some((_, began, end)) = self.playing else {
             return true;
         };
-        until <= began
+        began < not_before
+            || until <= began
             || from >= end
-            || self.chunks.back().is_some_and(|(pts, samples)| {
-                until.min(end).ticks_since(*pts, SAMPLE_RATE) <= samples.len() as i64 / 2
-            })
+            || self
+                .chunks
+                .back()
+                .is_some_and(|(chunk_began, pts, samples)| {
+                    *chunk_began == began
+                        && until.min(end).ticks_since(*pts, SAMPLE_RATE) <= samples.len() as i64 / 2
+                })
     }
 
     /// The monitor and following canvases may read the same PCM in any
-    /// order. Retain a bounded tail for slower mixers after main reads it.
-    fn mix(&mut self, pts: Time, out: &mut [f32], consume: bool) {
+    /// order. Retain a bounded tail for slower mixers after the owner reads
+    /// it, and ignore plays that began before `not_before`.
+    fn mix_since(&mut self, pts: Time, out: &mut [f32], consume: bool, not_before: Time) {
+        if consume {
+            self.cancel_before(not_before);
+        }
         let mut finished = 0;
-        for (at, samples) in &self.chunks {
-            let offset = at.ticks_since(pts, SAMPLE_RATE) * 2;
+        let mut leading = true;
+        for (began, at, samples) in &self.chunks {
+            let offset = at.ticks_since(pts, SAMPLE_RATE).saturating_mul(2);
             if offset >= out.len() as i64 {
                 break;
             }
-            let skip = (-offset).max(0) as usize;
-            if skip < samples.len() {
-                for (dst, src) in out[offset.max(0) as usize..]
-                    .iter_mut()
-                    .zip(&samples[skip..])
-                {
-                    *dst += src;
+            if *began >= not_before {
+                let skip = usize::try_from(offset.saturating_neg().max(0)).unwrap_or(usize::MAX);
+                if skip < samples.len() {
+                    for (dst, src) in out[offset.max(0) as usize..]
+                        .iter_mut()
+                        .zip(&samples[skip..])
+                    {
+                        *dst += src;
+                    }
                 }
             }
-            if offset + samples.len() as i64 <= -2 * i64::from(SAMPLE_RATE) {
+            if leading && offset.saturating_add(samples.len() as i64) <= -2 * i64::from(SAMPLE_RATE)
+            {
                 finished += 1;
+            } else {
+                leading = false;
             }
         }
         if consume {
@@ -134,6 +300,11 @@ impl StingerAudio {
                 self.playing = None;
             }
         }
+    }
+
+    #[cfg(test)]
+    fn mix(&mut self, pts: Time, out: &mut [f32], consume: bool) {
+        self.mix_since(pts, out, consume, Time::from_nanos(i64::MIN));
     }
 }
 
@@ -157,7 +328,6 @@ pub(super) const MAX_SOURCE_SAMPLE: f32 = 15.848_932;
 /// Reported meter floor and ceiling in dBFS.
 pub(super) const MIN_METER_DB: f64 = -120.0;
 pub(super) const MAX_METER_DB: f64 = 36.0;
-const MAX_METER_LINEAR: f32 = 63.095_734; // 10^(36/20)
 
 /// Whether a raw source sample is finite and within `+24 dBFS`.
 #[inline]
@@ -171,12 +341,15 @@ fn clean_source_sample(sample: f32) -> f32 {
     if sample_valid(sample) { sample } else { 0.0 }
 }
 
-#[inline]
-fn clean_filtered_sample(sample: f32) -> f32 {
-    if sample.abs() <= MAX_METER_LINEAR {
-        sample
-    } else {
-        0.0
+/// Clamp mixed output PCM to `[-1.0, 1.0]` (zeroing non-finite values)
+/// after metering so encoders and monitors never receive out-of-range PCM.
+fn clamp_output(samples: &mut [f32]) {
+    for sample in samples {
+        *sample = if sample.is_finite() {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
     }
 }
 
@@ -339,31 +512,41 @@ impl StereoMeter {
                 .iter()
                 .copied()
                 .filter(|v| v.is_finite())
-                .map(f32::abs)
+                .map(|v| v.abs().min(MAX_METER_LINEAR))
                 .fold(0.0, f32::max);
             // Non-negative finite floats have the same ordering as their bits.
             // Reserve zero for no samples, one for measured digital zero.
             peak.fetch_max(loudest.to_bits() + 1, Ordering::Relaxed);
             return;
         }
-        let mut state = self.channels.lock();
+        // Sum before locking so the audio thread holds the mutex briefly.
+        let mut peak = [0.0_f32; 2];
+        let mut power = [0.0_f64; 2];
+        let mut frames = 0_u64;
         for frame in samples.as_chunks::<2>().0 {
             for (channel, sample) in frame.iter().enumerate() {
                 if !sample.is_finite() {
                     continue;
                 }
                 let abs = sample.abs().min(MAX_METER_LINEAR);
-                state.0[channel] = state.0[channel].max(abs);
-                state.1[channel] += f64::from(abs) * f64::from(abs);
+                peak[channel] = peak[channel].max(abs);
+                power[channel] += f64::from(abs) * f64::from(abs);
             }
-            state.2 += 1;
+            frames += 1;
         }
+        let mut state = self.channels.lock().unwrap_or_else(|e| e.into_inner());
+        for c in 0..2 {
+            state.0[c] = state.0[c].max(peak[c]);
+            state.1[c] += power[c];
+        }
+        state.2 += frames;
     }
 
     /// Peak and RMS in dBFS since the last call, both channels together
     /// and each (left, right), and reset.
     pub(super) fn take(&self) -> Option<StereoLevels> {
-        let (peak, power, frames) = std::mem::take(&mut *self.channels.lock());
+        let (peak, power, frames) =
+            std::mem::take(&mut *self.channels.lock().unwrap_or_else(|e| e.into_inner()));
         if frames == 0 {
             return None;
         }
@@ -527,7 +710,7 @@ impl SceneAudio {
                 level = target;
             }
             let gain = |sample: i64| {
-                let p = (sample - start).min(length) as f32 / length.max(1) as f32;
+                let p = sample.saturating_sub(start).clamp(0, length) as f32 / length.max(1) as f32;
                 level + p * (target - level)
             };
             for sample in start.max(0)..stop.min(out.len() as i64) {
@@ -541,31 +724,131 @@ impl SceneAudio {
         }
         out.iter().any(|&s| s > 0.0)
     }
+
+    /// Whether `id` has nonzero gain anywhere in `[from, until)`, scanning
+    /// scene switches in `O(switches)` instead of stepping per audio block.
+    fn any_on_air(&self, id: &str, mut from: Time, until: Time) -> bool {
+        if from >= until {
+            return false;
+        }
+        if !self.scoped.contains(id) {
+            return true;
+        }
+        let shown = |scene: &str| self.shown.get(scene).is_some_and(|s| s.contains(id));
+        let cover_until = self.clock.cover.until();
+        if from < cover_until {
+            if self.cover.as_deref().is_some_and(shown) {
+                return true;
+            }
+            from = cover_until;
+            if from >= until {
+                return false;
+            }
+        }
+        let total = until.ticks_since(from, SAMPLE_RATE);
+        if total <= 0 {
+            return false;
+        }
+        let state = self.clock.state.lock();
+        let duration = |change: &isocast_protocol::Transition| {
+            if change.is_cut() {
+                FADE_SAMPLES as i64
+            } else {
+                i64::from(change.duration_ms) * i64::from(SAMPLE_RATE) / 1000
+            }
+        };
+        let changes = &state.scenes[..state.scenes.partition_point(|(t, ..)| *t < until)];
+        let mut first = changes
+            .partition_point(|(t, ..)| *t <= from)
+            .saturating_sub(1);
+        let mut limit = from;
+        while first > 0 {
+            let (began, _, change) = &changes[first];
+            if *began <= limit
+                && (*began < cover_until
+                    || limit.ticks_since(*began, SAMPLE_RATE) >= duration(change))
+            {
+                break;
+            }
+            limit = limit.min(*began);
+            first -= 1;
+        }
+        let initial = changes
+            .get(first)
+            .filter(|(t, ..)| *t <= from)
+            .map(|(_, scene, _)| scene.as_ref())
+            .or(self.first.as_deref());
+        let mut level = f32::from(u8::from(initial.is_some_and(shown)));
+        let first_start = changes
+            .get(first)
+            .map_or(total, |(t, ..)| t.ticks_since(from, SAMPLE_RATE));
+        if first_start > 0 && level > 0.0 {
+            return true;
+        }
+        for (i, (began, scene, change)) in changes.iter().enumerate().skip(first) {
+            let start = began.ticks_since(from, SAMPLE_RATE);
+            let stop = changes
+                .get(i + 1)
+                .map_or(total, |(t, ..)| t.ticks_since(from, SAMPLE_RATE));
+            let target = f32::from(u8::from(shown(scene)));
+            let length = duration(change);
+            if i == first
+                || *began < cover_until
+                || (change.is_cut() && target == 0.0)
+                || length == 0
+            {
+                level = target;
+            }
+            let gain = |sample: i64| {
+                let p = sample.saturating_sub(start).clamp(0, length) as f32 / length.max(1) as f32;
+                level + p * (target - level)
+            };
+            let lo = start.max(0);
+            let hi = stop.min(total);
+            // `gain` is monotonic on `[lo, hi)`, and any pre-cut taper stays
+            // strictly positive for every sample `< stop`.
+            if lo < hi && (gain(lo) > 0.0 || gain(hi - 1) > 0.0) {
+                return true;
+            }
+            level = gain(stop);
+        }
+        false
+    }
 }
 
 struct MixPlan<F> {
     from: Time,
     scenes: Option<SceneAudio>,
+    /// Sources that may legitimately stop delivering PCM (media/browser).
+    sparse: HashSet<String>,
     cover: Arc<Cover>,
-    stinger: Arc<Mutex<StingerAudio>>,
+    /// Matches `SessionControl::stinger_audio` in `record/mod.rs`.
+    stinger: Arc<super::Lock<StingerAudio>>,
     outputs: Vec<Arc<Routes<F>>>,
 }
 
 /// Each canvas owns stable routes even if a live edit means it can no
-/// longer share the main mix. Keep recent plans through the jitter window
+/// longer share the main mix. Keep recent plans through the mixer's cursor
 /// so a visibility edit can't unmute already captured, off-air samples.
 pub(super) struct ProgramAudio<F> {
     pub(super) routes: Arc<Routes<F>>,
     plans: Mutex<VecDeque<Arc<MixPlan<F>>>>,
+    /// Next unmixed block timestamp (nanos) reported by `Mixer::run`, or
+    /// `i64::MIN` before a mixer has started.
+    mixed_until: AtomicI64,
+    wake: Arc<MixWake>,
 }
 
 impl<F> Default for ProgramAudio<F> {
     fn default() -> Self {
+        let wake = Arc::new(MixWake::default());
         let routes = Arc::new(Routes::default());
+        routes.watch_add(&wake);
         // The first publication replaces this placeholder.
         let plan = MixPlan {
             from: Time::MAX,
             scenes: None,
+            sparse: HashSet::new(),
             cover: Arc::default(),
             stinger: Arc::default(),
             outputs: vec![routes.clone()],
@@ -573,6 +856,8 @@ impl<F> Default for ProgramAudio<F> {
         Self {
             routes,
             plans: Mutex::new(VecDeque::from([Arc::new(plan)])),
+            mixed_until: AtomicI64::new(i64::MIN),
+            wake,
         }
     }
 }
@@ -586,31 +871,109 @@ impl<F: Clone> ProgramAudio<F> {
         at: Time,
     ) {
         shared.push(self.routes.clone());
+        for routes in &shared {
+            routes.watch_add(&self.wake);
+        }
+        clock.watch_mix(&self.wake);
+        let sparse = setup
+            .sources
+            .iter()
+            .filter(|s| super::file::AudioTiming::new(Some(s)).sparse)
+            .map(|s| s.id.clone())
+            .collect();
         let plan = Arc::new(MixPlan {
             from: at,
             stinger: clock.stinger_audio.clone(),
             cover: clock.cover.clone(),
             scenes: SceneAudio::new(setup, clock),
+            sparse,
             outputs: shared,
         });
-        let mut plans = self.plans.lock();
-        if plans.back().is_some_and(|last| last.from >= at) {
+        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        while plans.back().is_some_and(|last| last.from >= at) {
             plans.pop_back();
         }
         plans.push_back(plan);
-        while plans.len() > 1 && plans[1].from < at - MIX_DELAY - Duration::from_millis(20) {
+        let window = (MIX_DELAY + Duration::from_millis(20)).as_nanos() as i64;
+        let fallback = Time::from_nanos(at.as_nanos().saturating_sub(window));
+        let cursor = self.mixed_until.load(Ordering::Acquire);
+        let cutoff = if cursor == i64::MIN {
+            fallback
+        } else {
+            Time::from_nanos(cursor).min(fallback)
+        };
+        while plans.len() > 1 && (plans[1].from <= cutoff || plans.len() > MAX_PLANS) {
             plans.pop_front();
         }
+        drop(plans);
+        self.wake.notify();
+    }
+
+    pub(super) fn wake(&self) {
+        self.wake.notify();
+    }
+
+    fn earliest_output_from(&self) -> Option<Time> {
+        let plans: Vec<Arc<MixPlan<F>>> = self
+            .plans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
+        plans
+            .iter()
+            .flat_map(|plan| &plan.outputs)
+            .filter_map(|routes| routes.earliest_from())
+            .min()
+    }
+
+    fn earliest_stinger_start(&self) -> Option<Time> {
+        self.latest().stinger.lock().earliest_start()
+    }
+
+    fn advance(&self, pts: Time) {
+        self.mixed_until.store(pts.as_nanos(), Ordering::Release);
     }
 
     fn at(&self, pts: Time) -> Arc<MixPlan<F>> {
-        let plans = self.plans.lock();
+        let plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
         plans
             .iter()
             .rev()
             .find(|plan| plan.from <= pts)
             .unwrap_or(&plans[0])
             .clone()
+    }
+
+    fn latest(&self) -> Arc<MixPlan<F>> {
+        let plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        plans.back().expect("at least one plan").clone()
+    }
+
+    fn outputs_empty(&self) -> bool {
+        let (single, many) = {
+            let plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+            if plans.len() == 1 {
+                (Some(plans[0].clone()), Vec::new())
+            } else {
+                (None, plans.iter().cloned().collect())
+            }
+        };
+        if let Some(plan) = single {
+            return plan.outputs.iter().all(|routes| routes.is_empty());
+        }
+        many.iter()
+            .all(|plan| plan.outputs.iter().all(|routes| routes.is_empty()))
+    }
+
+    fn stinger_active(&self, pts: Time) -> bool {
+        let current = self.at(pts);
+        if current.stinger.lock().is_active() {
+            return true;
+        }
+        let latest = self.latest();
+        !Arc::ptr_eq(&current.stinger, &latest.stinger) && latest.stinger.lock().is_active()
     }
 
     /// Local monitoring gets capture chunks of varying sizes. Keep the
@@ -627,17 +990,28 @@ impl<F: Clone> ProgramAudio<F> {
     pub(super) fn source_gap(&self, id: &str, until: Time, duration: Duration) {
         // A loss can span several blocks, even a whole scene. Forward
         // the original marker once if any missing sample was on air.
-        let from = until - duration;
-        let frames = until.ticks_since(from, SAMPLE_RATE).max(0) as u64;
-        let mut gains = [0.0; AUDIO_CHUNK as usize];
-        for offset in (0..frames).step_by(gains.len()) {
-            let pts = from.add_ticks(offset, SAMPLE_RATE);
-            let plan = self.at(pts);
-            let count = (frames - offset).min(AUDIO_CHUNK) as usize;
+        let span = duration.as_nanos().min(i64::MAX as u128) as i64;
+        let from = Time::from_nanos(until.as_nanos().saturating_sub(span));
+        if until.ticks_since(from, SAMPLE_RATE) <= 0 {
+            return;
+        }
+        let segments: Vec<(Arc<MixPlan<F>>, Time, Time)> = {
+            let plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            for (i, plan) in plans.iter().enumerate() {
+                let seg_from = if i == 0 { from } else { plan.from.max(from) };
+                let seg_until = plans.get(i + 1).map_or(until, |next| next.from.min(until));
+                if seg_from < seg_until {
+                    out.push((plan.clone(), seg_from, seg_until));
+                }
+            }
+            out
+        };
+        for (plan, seg_from, seg_until) in segments {
             if plan
                 .scenes
                 .as_ref()
-                .is_none_or(|scenes| scenes.gains(id, pts, &mut gains[..count]))
+                .is_none_or(|scenes| scenes.any_on_air(id, seg_from, seg_until))
             {
                 for routes in &plan.outputs {
                     routes.source_gap(until, duration);
@@ -677,9 +1051,15 @@ struct Input {
     start: i64,
     /// Its audio filters, run on its frames just before they are mixed.
     chain: AudioChain,
+    /// Last observed `chain.latency()`, so off-thread plugin restarts that
+    /// change latency reset `fed` even without a setup revision bump.
+    last_latency: usize,
     /// The next session sample its filters take, ahead of the block being
     /// mixed by their latency; `None` to start afresh.
     fed: Option<i64>,
+    /// When a packet last arrived (or when this input joined), used to
+    /// skip idle sparse inputs during stop drain.
+    last_seen: Option<Time>,
     /// Heard in the mix; otherwise only by other inputs' sidechains.
     mixed: bool,
     /// Live FFT bands for visualizers.
@@ -701,7 +1081,9 @@ impl Input {
             frames: VecDeque::new(),
             start: 0,
             chain: AudioChain::new((channels as usize).clamp(1, 2)),
+            last_latency: 0,
             fed: None,
+            last_seen: None,
             mixed,
             analyzer: Analyzer::default(),
         }
@@ -709,12 +1091,12 @@ impl Input {
 
     /// The frame at session sample `at`, if it has one.
     fn frame(&self, at: i64) -> Option<&[f32; 2]> {
-        let index = usize::try_from(at - self.start).ok()?;
+        let index = usize::try_from(at.checked_sub(self.start)?).ok()?;
         self.frames.get(index)
     }
 
     fn frame_mut(&mut self, at: i64) -> Option<&mut [f32; 2]> {
-        let index = usize::try_from(at - self.start).ok()?;
+        let index = usize::try_from(at.checked_sub(self.start)?).ok()?;
         self.frames.get_mut(index)
     }
 
@@ -740,7 +1122,13 @@ impl Input {
             self.fed = None;
             return;
         }
-        let latency = self.chain.latency() as i64;
+        self.chain.poll();
+        let current_latency = self.chain.latency();
+        if current_latency != self.last_latency {
+            self.last_latency = current_latency;
+            self.fed = None;
+        }
+        let latency = current_latency as i64;
         let end = at + count as i64 + latency;
         let fed = self.fed.filter(|fed| (at..=end).contains(fed));
         if fed.is_none() {
@@ -767,7 +1155,13 @@ impl Input {
                 ];
             }
         }
-        self.fed = Some(end);
+        let after_latency = self.chain.latency();
+        if after_latency != current_latency {
+            self.last_latency = after_latency;
+            self.fed = None;
+        } else {
+            self.fed = Some(end);
+        }
     }
 
     /// Discard queued speech before adding new PCM: an earlier positive
@@ -795,18 +1189,27 @@ impl Input {
     }
 
     /// Add a chunk captured at session sample `at`, keeping the input
-    /// continuous: small timestamp jitter is ignored, gaps become silence,
-    /// overlaps are trimmed.
+    /// continuous: small timestamp jitter is ignored, gaps become silence
+    /// (capped at [`MAX_INPUT_FRAMES`]), overlaps are trimmed.
     fn push(&mut self, samples: &[f32], at: i64) {
         let channels = self.channels.max(1);
-        // A file or synthetic source may first deliver a packet from
-        // before it joined. Never add that pre-roll to the delayed mix.
-        let skip = self.from.saturating_sub(at).max(0) as usize;
-        if skip >= samples.len() / channels {
+        // A file or synthetic source may deliver a packet from before it
+        // joined or before an already-released block. Never add that
+        // pre-roll to the delayed mix or rewind `start`.
+        let skip = usize::try_from(self.from.saturating_sub(at).max(0)).unwrap_or(usize::MAX);
+        let total = samples.len() / channels;
+        if skip >= total {
             return;
         }
-        let samples = &samples[skip * channels..];
-        let at = at + skip as i64;
+        let mut samples = &samples[skip * channels..total * channels];
+        let mut at = at.saturating_add(skip as i64);
+        let mut count = samples.len() / channels;
+        if count > MAX_INPUT_FRAMES {
+            let trim = count - MAX_INPUT_FRAMES;
+            samples = &samples[trim * channels..];
+            at = at.saturating_add(trim as i64);
+            count = MAX_INPUT_FRAMES;
+        }
         let stereo = samples.chunks_exact(channels).map(|frame| match frame {
             [mono] => {
                 let s = clean_source_sample(*mono);
@@ -815,30 +1218,62 @@ impl Input {
             [left, right, ..] => [clean_source_sample(*left), clean_source_sample(*right)],
             [] => [0.0, 0.0],
         });
-        let next = self.start + self.frames.len() as i64;
+        let next = self.start.saturating_add(self.frames.len() as i64);
         if self.frames.is_empty() {
             self.start = at;
             self.frames.extend(stereo);
             return;
         }
-        if at > next + AUDIO_JITTER {
-            let gap = (at - next) as usize;
+        let diff = at.saturating_sub(next);
+        if diff > AUDIO_JITTER {
+            let gap = usize::try_from(diff).unwrap_or(usize::MAX);
+            if gap.saturating_add(count) >= MAX_INPUT_FRAMES {
+                self.frames.clear();
+                self.start = at;
+                self.fed = None;
+                self.frames.extend(stereo);
+                return;
+            }
+            let room = MAX_INPUT_FRAMES - gap - count;
+            if self.frames.len() > room {
+                let excess = self.frames.len() - room;
+                self.frames.drain(..excess);
+                self.start = self.start.saturating_add(excess as i64);
+            }
             self.frames.extend(std::iter::repeat_n([0.0, 0.0], gap));
             self.frames.extend(stereo);
-        } else if at < next - AUDIO_JITTER {
-            self.frames.extend(stereo.skip((next - at) as usize));
+        } else if diff < -AUDIO_JITTER {
+            let overlap = usize::try_from(next.saturating_sub(at)).unwrap_or(usize::MAX);
+            self.frames.extend(stereo.skip(overlap));
         } else {
             self.frames.extend(stereo);
         }
+        if self.frames.len() > MAX_INPUT_FRAMES {
+            let excess = self.frames.len() - MAX_INPUT_FRAMES;
+            self.frames.drain(..excess);
+            self.start = self.start.saturating_add(excess as i64);
+        }
+        if self.fed.is_some_and(|fed| fed < self.start) {
+            self.fed = None;
+        }
     }
 
-    /// Drop frames before session sample `at`.
+    /// Drop frames before session sample `at` and prevent later backward
+    /// timestamps from rewinding `start`.
     fn release(&mut self, at: i64) {
-        let old = (at - self.start).clamp(0, self.frames.len() as i64) as usize;
+        self.from = self.from.max(at);
+        let old = at
+            .saturating_sub(self.start)
+            .clamp(0, self.frames.len() as i64) as usize;
         self.frames.drain(..old);
-        self.start += old as i64;
+        self.start = self.start.saturating_add(old as i64);
         if self.frames.is_empty() {
             self.start = self.start.max(at);
+        }
+        if self.frames.capacity() > MAX_INPUT_FRAMES / 2
+            && self.frames.len() <= MAX_INPUT_FRAMES / 8
+        {
+            self.frames.shrink_to(SAMPLE_RATE as usize);
         }
     }
 }
@@ -875,6 +1310,57 @@ fn monitor_waits_for(inputs: &[Input]) -> Vec<bool> {
     waits
 }
 
+/// A block mixed ahead of live delivery while draining a stopping recording,
+/// held until `due` for concurrent live taps (streams/replay).
+struct PendingBlock<F> {
+    due: Time,
+    pts: Time,
+    cover: u64,
+    mute_stamp: i64,
+    /// True when `gate` already excluded every microphone from `samples`,
+    /// so a still-active cover must not silence non-mic audio (e.g. BRB
+    /// music).
+    mics_muted: bool,
+    samples: Arc<[f32]>,
+    vod: Option<Arc<[f32]>>,
+    dubs: Arc<crate::dub::DubMix>,
+    outputs: Arc<Routes<F>>,
+}
+
+fn deliver_pending<F: Clone>(
+    pending: &mut VecDeque<PendingBlock<F>>,
+    now: Time,
+    control: Option<&SessionControl>,
+) {
+    // Mixed ahead of its delivery, so a cover may have muted the
+    // microphones since (including across a quick on/off). They can't be
+    // taken out of a mix again, while blocks already mixed with mics
+    // excluded keep their non-mic audio.
+    while pending.front().is_some_and(|block| block.due <= now) {
+        let mut block = pending.pop_front().expect("checked");
+        if !block.mics_muted
+            && control.is_some_and(|control| {
+                control.cover.last_mute() != block.mute_stamp || control.cover.mutes(block.pts)
+            })
+        {
+            block.samples = vec![0.0; block.samples.len()].into();
+            block.vod = block.vod.map(|_| block.samples.clone());
+        }
+        block.outputs.audio_with_dubs(
+            &block.samples,
+            block.vod.as_ref(),
+            Some(&block.dubs),
+            block.pts,
+            Some(false),
+            block.cover,
+            None,
+        );
+        block
+            .outputs
+            .audio_dubs(&block.dubs, block.pts, Some(false), block.cover);
+    }
+}
+
 pub(super) struct Mixer<F> {
     inputs: Vec<Input>,
     program: Arc<ProgramAudio<F>>,
@@ -891,6 +1377,10 @@ pub(super) struct Mixer<F> {
     program_analyzer: Analyzer,
     /// Native dub audio buses mixed into the program and separate tracks.
     dubs: Option<Arc<DubBus>>,
+    /// Role reported to plugin filters (`"mix"` or `"monitor"`).
+    runs_in: &'static str,
+    /// Optional non-blocking wake into `packets` for active `recv_timeout`.
+    nudge: Option<Nudge>,
 }
 
 impl<F: Clone> Mixer<F> {
@@ -919,6 +1409,8 @@ impl<F: Clone> Mixer<F> {
             spectrum: None,
             program_analyzer: Analyzer::default(),
             dubs: None,
+            runs_in: "mix",
+            nudge: None,
         }
     }
 
@@ -933,6 +1425,17 @@ impl<F: Clone> Mixer<F> {
         self.spectrum = Some(store);
     }
 
+    /// Register a non-blocking wake sender so `stop_at` and `mix_drain_until`
+    /// interrupt an active `packets.recv_timeout` immediately.
+    pub(super) fn set_nudge(&mut self, tx: SyncSender<Packet<F>>)
+    where
+        F: Send + 'static,
+    {
+        self.nudge = Some(Arc::new(move || {
+            let _ = tx.try_send(Packet::Skipped { pts: Time::MAX });
+        }));
+    }
+
     /// Also take source `id`'s audio, only for other inputs' sidechains
     /// (it isn't mixed). Returns its track.
     pub(super) fn add_key(&mut self, id: String, channels: u32, settings: AudioSettings) -> usize {
@@ -943,7 +1446,7 @@ impl<F: Clone> Mixer<F> {
 
     /// Keep the same jitter buffers, DSP history and sample cursor for
     /// continuing readers. Only the retiring reader loses its route.
-    fn edit_inputs(&mut self, edit: MixEdit) {
+    fn edit_inputs(&mut self, edit: MixEdit, now: Option<Time>) {
         let mut old = std::mem::take(&mut self.inputs);
         for (track, id, channels, mixed) in edit.inputs {
             let input = if let Some(i) = old.iter().position(|input| input.track == Some(track)) {
@@ -952,6 +1455,7 @@ impl<F: Clone> Mixer<F> {
                 let mut input = Input::new(track, id, channels, AudioSettings::default(), mixed);
                 input.from = edit.at;
                 input.fade_in = FADE_SAMPLES;
+                input.last_seen = now;
                 input
             };
             self.inputs.push(input);
@@ -960,7 +1464,7 @@ impl<F: Clone> Mixer<F> {
             input.track = None;
             input
                 .frames
-                .truncate((edit.at - input.start).max(0) as usize);
+                .truncate(edit.at.saturating_sub(input.start).max(0) as usize);
             if input.mixed && !input.frames.is_empty() {
                 self.inputs.push(input);
             }
@@ -988,41 +1492,72 @@ impl<F: Clone> Mixer<F> {
         *revision = Some(current);
         for input in self.inputs.iter_mut().filter(|input| input.track.is_some()) {
             let latency = input.chain.latency();
-            input.chain.set_place(live.place(&input.id, "mix"));
+            input.chain.set_place(live.place(&input.id, self.runs_in));
             let prime = input.chain.update(&live.of(&input.id));
-            if prime || input.chain.latency() != latency {
+            let next = input.chain.latency();
+            input.last_latency = next;
+            if prime || next != latency {
                 input.fed = None;
             }
         }
     }
 
-    fn gate(&mut self, pts: Time) -> u64 {
+    /// Extra canvases use a `peak_only` meter; when following main they
+    /// share `control.stinger_audio` and must not consume or cancel it.
+    fn owns_stinger(&self, plan: &MixPlan<F>, control: Option<&SessionControl>) -> bool {
+        self.meter.peak_only.is_none()
+            || control.is_none_or(|control| !Arc::ptr_eq(&plan.stinger, &control.stinger_audio))
+    }
+
+    fn refresh_off_air(&mut self, plan: &MixPlan<F>, pts: Time, mutes_pts: bool) {
+        for input in &mut self.inputs {
+            input.scene_gain.clear();
+            let heard = plan.scenes.as_ref().is_none_or(|scenes| {
+                input.scene_gain.resize(AUDIO_CHUNK as usize, 0.0);
+                scenes.gains(&input.id, pts, &mut input.scene_gain)
+            });
+            input.off_air = !heard || (input.mic_cut.is_some() && mutes_pts);
+        }
+    }
+
+    /// Returns `(cover_generation, mute_stamp, mics_muted)`.
+    fn gate(&mut self, pts: Time, consume_stinger: bool) -> (u64, i64, bool) {
         let plan = self.program.at(pts);
         // Stamp before any gate read: a racing Cover invalidates this block.
         let generation = plan.cover.times();
-        {
-            // Check the original capture stamp even after a complete On/Off
-            // between blocks. Offsets can change after capture.
-            let cut = plan.cover.last_mute();
-            for input in &mut self.inputs {
-                if input.mic_cut.is_some() {
-                    input.sync_cut(Some(cut));
-                }
-                input.scene_gain.clear();
-                let heard = plan.scenes.as_ref().is_none_or(|scenes| {
-                    input.scene_gain.resize(AUDIO_CHUNK as usize, 0.0);
-                    scenes.gains(&input.id, pts, &mut input.scene_gain)
-                });
-                input.off_air = !heard || (input.mic_cut.is_some() && plan.cover.mutes(pts));
+        // Check the original capture stamp even after a complete On/Off
+        // between blocks. Offsets can change after capture.
+        let cut = plan.cover.last_mute();
+        let mutes_pts = plan.cover.mutes(pts);
+        for input in &mut self.inputs {
+            if input.mic_cut.is_some() {
+                input.sync_cut(Some(cut));
             }
         }
-        if plan.cover.covers(pts) {
-            // The transition it belongs to has ended.
-            plan.stinger.lock().switch(pts, None);
+        self.refresh_off_air(&plan, pts, mutes_pts);
+        if consume_stinger && plan.cover.covers(pts) {
+            // Cancel only transitions that began before the cover was
+            // lifted; a post-cover stinger queued ahead stays intact.
+            plan.stinger.lock().cancel_before(plan.cover.until());
         }
-        generation
+        (generation, cut, mutes_pts)
     }
 
+    fn skip_to(&mut self, epoch: Time, out: &mut i64, target: i64, block: i64) {
+        if target < out.saturating_add(block) {
+            return;
+        }
+        // Keep the `from mod AUDIO_CHUNK` phase that extra canvases align to.
+        *out += (target - *out) / block * block;
+        for input in &mut self.inputs {
+            input.release(*out);
+            input.fed = None;
+        }
+        self.inputs
+            .retain(|input| input.track.is_some() || !input.frames.is_empty());
+        self.program
+            .advance(epoch.add_ticks(*out as u64, SAMPLE_RATE));
+    }
     /// Mix from session sample `from` until the session ends.
     pub(super) fn run<P: Platform>(
         &mut self,
@@ -1032,62 +1567,125 @@ impl<F: Clone> Mixer<F> {
         control: Option<&SessionControl>,
         edits: Receiver<MixEdit>,
     ) {
+        struct ClearNudge<'a>(&'a MixWake, Option<u64>);
+        impl Drop for ClearNudge<'_> {
+            fn drop(&mut self) {
+                if let Some(token) = self.1 {
+                    self.0.clear_nudge(token);
+                }
+            }
+        }
+        let wake = self.program.wake.clone();
+        let _clear_nudge = ClearNudge(&wake, self.nudge.clone().map(|n| wake.set_nudge(n)));
+        shared.watch_mix(&wake);
+        if let Some(control) = control {
+            control.watch_mix(&wake);
+        }
         let epoch = shared.epoch;
+        let block = AUDIO_CHUNK as i64;
         // The next session sample to mix.
         let mut out: i64 = from;
+        self.program
+            .advance(epoch.add_ticks(out as u64, SAMPLE_RATE));
         // Stop may compute at most MIX_DELAY of audio ahead of live delivery.
         // Only recordings get that tail early; a concurrent stream must not
         // receive a burst when another output stops. Keep the same PTS/order.
-        type Pending<F> = VecDeque<(
-            Time,
-            Time,
-            u64,
-            Arc<[f32]>,
-            Option<Arc<[f32]>>,
-            Arc<crate::dub::DubMix>,
-            Arc<Routes<F>>,
-        )>;
-        let mut pending = Pending::new();
-        let deliver_pending = |pending: &mut Pending<F>, now| {
-            // Mixed ahead of its delivery, so a cover may have muted the
-            // microphones since. They can't be taken out of a mix again.
-            let muted = control.and_then(|control| control.cover.muted_at());
-            while pending.front().is_some_and(|(due, ..)| *due <= now) {
-                let (_, pts, cover, mut samples, mut vod, dubs, outputs) =
-                    pending.pop_front().expect("checked");
-                if muted.is_some_and(|muted| pts < muted) {
-                    samples = vec![0.0; samples.len()].into();
-                    vod = vod.map(|_| samples.clone());
-                }
-                outputs.audio_with_dubs(
-                    &samples,
-                    vod.as_ref(),
-                    Some(&dubs),
-                    pts,
-                    Some(false),
-                    cover,
-                    None,
-                );
-            }
+        let mut pending: VecDeque<PendingBlock<F>> = VecDeque::new();
+        let mut was_idle = false;
+        let is_draining = |end: Time, out: i64| {
+            end != Time::MAX
+                || control.is_some_and(|control| {
+                    // Include the block straddling the final video boundary;
+                    // the writer trims its excess samples.
+                    epoch.add_ticks(out as u64, SAMPLE_RATE).as_nanos()
+                        < control.mix_drain_until.load(Ordering::Acquire)
+                })
+        };
+        let ready_sample = |now: Time, last: i64| {
+            let ready_until =
+                Time::from_nanos(now.as_nanos().saturating_sub(MIX_DELAY.as_nanos() as i64));
+            ready_until.ticks_since(epoch, SAMPLE_RATE).min(last)
         };
         loop {
+            let wake_seq = wake.snapshot();
             let end = shared.end();
             let last = if end == Time::MAX {
                 i64::MAX
             } else {
                 end.ticks_since(epoch, SAMPLE_RATE)
             };
+            let before = platform.now();
             if !pending.is_empty() {
-                deliver_pending(&mut pending, platform.now());
+                deliver_pending(&mut pending, before, control);
             }
-            if out >= last && pending.iter().all(|(.., outputs)| outputs.is_empty()) {
+            while let Ok(edit) = edits.try_recv() {
+                self.edit_inputs(edit, Some(before));
+            }
+            let outputs_empty = self.program.outputs_empty();
+            let pending_empty = pending.iter().all(|b| b.outputs.is_empty());
+            if pending_empty && (out >= last || (end != Time::MAX && outputs_empty)) {
                 break;
             }
-            let received = self.packets.recv_timeout(Duration::from_millis(5));
-            if matches!(received, Err(RecvTimeoutError::Disconnected)) {
-                // Every source has stopped: mix silence until the end.
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let out_pts = epoch.add_ticks(out as u64, SAMPLE_RATE);
+            let stinger_active = self.program.stinger_active(out_pts);
+            let idle = self.inputs.is_empty()
+                && pending.is_empty()
+                && outputs_empty
+                && !stinger_active
+                && end == Time::MAX;
+            let mut slept_idle = false;
+            let received = if idle {
+                self.skip_to(epoch, &mut out, ready_sample(before, last), block);
+                if !was_idle {
+                    // Clear any stale non-silent program meter reading once.
+                    self.meter.add(&[0.0; 2]);
+                    was_idle = true;
+                }
+                match self.packets.try_recv() {
+                    Ok(packet) => Ok(packet),
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
+                        wake.wait_since(wake_seq);
+                        slept_idle = true;
+                        Err(RecvTimeoutError::Timeout)
+                    }
+                }
+            } else {
+                was_idle = false;
+                let mut wait = ACTIVE_WAIT_CAP;
+                if out < last {
+                    let count = block.min(last - out);
+                    let due = epoch.add_ticks((out + count) as u64, SAMPLE_RATE);
+                    let draining = is_draining(end, out);
+                    let deadline = if draining && before < due {
+                        due
+                    } else {
+                        due + MIX_DELAY
+                    };
+                    wait = wait.min(deadline.saturating_since(before));
+                    if draining && before >= due && stinger_active {
+                        wait = wait.min(STINGER_DRAIN_WAIT);
+                    }
+                }
+                if let Some(front) = pending.front() {
+                    wait = wait.min(front.due.saturating_since(before));
+                }
+                if wait.is_zero() {
+                    try_recv_as_timeout(&self.packets)
+                } else {
+                    wake.in_recv.store(true, Ordering::SeqCst);
+                    let res = if wake.snapshot() != wake_seq {
+                        try_recv_as_timeout(&self.packets)
+                    } else {
+                        self.packets.recv_timeout(wait)
+                    };
+                    wake.in_recv.store(false, Ordering::SeqCst);
+                    if matches!(res, Err(RecvTimeoutError::Disconnected)) {
+                        // Every source has stopped: wait until the next deadline or wake.
+                        wake.wait_timeout_since(wake_seq, wait);
+                    }
+                    res
+                }
+            };
             // After a stall, several blocks can already be due. Collect the
             // queued PCM before rendering any of them, or the second block
             // onward can be silence even though its samples arrived in time.
@@ -1095,12 +1693,14 @@ impl<F: Clone> Mixer<F> {
             // get another turn before we render later blocks.
             let now = platform.now();
             let mut first = received.ok();
+            let mut earliest_edit: Option<i64> = None;
             for _ in 0..super::MIX_QUEUE_DEPTH {
                 let packet = first.take().or_else(|| self.packets.try_recv().ok());
                 // A new reader is connected only after its edit was sent.
                 // Check after each receive so its first packet finds its track.
                 while let Ok(edit) = edits.try_recv() {
-                    self.edit_inputs(edit);
+                    earliest_edit = Some(earliest_edit.map_or(edit.at, |cur| cur.min(edit.at)));
+                    self.edit_inputs(edit, Some(now));
                 }
                 let Some(packet) = packet else { break };
                 if let Packet::Audio {
@@ -1110,10 +1710,57 @@ impl<F: Clone> Mixer<F> {
                     mic_cut,
                     ..
                 } = packet
+                    && pts.saturating_since(now) <= MAX_FUTURE_PTS
                     && let Some(input) = self.inputs.iter_mut().find(|i| i.track == Some(track))
                 {
                     input.push_raw(&samples, pts.ticks_since(epoch, SAMPLE_RATE), mic_cut);
+                    input.last_seen = Some(now);
                 }
+            }
+            let end = shared.end();
+            let last = if end == Time::MAX {
+                i64::MAX
+            } else {
+                end.ticks_since(epoch, SAMPLE_RATE)
+            };
+            let outputs_empty = self.program.outputs_empty();
+            if outputs_empty && pending.is_empty() {
+                if end != Time::MAX {
+                    break;
+                }
+                let target = ready_sample(now, last);
+                let out_pts = epoch.add_ticks(out as u64, SAMPLE_RATE);
+                if self.inputs.is_empty() && !self.program.stinger_active(out_pts) {
+                    self.skip_to(epoch, &mut out, target, block);
+                    continue;
+                }
+                if !slept_idle && target.saturating_sub(out) > MAX_INPUT_FRAMES as i64 {
+                    self.skip_to(epoch, &mut out, target, block);
+                }
+            }
+            if slept_idle {
+                // Jump past an arbitrarily long idle park in O(1) instead of
+                // synthesizing silent blocks for the whole idle span, while
+                // preserving up to MAX_INPUT_FRAMES if wakeup was delayed past
+                // a newly attached output, edit, input packet, or stinger.
+                let latest = ready_sample(now, last);
+                let floor = latest.saturating_sub(MAX_INPUT_FRAMES as i64);
+                let mut target = latest;
+                if let Some(at) = earliest_edit {
+                    target = target.min(at.max(floor));
+                }
+                for input in &self.inputs {
+                    if !input.frames.is_empty() {
+                        target = target.min(input.start.max(floor));
+                    }
+                }
+                if let Some(from) = self.program.earliest_output_from() {
+                    target = target.min(from.ticks_since(epoch, SAMPLE_RATE).max(floor));
+                }
+                if let Some(began) = self.program.earliest_stinger_start() {
+                    target = target.min(began.ticks_since(epoch, SAMPLE_RATE).max(floor));
+                }
+                self.skip_to(epoch, &mut out, target, block);
             }
             if let Some(control) = control {
                 self.law = control.pan_law();
@@ -1124,7 +1771,7 @@ impl<F: Clone> Mixer<F> {
                 }
             }
             self.update_filters();
-            let block = AUDIO_CHUNK as i64;
+            let mut advanced = false;
             while out < last {
                 let count = block.min(last - out) as usize;
                 let until = out + count as i64;
@@ -1133,41 +1780,49 @@ impl<F: Clone> Mixer<F> {
                 let plan = self.program.at(pts);
                 // Flush older live blocks before publishing any newer one,
                 // including after a scheduler stall while receiving input.
-                deliver_pending(&mut pending, now);
+                deliver_pending(&mut pending, now, control);
                 if now < due + MIX_DELAY {
-                    let draining = end != Time::MAX
-                        || control.is_some_and(|control| {
-                            // Include the block straddling the final video
-                            // boundary; the writer trims its excess samples.
-                            epoch.add_ticks(out as u64, SAMPLE_RATE).as_nanos()
-                                < control.mix_drain_until.load(Ordering::Acquire)
-                        });
+                    let draining = is_draining(end, out);
                     // Never generate future audio or discard missing input
-                    // to finish sooner. Include sidechains and lookahead.
-                    let ready = draining
-                        && now >= due
-                        && !self.inputs.is_empty()
-                        && self.inputs.iter().all(|input| {
-                            input.track.is_none()
-                                || input.start + input.frames.len() as i64
-                                    >= until + input.chain.latency() as i64
-                        })
-                        && plan.stinger.lock().ready(pts, due);
+                    // to finish sooner. Skip unheard, muted, and idle sparse
+                    // inputs, and allow empty (stinger-only) mixes through.
+                    let ready = draining && now >= due && {
+                        self.refresh_off_air(&plan, pts, plan.cover.mutes(pts));
+                        let waits = monitor_waits_for(&self.inputs);
+                        self.inputs.iter().zip(&waits).all(|(input, &wait)| {
+                            !wait
+                                || input.track.is_none()
+                                || input.start.saturating_add(input.frames.len() as i64)
+                                    >= until.saturating_add(input.chain.latency() as i64)
+                                || (plan.sparse.contains(&input.id)
+                                    && input.frames.is_empty()
+                                    && input
+                                        .last_seen
+                                        .is_none_or(|seen| now.saturating_since(seen) > MIX_DELAY))
+                        }) && plan.stinger.lock().ready(pts, due, plan.cover.until())
+                    };
                     if !ready {
                         break;
                     }
                 }
-                let cover = self.gate(pts);
+                let consume = self.owns_stinger(&plan, control);
+                let (cover, mute_stamp, mics_muted) = self.gate(pts, consume);
                 let want_vod = control.is_some_and(|c| c.vod_outputs.load(Ordering::Acquire) != 0);
                 let (mut samples, mut vod, dubs) = self.mix_tracks(out, count, want_vod);
+                let not_before = plan.cover.until();
                 {
                     let mut stinger = plan.stinger.lock();
                     if let Some(vod) = &mut vod {
-                        stinger.mix(pts, vod, false);
+                        stinger.mix_since(pts, vod, false, not_before);
                     }
-                    stinger.mix(pts, &mut samples, true);
+                    stinger.mix_since(pts, &mut samples, consume, not_before);
                 }
+                // Meter before clamping so clipping above 0 dBFS stays visible.
                 self.meter.add(&samples);
+                clamp_output(&mut samples);
+                if let Some(vod) = &mut vod {
+                    clamp_output(vod);
+                }
                 let samples: Arc<[f32]> = samples.into();
                 // Only a mixer that evaluated exclusions can declare these
                 // identical. A late subscriber must never reuse queued live
@@ -1178,15 +1833,17 @@ impl<F: Clone> Mixer<F> {
                     if now < due + MIX_DELAY {
                         outputs.audio_dubs(&dubs, pts, Some(true), cover);
                         if outputs.audio_recordings(&samples, pts) {
-                            pending.push_back((
-                                due + MIX_DELAY,
+                            pending.push_back(PendingBlock {
+                                due: due + MIX_DELAY,
                                 pts,
                                 cover,
-                                samples.clone(),
-                                vod.clone(),
-                                dubs.clone(),
-                                outputs.clone(),
-                            ));
+                                mute_stamp,
+                                mics_muted,
+                                samples: samples.clone(),
+                                vod: vod.clone(),
+                                dubs: dubs.clone(),
+                                outputs: outputs.clone(),
+                            });
                         }
                     } else {
                         outputs.audio_with_dubs(
@@ -1202,6 +1859,11 @@ impl<F: Clone> Mixer<F> {
                     }
                 }
                 out += count as i64;
+                advanced = true;
+            }
+            if advanced {
+                self.program
+                    .advance(epoch.add_ticks(out as u64, SAMPLE_RATE));
             }
         }
     }
@@ -1227,28 +1889,23 @@ impl<F: Clone> Mixer<F> {
         output: SyncSender<Packet<F>>,
         mut alive: impl FnMut() -> bool,
     ) {
+        if self.runs_in != "monitor" {
+            self.runs_in = "monitor";
+            if let Some((_, revision)) = &mut self.filters {
+                *revision = None;
+            }
+            self.update_filters();
+        }
         // The next session sample to mix.
         let mut out = from;
         while alive() {
-            match self.packets.recv_timeout(Duration::from_millis(5)) {
-                Ok(Packet::Audio {
-                    track,
-                    samples,
-                    pts,
-                    mic_cut,
-                    ..
-                }) => {
-                    if let Some(input) = self.inputs.get_mut(track) {
-                        input.push_raw(&samples, pts.ticks_since(epoch, SAMPLE_RATE), mic_cut);
-                    }
-                }
-                Ok(Packet::Video { .. } | Packet::Skipped { .. } | Packet::AudioGap { .. })
-                | Err(RecvTimeoutError::Timeout) => {}
+            let received = self.packets.recv_timeout(Duration::from_millis(5));
+            if matches!(received, Err(RecvTimeoutError::Disconnected)) {
                 // Every source has stopped: mix silence until told to stop.
-                Err(RecvTimeoutError::Disconnected) => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                std::thread::sleep(Duration::from_millis(5));
             }
+            let now = platform.now();
+            self.drain_monitor_packets(received.ok(), epoch, now);
             self.law = control.pan_law();
             for input in &mut self.inputs {
                 if let Some(settings) = control.audio_settings(&input.id) {
@@ -1256,8 +1913,29 @@ impl<F: Clone> Mixer<F> {
                 }
             }
             self.update_filters();
-            if !self.monitor_due(platform.now(), epoch, &mut out, &output) {
+            if !self.monitor_due(now, epoch, &mut out, &output) {
                 break;
+            }
+        }
+    }
+
+    fn drain_monitor_packets(&mut self, mut first: Option<Packet<F>>, epoch: Time, now: Time) {
+        for _ in 0..super::MIX_QUEUE_DEPTH {
+            let Some(packet) = first.take().or_else(|| self.packets.try_recv().ok()) else {
+                break;
+            };
+            if let Packet::Audio {
+                track,
+                samples,
+                pts,
+                mic_cut,
+                ..
+            } = packet
+                && pts.saturating_since(now) <= MAX_FUTURE_PTS
+                && let Some(input) = self.inputs.iter_mut().find(|i| i.track == Some(track))
+            {
+                input.push_raw(&samples, pts.ticks_since(epoch, SAMPLE_RATE), mic_cut);
+                input.last_seen = Some(now);
             }
         }
     }
@@ -1274,7 +1952,9 @@ impl<F: Clone> Mixer<F> {
     ) -> bool {
         let block = AUDIO_CHUNK as i64;
         let first = *out;
-        let mut cover = self.gate(epoch.add_ticks(first as u64, SAMPLE_RATE));
+        let mut cover = self
+            .gate(epoch.add_ticks(first as u64, SAMPLE_RATE), false)
+            .0;
         let mut waits = monitor_waits_for(&self.inputs);
         let lookahead = self
             .inputs
@@ -1302,24 +1982,30 @@ impl<F: Clone> Mixer<F> {
                 return true;
             }
             if *out != first {
-                cover = self.gate(epoch.add_ticks(*out as u64, SAMPLE_RATE));
+                cover = self
+                    .gate(epoch.add_ticks(*out as u64, SAMPLE_RATE), false)
+                    .0;
                 waits = monitor_waits_for(&self.inputs);
             }
             if self.inputs.iter().zip(&waits).any(|(input, waits)| {
-                let needed = until + input.chain.latency() as i64;
+                let needed = until.saturating_add(input.chain.latency() as i64);
                 *waits
-                    && input.start + (input.frames.len() as i64) < needed
+                    && input.start.saturating_add(input.frames.len() as i64) < needed
                     && now < epoch.add_ticks(needed as u64, SAMPLE_RATE) + MONITOR_DELAY
             }) {
                 return true;
             }
             let pts = epoch.add_ticks(*out as u64, SAMPLE_RATE);
             let plan = self.program.at(pts);
-            if now < due + MONITOR_DELAY && !plan.stinger.lock().ready(pts, due) {
+            let not_before = plan.cover.until();
+            if now < due + MONITOR_DELAY && !plan.stinger.lock().ready(pts, due, not_before) {
                 return true;
             }
             let mut samples = self.mix(*out, block as usize);
-            plan.stinger.lock().mix(pts, &mut samples, false);
+            plan.stinger
+                .lock()
+                .mix_since(pts, &mut samples, false, not_before);
+            clamp_output(&mut samples);
             let packet = Packet::Audio {
                 cover,
                 mic_cut: None,
@@ -1379,10 +2065,11 @@ impl<F: Clone> Mixer<F> {
                 };
                 let mut archive = archive.map(|samples| samples.as_chunks_mut::<2>().0);
                 for (i, frame) in mixed.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                    let index = at + i as i64 - input.start;
-                    if let Some([left, right]) = usize::try_from(index)
-                        .ok()
-                        .and_then(|index| input.frames.get(index))
+                    let index = (at + i as i64)
+                        .checked_sub(input.start)
+                        .and_then(|index| usize::try_from(index).ok());
+                    if let Some((index, [left, right])) =
+                        index.and_then(|index| Some((index, input.frames.get(index)?)))
                     {
                         let (left, right) = if input.settings.mono {
                             let mono = (left + right) * 0.5;
@@ -1398,7 +2085,7 @@ impl<F: Clone> Mixer<F> {
                             input.fade_in -= 1;
                         }
                         if input.track.is_none() {
-                            let remaining = input.frames.len() - index as usize - 1;
+                            let remaining = input.frames.len() - index - 1;
                             ramp *= remaining.min(FADE_SAMPLES) as f32 / FADE_SAMPLES as f32;
                         }
                         let (left, right) = (left * gains[0] * ramp, right * gains[1] * ramp);
@@ -1512,10 +2199,13 @@ mod tests {
         let mut mix = mixer(vec![("music".into(), 1, AudioSettings::default())]);
         mix.inputs[0].push(&music, 0);
         // Change summation order while the old mix is still buffered.
-        mix.edit_inputs(MixEdit {
-            at: 480,
-            inputs: vec![(1, "new".into(), 1, true), (0, "music".into(), 1, true)],
-        });
+        mix.edit_inputs(
+            MixEdit {
+                at: 480,
+                inputs: vec![(1, "new".into(), 1, true), (0, "music".into(), 1, true)],
+            },
+            None,
+        );
         mix.inputs[0].settings.leave_out_of_vod = true;
         mix.inputs[0].push(&[0.5; 480], 0); // stale pre-roll
         let mut live = mix.mix(0, 960);
@@ -1529,10 +2219,13 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         live.extend(joined);
-        mix.edit_inputs(MixEdit {
-            at: 1920,
-            inputs: vec![(0, "music".into(), 1, true)],
-        });
+        mix.edit_inputs(
+            MixEdit {
+                at: 1920,
+                inputs: vec![(0, "music".into(), 1, true)],
+            },
+            None,
+        );
         live.extend(mix.mix(1440, 960));
         assert_eq!(live.len(), 2 * music.len());
         for (at, (&sample, frame)) in music.iter().zip(live.as_chunks::<2>().0).enumerate() {
@@ -1780,7 +2473,11 @@ mod tests {
         control.set_stingers(loaded(false), at_ms(32));
         switch(33, sting);
         assert_eq!(sound.lock().since(&id), None);
-        assert!(sound.lock().ready(at_ms(33), at_ms(43)));
+        assert!(
+            sound
+                .lock()
+                .ready(at_ms(33), at_ms(43), Time::from_nanos(i64::MIN))
+        );
     }
 
     /// The monitor's blocks sent so far, as (pts, samples).
@@ -1834,7 +2531,7 @@ mod tests {
         let clock = Arc::new(SessionControl::default().with_cover(cover.clone()));
         clock.set_audio(&setup);
         let old = Some(cover.last_mute());
-        for (i, value) in [0.125, 0.25, 0.5, 1.0, 2.0].into_iter().enumerate() {
+        for (i, value) in [0.03125, 0.0625, 0.125, 0.25, 0.5].into_iter().enumerate() {
             mixer.inputs[i].push_raw(&[value; 8 * 480], 0, if i < 2 { old } else { None });
         }
         clock
@@ -1852,12 +2549,12 @@ mod tests {
         assert!(mixer.monitor_due(at_ms(20), EPOCH, &mut out, &tx));
         cover.off(at_ms(40));
         let new = Some(cover.last_mute());
-        mixer.inputs[0].push_raw(&[0.125; 4 * 480], 4 * 480, new);
-        mixer.inputs[1].push_raw(&[0.25; 2 * 480], 6 * 480, new);
+        mixer.inputs[0].push_raw(&[0.03125; 4 * 480], 4 * 480, new);
+        mixer.inputs[1].push_raw(&[0.0625; 2 * 480], 6 * 480, new);
         // A pre-cut packet delivered after Off must neither play nor evict
         // the fresh audio. Changing the live offset cannot redate either.
         mixer.inputs[1].settings.offset_ms = 0;
-        mixer.inputs[1].push_raw(&[0.75; 4 * 480], 4 * 480, old);
+        mixer.inputs[1].push_raw(&[0.1875; 4 * 480], 4 * 480, old);
         assert!(mixer.monitor_due(at_ms(80), EPOCH, &mut out, &tx));
         let levels: Vec<f32> = sent(&rx).iter().map(|(_, samples)| samples[0]).collect();
         // Blocks from before the call, mixed after it, are covered too. Off
@@ -1865,7 +2562,9 @@ mod tests {
         // later 20 ms later, for it heard the blocks between while covered.
         assert_eq!(
             levels,
-            [2.5, 2.5, 2.5, 2.5, 1.625, 1.625, 1.875, 1.875],
+            [
+                0.625, 0.625, 0.625, 0.625, 0.40625, 0.40625, 0.46875, 0.46875
+            ],
             "desktop and the cover's sound, then the scene's, the mic, the late mic"
         );
     }
@@ -1880,14 +2579,14 @@ mod tests {
             let cover = mixer.program.at(EPOCH).cover.clone();
             let old = Some(cover.last_mute());
             mixer.inputs[0].push_raw(&[0.5; 4800], 0, old);
-            mixer.gate(EPOCH);
+            mixer.gate(EPOCH, true);
             mixer.mix(0, 480);
             cover.on(at_ms(10), true);
             cover.off(at_ms(11));
             // The next input arrives before the next mix. It overlaps
             // pre-cut sound already fed to the filter's lookahead.
             mixer.inputs[0].push_raw(&[0.0; 2400], 960, Some(cover.last_mute()));
-            mixer.gate(at_ms(20));
+            mixer.gate(at_ms(20), true);
             let block = mixer.mix(960, 480);
             assert!(block.iter().all(|s| *s == 0.0), "{kind}");
         }
@@ -2553,5 +3252,191 @@ mod tests {
             "original plus dub: {}",
             live[0]
         );
+    }
+
+    #[test]
+    fn release_blocks_backward_pts_and_push_caps_gaps_and_future_pts() {
+        let mut input = Input::new(0, "m".into(), 1, AudioSettings::default(), true);
+        input.push(&[0.5; 480], 0);
+        input.release(48_000);
+        // Backward PTS after draining must not rewind `start`.
+        input.push(&[0.5; 480], 0);
+        assert!(input.frames.is_empty());
+        assert_eq!(input.start, 48_000);
+        input.push(&[0.25; 480], 48_000);
+        assert_eq!(input.frames.len(), 480);
+        // Huge forward gap resets to the new chunk instead of allocating GBs.
+        let far = 48_000 + 10_000_000;
+        input.push(&[0.75; 480], far);
+        assert_eq!(input.frames.len(), 480);
+        assert_eq!(input.start, far);
+        // Near-cap gap still keeps total buffered frames within the cap.
+        input.push(&[0.5; 480], far + 480 + MAX_INPUT_FRAMES as i64 - 600);
+        assert!(input.frames.len() <= MAX_INPUT_FRAMES);
+
+        // Monitor packet drain takes a whole burst and drops far-future PTS.
+        let (in_tx, in_rx) = sync_channel(8);
+        let mut mon: Mixer<()> = Mixer::new(
+            vec![("m".into(), 1, AudioSettings::default())],
+            PanLaw::default(),
+            in_rx,
+            Arc::default(),
+            Arc::default(),
+        );
+        let pkt = |pts, val: f32| Packet::Audio {
+            cover: 0,
+            mic_cut: None,
+            track: 0,
+            samples: vec![val; 480].into(),
+            vod: None,
+            dubs: None,
+            pts,
+        };
+        in_tx.try_send(pkt(at_ms(5_000), 0.9)).unwrap();
+        in_tx.try_send(pkt(EPOCH, 2.0)).unwrap();
+        in_tx.try_send(pkt(at_ms(10), 0.25)).unwrap();
+        let first = mon.packets.try_recv().ok();
+        mon.drain_monitor_packets(first, EPOCH, at_ms(20));
+        assert_eq!(mon.inputs[0].start, 0);
+        assert_eq!(mon.inputs[0].frames.len(), 960);
+        let (out_tx, out_rx) = sync_channel(4);
+        let mut out = 0;
+        assert!(mon.monitor_due(at_ms(20), EPOCH, &mut out, &out_tx));
+        let blocks = sent(&out_rx);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].1[0], 1.0); // clamped to [-1, 1]
+        assert_eq!(blocks[1].1[0], 0.25);
+        let mut raw = [-2.0, 2.0, f32::NAN, 0.5];
+        clamp_output(&mut raw);
+        assert_eq!(raw, [-1.0, 1.0, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn cover_gate_keeps_post_cover_stinger_and_plans_follow_cursor() {
+        let setup = Setup::from_json(
+            r#"{"version": 1, "name": "t", "canvas": {"width": 8, "height": 8, "fps": 30},
+                "sources": [{"id": "web", "kind": "tone", "audio": {"follow_scene": true}}],
+                "scenes": [{"id": "blank"}, {"id": "show", "items": [{"source": "web"}]}],
+                "recording": {"folder": ".", "program": {"encoder": {"codec": "hevc"}}}}"#,
+        )
+        .unwrap();
+        let cover = Arc::new(Cover::default());
+        let clock = Arc::new(SessionControl::default().with_cover(cover.clone()));
+        clock
+            .switch_scene(EPOCH, "blank".into(), Transition::default())
+            .unwrap();
+        let program = Arc::<ProgramAudio<()>>::default();
+        program.publish(&setup, clock.clone(), Vec::new(), EPOCH);
+        let mut main: Mixer<()> = Mixer::new(
+            Vec::new(),
+            PanLaw::default(),
+            sync_channel(1).1,
+            Arc::default(),
+            program.clone(),
+        );
+        let follower: Mixer<()> = Mixer::new(
+            Vec::new(),
+            PanLaw::default(),
+            sync_channel(1).1,
+            Arc::new(StereoMeter::peak_only()),
+            program.clone(),
+        );
+        let plan = program.at(EPOCH);
+        assert!(main.owns_stinger(&plan, Some(&clock)));
+        assert!(!follower.owns_stinger(&plan, Some(&clock)));
+
+        let id = stinger_id("sting.mov");
+        {
+            let mut s = clock.stinger_audio.lock();
+            s.switch(at_ms(10), Some(("sting.mov", Duration::from_millis(500))));
+            assert!(s.push(&id, at_ms(10), at_ms(10), &[0.25; 960]));
+            assert!(s.push(&id, at_ms(10), at_ms(110), &[0.25; 960]));
+        }
+        cover.on(at_ms(50), true);
+        cover.off(at_ms(100));
+        {
+            let mut s = clock.stinger_audio.lock();
+            s.switch(at_ms(120), Some(("sting.mov", Duration::from_millis(200))));
+            assert!(s.push(&id, at_ms(120), at_ms(120), &[0.5; 960]));
+        }
+        main.gate(at_ms(50), false);
+        main.gate(at_ms(50), true);
+        assert_eq!(clock.stinger_audio.lock().since(&id), Some(at_ms(120)));
+        let mut buf = [0.0; 960];
+        clock
+            .stinger_audio
+            .lock()
+            .mix_since(at_ms(110), &mut buf, true, cover.until());
+        assert_eq!(buf, [0.0; 960]);
+        clock
+            .stinger_audio
+            .lock()
+            .mix_since(at_ms(120), &mut buf, true, cover.until());
+        assert_eq!(buf, [0.5; 960]);
+
+        // Huge off-air source_gap scans switches in O(switches).
+        let scenes = plan.scenes.as_ref().unwrap();
+        let day = EPOCH + Duration::from_secs(86_400);
+        assert!(!scenes.any_on_air("web", EPOCH, day));
+        let mid = EPOCH + Duration::from_secs(43_200);
+        clock
+            .switch_scene(mid, "show".into(), Transition::default())
+            .unwrap();
+        clock
+            .switch_scene(
+                mid + Duration::from_millis(5),
+                "blank".into(),
+                Transition::default(),
+            )
+            .unwrap();
+        assert!(scenes.any_on_air("web", EPOCH, day));
+        program.source_gap("web", day, Duration::from_secs(86_400));
+
+        // Plans stay retained until the mixer cursor passes them.
+        program.advance(at_ms(10));
+        program.publish(&setup, clock.clone(), Vec::new(), at_ms(50));
+        program.publish(&setup, clock.clone(), Vec::new(), at_ms(500));
+        assert_eq!(program.at(at_ms(10)).from, EPOCH);
+        program.advance(at_ms(60));
+        program.publish(&setup, clock, Vec::new(), at_ms(510));
+        assert_eq!(program.at(at_ms(10)).from, at_ms(50));
+    }
+
+    #[test]
+    fn deliver_pending_silences_quick_cover_but_keeps_covered_non_mic_audio() {
+        let cover = Arc::new(Cover::default());
+        let control = SessionControl::default().with_cover(cover.clone());
+        let routes = Arc::new(Routes::<()>::default());
+        let (tx, rx) = sync_channel(4);
+        routes.add(tx, 0, EPOCH, None);
+        let make = |pts, mute_stamp, mics_muted, val: f32| PendingBlock {
+            due: pts + MIX_DELAY,
+            pts,
+            cover: cover.times(),
+            mute_stamp,
+            mics_muted,
+            samples: vec![val; 4].into(),
+            vod: Some(vec![val; 4].into()),
+            dubs: Arc::default(),
+            outputs: routes.clone(),
+        };
+        let mut pending = VecDeque::new();
+        // Mixed before cover, then a quick on/off before delivery.
+        pending.push_back(make(at_ms(100), cover.last_mute(), false, 0.5));
+        cover.on(at_ms(150), true);
+        // Mixed while covered (mics already excluded; BRB music only).
+        pending.push_back(make(at_ms(160), cover.last_mute(), true, 0.25));
+        cover.off(at_ms(170));
+        // Mixed after cover lifted.
+        pending.push_back(make(at_ms(200), cover.last_mute(), false, 0.75));
+        deliver_pending(&mut pending, at_ms(500), Some(&control));
+        let got: Vec<f32> = sent(&rx).into_iter().map(|(_, s)| s[0]).collect();
+        assert_eq!(got, [0.0, 0.25, 0.75]);
+
+        // Still covered at delivery: already-muted block keeps BRB music.
+        cover.on(at_ms(600), true);
+        pending.push_back(make(at_ms(610), cover.last_mute(), true, 0.25));
+        deliver_pending(&mut pending, at_ms(900), Some(&control));
+        assert_eq!(sent(&rx)[0].1, [0.25; 4]);
     }
 }

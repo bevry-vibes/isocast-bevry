@@ -76,7 +76,7 @@ pub use temporal::{
 };
 pub use transition::*;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -218,7 +218,11 @@ pub enum PanLaw {
 impl PanLaw {
     /// Left and right factors for `balance` (−1 left to 1 right).
     pub fn factors(self, balance: f64) -> [f64; 2] {
-        let balance = balance.clamp(-1.0, 1.0);
+        let balance = if balance.is_nan() {
+            0.0
+        } else {
+            balance.clamp(-1.0, 1.0)
+        };
         // How much of the far side is left: 1 at the centre, 0 at the end.
         let rest = 1.0 - balance.abs();
         let far = match self {
@@ -327,7 +331,6 @@ impl CanvasId {
     /// The canvas `id`, or why it can't be one: lowercase letters, digits
     /// and dashes, at most [`MAX_CANVAS_ID_LEN`].
     pub fn parse(id: &str) -> Result<Self, String> {
-        let id = id.trim();
         if !is_valid_id(id) || id.len() > MAX_CANVAS_ID_LEN {
             return Err(format!(
                 "canvas {id:?}: a canvas id uses lowercase letters, digits and dashes, at \
@@ -697,8 +700,16 @@ fn fit_level(items: &mut [SceneItem], offset: [f32; 2], fitting: &mut Fitting<'_
             // less its crop there; the engine sizes it from the new crop.
             if item.fit == Fit::None {
                 let crop = item.crop;
-                rect.width = canvas.from.0.saturating_sub(crop.left + crop.right).max(1);
-                rect.height = canvas.from.1.saturating_sub(crop.top + crop.bottom).max(1);
+                rect.width = canvas
+                    .from
+                    .0
+                    .saturating_sub(crop.left.saturating_add(crop.right))
+                    .max(1);
+                rect.height = canvas
+                    .from
+                    .1
+                    .saturating_sub(crop.top.saturating_add(crop.bottom))
+                    .max(1);
             }
             item.crop = canvas.crop(item.crop);
         } else if item.fit == Fit::None {
@@ -772,8 +783,16 @@ fn fit_scaled(items: &mut [SceneItem], fitting: &mut Fitting<'_>) {
         {
             if item.fit == Fit::None {
                 let crop = item.crop;
-                rect.width = canvas.from.0.saturating_sub(crop.left + crop.right).max(1);
-                rect.height = canvas.from.1.saturating_sub(crop.top + crop.bottom).max(1);
+                rect.width = canvas
+                    .from
+                    .0
+                    .saturating_sub(crop.left.saturating_add(crop.right))
+                    .max(1);
+                rect.height = canvas
+                    .from
+                    .1
+                    .saturating_sub(crop.top.saturating_add(crop.bottom))
+                    .max(1);
                 item.fit = Fit::Stretch;
             }
             item.crop = canvas.crop(item.crop);
@@ -1747,8 +1766,10 @@ pub const PROGRAM: &str = "program";
 /// and reports; reserved, so no source can use it.
 pub const VERTICAL_PROGRAM: &str = "vertical-program";
 
-/// Source ids no source can have: the program recordings' names.
-pub const RESERVED_SOURCE_IDS: [&str; 2] = [PROGRAM, VERTICAL_PROGRAM];
+/// Source ids no source can have: the program recordings' and Studio Mode
+/// preview targets' names.
+pub const RESERVED_SOURCE_IDS: [&str; 4] =
+    [PROGRAM, VERTICAL_PROGRAM, "preview", "vertical-preview"];
 
 fn default_true() -> bool {
     true
@@ -1945,19 +1966,13 @@ impl IsoRecording {
         self.encoder.at_depth(self.bit_depth_for(source))
     }
 
-    /// Whether screen `source` opens its capture in 10 bits. With a depth
-    /// of its own, only while it records a 10-bit ISO file; without one,
-    /// while ISO recording is enabled and its encoder's depth is 10
-    /// (every screen).
+    /// Whether screen `source` opens its capture in 10 bits: only while ISO
+    /// recording is enabled, `source` is listed in `sources`, and its ISO
+    /// file is 10-bit.
     pub fn captures_ten_bit(&self, source: &Source) -> bool {
-        match source.encoder.bit_depth {
-            Some(_) => {
-                self.enabled
-                    && self.sources.contains(&source.id)
-                    && self.encoder_for(source).bit_depth == 10
-            }
-            None => self.enabled && self.encoder.depth() == 10,
-        }
+        self.enabled
+            && self.sources.contains(&source.id)
+            && self.encoder_for(source).bit_depth == 10
     }
 
     /// Effective tracks for one file. `has_audio` comes from the opened
@@ -2039,8 +2054,8 @@ pub struct IsoEncoder {
     /// avoids banding in gradients, and captures displays, windows and
     /// applications in 10 bits, at more encoder work and bigger files.
     /// ProRes is always 10-bit; H.264 can only be 8-bit. A set 8 stays 8
-    /// even at the incredible preset. Left out: 8, but 10 at incredible
-    /// HEVC.
+    /// even at the incredible preset. Left out: 8, but 10 for ProRes and at
+    /// incredible HEVC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bit_depth: Option<u8>,
 }
@@ -2059,16 +2074,23 @@ impl Default for IsoEncoder {
 impl IsoEncoder {
     /// The depth of an ISO file without one of its own: `bit_depth` if
     /// set (8 stays 8 at the incredible preset); left out, 8, but 10 for
-    /// HEVC at the incredible preset.
+    /// ProRes and for HEVC at the incredible preset.
     pub fn depth(&self) -> u8 {
         match self.bit_depth {
             Some(depth) => depth,
-            None if self.codec == Codec::Hevc
-                && self.quality == EncoderQuality::Preset(QualityPreset::Incredible) =>
-            {
-                10
-            }
-            None => default_bit_depth(),
+            None => match self.codec {
+                Codec::Prores422Proxy
+                | Codec::Prores422Lt
+                | Codec::Prores422
+                | Codec::Prores422Hq
+                | Codec::Prores4444 => 10,
+                Codec::Hevc
+                    if self.quality == EncoderQuality::Preset(QualityPreset::Incredible) =>
+                {
+                    10
+                }
+                Codec::H264 | Codec::Hevc => default_bit_depth(),
+            },
         }
     }
 
@@ -2488,6 +2510,20 @@ impl Setup {
         }
         for (i, scene) in self.scenes.iter_mut().enumerate() {
             contents(&mut scene.items, &format!("scenes[{i}].items"), f);
+            if let Some(vertical) = &mut scene.vertical {
+                contents(
+                    &mut vertical.items,
+                    &format!("scenes[{i}].vertical.items"),
+                    f,
+                );
+            }
+            for (canvas, arrangement) in &mut scene.canvases {
+                contents(
+                    &mut arrangement.items,
+                    &format!("scenes[{i}].canvases.{canvas}.items"),
+                    f,
+                );
+            }
             filters(&mut scene.filters, &format!("scenes[{i}]"), f);
         }
         for source in &mut self.sources {
@@ -2551,9 +2587,9 @@ impl Setup {
             };
             let kind = match (name, arg) {
                 ("test-pattern", None) => SourceKind::TestPattern(TestPatternSource::default()),
-                ("test-pattern", Some(arg)) => parse_pattern(arg).ok_or_else(|| {
-                    format!("{spec:?}: expected test-pattern:WIDTHxHEIGHT or test-pattern:WIDTHxHEIGHT@FPS")
-                })?,
+                ("test-pattern", Some(arg)) => {
+                    parse_pattern(arg).map_err(|err| format!("{spec:?}: {err}"))?
+                }
                 ("screen", None) => SourceKind::Display(DisplaySource {
                     display: "main".into(),
                     cursor: true,
@@ -2572,7 +2608,9 @@ impl Setup {
                 ("app-audio", Some(app)) => SourceKind::ApplicationAudio(ApplicationAudioSource {
                     app: app.to_string(),
                 }),
-                ("mic", arg) => SourceKind::Microphone(MicrophoneSource::new(arg.unwrap_or("default"))),
+                ("mic", arg) => {
+                    SourceKind::Microphone(MicrophoneSource::new(arg.unwrap_or("default")))
+                }
                 ("system-audio", None) => SourceKind::SystemAudio(SystemAudioSource::default()),
                 ("system-audio", Some(arg)) => match arg.strip_prefix("except=") {
                     Some(apps) if !apps.trim().is_empty() => {
@@ -3075,6 +3113,19 @@ impl Setup {
                      another id",
                 );
             }
+            if source.id == "preview" {
+                issues.add(
+                    format!("sources[{i}].id"),
+                    "\"preview\" is reserved for the Studio Mode preview; pick another id",
+                );
+            }
+            if source.id == "vertical-preview" {
+                issues.add(
+                    format!("sources[{i}].id"),
+                    "\"vertical-preview\" is reserved for the vertical Studio Mode preview; pick \
+                     another id",
+                );
+            }
             let prev_source = previous.and_then(|p| p.source(&source.id));
             source.kind.check_with_previous(
                 &format!("sources[{i}]"),
@@ -3465,7 +3516,9 @@ impl Setup {
             .map(|s| (s.id.as_str(), s.history_frames))
             .collect();
         let keyframes: Vec<&str> = self.keyframes.iter().map(|k| k.id.as_str()).collect();
-        let scenes: Vec<&str> = self.scenes.iter().map(|s| s.id.as_str()).collect();
+        let scene_graph = SceneGraph::new(&self.scenes);
+        let scenes = &scene_graph.ids;
+        let mut cycle_seen = vec![0usize; self.scenes.len()];
         for (i, scene) in self.scenes.iter().enumerate() {
             let mut keys = HashSet::new();
             let prev_scene_items = previous
@@ -3476,7 +3529,8 @@ impl Setup {
                 video: &video,
                 audio_only: &audio_only,
                 media: &media,
-                scenes: &scenes,
+                scenes: &scene_graph.ids,
+                scene_index: &scene_graph.index,
                 keyframes: &keyframes,
                 source_history: &source_history,
                 check_new_limits,
@@ -3488,7 +3542,7 @@ impl Setup {
                 &known,
                 &mut keys,
             );
-            if let Some(cycle) = self.scene_cycle(scene) {
+            if let Some(cycle) = scene_graph.cycle_from(i, &mut cycle_seen, i + 1) {
                 issues.add(
                     format!("scenes[{i}]"),
                     format!(
@@ -3497,7 +3551,7 @@ impl Setup {
                         cycle.join(" → ")
                     ),
                 );
-            } else if self.nesting_depth(scene, 0) > MAX_NESTING {
+            } else if scene_graph.nesting_depth(i) > MAX_NESTING {
                 issues.add(
                     format!("scenes[{i}]"),
                     format!("scenes nest more than {MAX_NESTING} deep"),
@@ -3545,7 +3599,7 @@ impl Setup {
             }
             for (from, transition) in &scene.transition_from {
                 let tpath = format!("scenes[{i}].transition_from.{from}");
-                if !scenes.contains(&from.as_str()) {
+                if !scene_graph.index.contains_key(from.as_str()) {
                     issues.add(
                         tpath.clone(),
                         format!("{from:?} is not a scene; valid: {}", scenes.join(", ")),
@@ -3614,12 +3668,31 @@ impl Setup {
         ] {
             if filename.trim().is_empty() {
                 issues.add(path, "must not be empty");
-            } else if filename.contains(['/', '\0']) {
+            } else if filename.contains(['/', '\\']) {
                 issues.add(
                     path,
                     format!(
-                        "{filename:?} must be a file name without \"/\"; the files go in \
+                        "{filename:?} must be a file name without \"/\" or \"\\\"; the files go in \
                          recording.folder (or start's --folder)"
+                    ),
+                );
+            } else if filename
+                .chars()
+                .any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+            {
+                issues.add(
+                    path,
+                    format!(
+                        "{filename:?} must not contain ':', '<', '>', '\"', '|', '?', '*' or \
+                         control characters"
+                    ),
+                );
+            } else if is_reserved_device_name(filename) {
+                issues.add(
+                    path,
+                    format!(
+                        "{filename:?} is a reserved Windows device name (such as CON, PRN, AUX, \
+                         NUL, COM1–COM9 or LPT1–LPT9); pick another file name"
                     ),
                 );
             }
@@ -3707,6 +3780,7 @@ impl Setup {
         for issue in &mut issues.0 {
             self.identify_source_issue(issue);
         }
+        let mut validated_canvases = 0usize;
         if let Some(vertical) = &self.vertical {
             self.validate_vertical(
                 CanvasId::Vertical,
@@ -3715,9 +3789,13 @@ impl Setup {
                 previous,
                 &mut issues,
             );
+            validated_canvases += 1;
         }
         let mut seen = HashSet::new();
         for canvas in &self.canvases {
+            if validated_canvases >= MAX_EXTRA_CANVASES {
+                break;
+            }
             let Some(id) = canvas.id.as_deref().and_then(|id| CanvasId::parse(id).ok()) else {
                 continue;
             };
@@ -3725,6 +3803,7 @@ impl Setup {
                 continue;
             }
             self.validate_vertical(id, canvas, check_new_limits, previous, &mut issues);
+            validated_canvases += 1;
         }
         issues.0
     }
@@ -3791,12 +3870,16 @@ impl Setup {
                  [[canvases]]",
             );
         }
-        // Program files are all written to recording.folder.
-        let mut files: Vec<(String, String)> = Vec::new();
+        // Program and ISO files are all written to recording.folder. Compare
+        // raw templates and case-folded, `{source}`-expanded names with
+        // container extensions so collisions fail validation before start.
+        let mut files: Vec<(String, String, String)> = Vec::new();
         if self.recording.program.enabled {
+            let filename = &self.recording.program.filename;
             files.push((
                 "recording.program.filename".into(),
-                self.recording.program.filename.clone(),
+                filename.clone(),
+                expanded_output_name(filename, PROGRAM, self.recording.program.encoder.container),
             ));
         }
         for canvas in self.extra_canvas_ids() {
@@ -3806,23 +3889,43 @@ impl Setup {
             {
                 let path = format!("{field}.recording.filename");
                 let filename = recording.filename_for(canvas);
-                if let Some((other, _)) = files.iter().find(|(_, f)| *f == filename)
+                let expanded =
+                    expanded_output_name(&filename, &canvas.program(), recording.encoder.container);
+                if let Some((other, _, _)) = files
+                    .iter()
+                    .find(|(_, raw, exp)| *raw == filename || *exp == expanded)
                     && !(canvas.is_vertical() && other == "recording.program.filename")
                 {
-                    {
-                        issues.add(
-                            path.clone(),
-                            format!(
-                                "{:?} is {other} too, and every program is written to \
-                                 recording.folder; give this canvas's file its own name, like \
-                                 \"{}\"",
-                                filename,
-                                canvas_filename(canvas)
-                            ),
-                        );
-                    }
+                    issues.add(
+                        path.clone(),
+                        format!(
+                            "{:?} is {other} too, and every program is written to \
+                             recording.folder; give this canvas's file its own name, like \
+                             \"{}\"",
+                            filename,
+                            canvas_filename(canvas)
+                        ),
+                    );
                 }
-                files.push((path, filename));
+                files.push((path, filename, expanded));
+            }
+        }
+        let iso = &self.recording.iso;
+        if iso.enabled && !iso.filename.trim().is_empty() {
+            for id in &iso.sources {
+                let expanded = expanded_output_name(&iso.filename, id, iso.encoder.container);
+                if let Some((other, _, _)) = files.iter().find(|(_, _, exp)| *exp == expanded) {
+                    issues.add(
+                        "recording.iso.filename",
+                        format!(
+                            "{:?} matches {other} for source {id:?}, and both are written to \
+                             recording.folder; give the ISO files their own name, like \
+                             \"{{SOURCE}}-{{date}} {{time}}\"",
+                            iso.filename
+                        ),
+                    );
+                    break;
+                }
             }
         }
     }
@@ -3851,7 +3954,16 @@ impl Setup {
             if canvas.is_vertical()
                 && recording.enabled
                 && self.recording.program.enabled
-                && recording.filename == self.recording.program.filename
+                && (recording.filename == self.recording.program.filename
+                    || expanded_output_name(
+                        &recording.filename,
+                        VERTICAL_PROGRAM,
+                        recording.encoder.container,
+                    ) == expanded_output_name(
+                        &self.recording.program.filename,
+                        PROGRAM,
+                        self.recording.program.encoder.container,
+                    ))
             {
                 issues.add(
                     "vertical.recording.filename",
@@ -3986,52 +4098,6 @@ impl Setup {
         }
     }
 
-    /// The chain of scenes by which `scene` shows itself, if it does.
-    fn scene_cycle<'a>(&'a self, scene: &'a Scene) -> Option<Vec<&'a str>> {
-        fn search<'a>(setup: &'a Setup, path: &mut Vec<&'a str>) -> bool {
-            let current = setup.scenes.iter().find(|s| s.id == *path.last().unwrap());
-            let mut nested = Vec::new();
-            if let Some(current) = current {
-                visit(&current.items, true, &mut |item| {
-                    nested.extend(item.scene.as_deref())
-                });
-            }
-            for next in nested {
-                if next == path[0] {
-                    path.push(next);
-                    return true;
-                }
-                if !path.contains(&next) {
-                    path.push(next);
-                    if search(setup, path) {
-                        return true;
-                    }
-                    path.pop();
-                }
-            }
-            false
-        }
-        let mut path = vec![scene.id.as_str()];
-        search(self, &mut path).then_some(path)
-    }
-
-    /// How deep scenes nest inside `scene` (which shows no cycle).
-    fn nesting_depth(&self, scene: &Scene, depth: u32) -> u32 {
-        if depth > MAX_NESTING {
-            return depth;
-        }
-        let mut nested = Vec::new();
-        visit(&scene.items, true, &mut |item| {
-            nested.extend(item.scene.as_deref())
-        });
-        nested
-            .into_iter()
-            .filter_map(|id| self.scenes.iter().find(|s| s.id == id))
-            .map(|s| self.nesting_depth(s, depth + 1))
-            .max()
-            .unwrap_or(depth)
-    }
-
     fn source_ids(&self, filter: fn(&SourceKind) -> bool) -> Vec<&str> {
         self.sources
             .iter()
@@ -4039,6 +4105,203 @@ impl Setup {
             .map(|s| s.id.as_str())
             .collect()
     }
+}
+
+/// Indexed, deduplicated scene-nesting graph for iterative `O(V + E)` cycle
+/// membership (Tarjan SCC) and memoized nesting-depth checks, with iterative
+/// DFS cycle-path extraction preserving first-seen item order.
+struct SceneGraph<'a> {
+    ids: Vec<&'a str>,
+    index: HashMap<&'a str, usize>,
+    edges: Vec<Vec<usize>>,
+    scc: Vec<usize>,
+    in_cycle: Vec<bool>,
+    depths: Vec<u32>,
+}
+
+impl<'a> SceneGraph<'a> {
+    fn new(scenes: &'a [Scene]) -> Self {
+        let n = scenes.len();
+        let mut ids = Vec::with_capacity(n);
+        let mut index = HashMap::with_capacity(n);
+        for (i, scene) in scenes.iter().enumerate() {
+            let id = scene.id.as_str();
+            ids.push(id);
+            index.entry(id).or_insert(i);
+        }
+
+        let mut edges = Vec::with_capacity(n);
+        let mut edge_seen = vec![0usize; n];
+        let mut item_stack: Vec<&SceneItem> = Vec::new();
+        for (i, scene) in scenes.iter().enumerate() {
+            let stamp = i + 1;
+            let mut out = Vec::new();
+            item_stack.extend(scene.items.iter().rev());
+            while let Some(item) = item_stack.pop() {
+                if let Some(id) = item.scene.as_deref()
+                    && let Some(&target) = index.get(id)
+                    && edge_seen[target] != stamp
+                {
+                    edge_seen[target] = stamp;
+                    out.push(target);
+                }
+                item_stack.extend(item.children.iter().rev());
+            }
+            edges.push(out);
+        }
+
+        // Iterative Tarjan strongly connected components.
+        let mut disc = vec![0usize; n];
+        let mut low = vec![0usize; n];
+        let mut on_stack = vec![false; n];
+        let mut tarjan_stack = Vec::new();
+        let mut scc = vec![0usize; n];
+        let mut scc_size = Vec::new();
+        let mut timer = 0usize;
+        let mut call: Vec<(usize, usize)> = Vec::new();
+        for root in 0..n {
+            if disc[root] != 0 {
+                continue;
+            }
+            timer += 1;
+            disc[root] = timer;
+            low[root] = timer;
+            tarjan_stack.push(root);
+            on_stack[root] = true;
+            call.push((root, 0));
+            while let Some(&(v, ei)) = call.last() {
+                if let Some(&w) = edges[v].get(ei) {
+                    call.last_mut().expect("non-empty call stack").1 = ei + 1;
+                    if disc[w] == 0 {
+                        timer += 1;
+                        disc[w] = timer;
+                        low[w] = timer;
+                        tarjan_stack.push(w);
+                        on_stack[w] = true;
+                        call.push((w, 0));
+                    } else if on_stack[w] {
+                        low[v] = low[v].min(disc[w]);
+                    }
+                } else {
+                    call.pop();
+                    if let Some(&(parent, _)) = call.last() {
+                        low[parent] = low[parent].min(low[v]);
+                    }
+                    if low[v] == disc[v] {
+                        let id = scc_size.len();
+                        let mut count = 0usize;
+                        while let Some(w) = tarjan_stack.pop() {
+                            on_stack[w] = false;
+                            scc[w] = id;
+                            count += 1;
+                            if w == v {
+                                break;
+                            }
+                        }
+                        scc_size.push(count);
+                    }
+                }
+            }
+        }
+        let in_cycle: Vec<bool> = (0..n)
+            .map(|v| scc_size[scc[v]] > 1 || edges[v].contains(&v))
+            .collect();
+
+        // Iterative memoized nesting depth (0 = unvisited, 1 = in progress,
+        // 2 = done). Downstream cycles (A -> B -> B) saturate at MAX_NESTING + 1.
+        let cap = MAX_NESTING + 1;
+        let mut state = vec![0u8; n];
+        let mut depths: Vec<u32> = in_cycle.iter().map(|&c| if c { cap } else { 0 }).collect();
+        for root in 0..n {
+            if state[root] != 0 {
+                continue;
+            }
+            state[root] = 1;
+            call.push((root, 0));
+            while let Some(&(v, ei)) = call.last() {
+                if let Some(&w) = edges[v].get(ei) {
+                    call.last_mut().expect("non-empty call stack").1 = ei + 1;
+                    match state[w] {
+                        0 => {
+                            state[w] = 1;
+                            call.push((w, 0));
+                        }
+                        1 => depths[v] = cap,
+                        _ => depths[v] = depths[v].max(depths[w].saturating_add(1).min(cap)),
+                    }
+                } else {
+                    call.pop();
+                    state[v] = 2;
+                    if let Some(&(parent, _)) = call.last() {
+                        depths[parent] = depths[parent].max(depths[v].saturating_add(1).min(cap));
+                    }
+                }
+            }
+        }
+
+        Self {
+            ids,
+            index,
+            edges,
+            scc,
+            in_cycle,
+            depths,
+        }
+    }
+
+    /// The first-seen chain of scenes by which `scene_idx` shows itself, if it does.
+    fn cycle_from(
+        &self,
+        scene_idx: usize,
+        seen: &mut [usize],
+        stamp: usize,
+    ) -> Option<Vec<&'a str>> {
+        let start = self.index[self.ids[scene_idx]];
+        if !self.in_cycle[start] {
+            return None;
+        }
+        let target_scc = self.scc[start];
+        let mut stack = vec![(start, 0usize)];
+        seen[start] = stamp;
+        while let Some((node, edge_idx)) = stack.last_mut() {
+            let node = *node;
+            let Some(&next) = self.edges[node].get(*edge_idx) else {
+                stack.pop();
+                continue;
+            };
+            *edge_idx += 1;
+            if next == start {
+                let mut path: Vec<&'a str> = stack.iter().map(|&(n, _)| self.ids[n]).collect();
+                path.push(self.ids[start]);
+                return Some(path);
+            }
+            if self.scc[next] == target_scc && seen[next] != stamp {
+                seen[next] = stamp;
+                stack.push((next, 0));
+            }
+        }
+        None
+    }
+
+    fn nesting_depth(&self, scene_idx: usize) -> u32 {
+        self.depths[scene_idx]
+    }
+}
+
+/// Case-folded output name with `{source}`/`{SOURCE}` expanded, NUL-delimited
+/// sentinel `{date}`/`{time}` tokens (NUL is invalid in filenames), and the
+/// container extension.
+fn expanded_output_name(template: &str, source: &str, container: Container) -> String {
+    let ext = match container {
+        Container::Mov => "mov",
+        Container::Mp4 => "mp4",
+    };
+    let stem = template
+        .replace("{SOURCE}", &source.to_uppercase())
+        .replace("{source}", source)
+        .replace("{date}", "\0date\0")
+        .replace("{time}", "\0time\0");
+    format!("{stem}.{ext}").to_lowercase()
 }
 
 #[derive(Default)]
@@ -4061,8 +4324,9 @@ struct Known<'a> {
     audio_only: &'a [&'a str],
     media: &'a [&'a str],
     scenes: &'a [&'a str],
+    scene_index: &'a HashMap<&'a str, usize>,
     keyframes: &'a [&'a str],
-    source_history: &'a std::collections::HashMap<&'a str, u32>,
+    source_history: &'a HashMap<&'a str, u32>,
     check_new_limits: bool,
 }
 
@@ -4250,7 +4514,7 @@ impl Issues {
                     self.check_ref(format!("{path}.source"), source, video, "video")
                 }
                 (None, Some(scene)) => {
-                    if !scenes.contains(&scene.as_str()) {
+                    if !known.scene_index.contains_key(scene.as_str()) {
                         self.add(
                             format!("{path}.scene"),
                             format!("{scene:?} is not a scene; valid: {}", scenes.join(", ")),
@@ -4423,6 +4687,11 @@ impl Issues {
         }
         if let Some(shadow) = &style.shadow {
             colors.push(("shadow.color", &shadow.color));
+            for (field, value) in [("shadow.x", shadow.x), ("shadow.y", shadow.y)] {
+                if !value.is_finite() {
+                    self.add(format!("{path}.{field}"), "must be a finite number");
+                }
+            }
             if negative_or_nan(shadow.blur) {
                 self.add(format!("{path}.shadow.blur"), "must be 0 or more");
             }
@@ -4501,18 +4770,49 @@ pub const QUICK_SOURCES: &[&str] = &[
     "tone[:HZ]",
 ];
 
-/// `WIDTHxHEIGHT` or `WIDTHxHEIGHT@FPS`.
-fn parse_pattern(arg: &str) -> Option<SourceKind> {
+/// `WIDTHxHEIGHT` or `WIDTHxHEIGHT@FPS`, within [`TestPatternSource`]'s bounds.
+fn parse_pattern(arg: &str) -> Result<SourceKind, String> {
+    let syntax =
+        || "expected test-pattern:WIDTHxHEIGHT or test-pattern:WIDTHxHEIGHT@FPS".to_string();
     let (size, fps) = match arg.split_once('@') {
-        Some((size, fps)) => (size, fps.parse().ok()?),
+        Some((size, fps)) => (size, fps.parse().map_err(|_| syntax())?),
         None => (arg, source::pattern_fps()),
     };
-    let (width, height) = size.split_once('x')?;
-    Some(SourceKind::TestPattern(TestPatternSource {
-        width: width.parse().ok()?,
-        height: height.parse().ok()?,
+    let (width, height) = size.split_once('x').ok_or_else(syntax)?;
+    let pattern = TestPatternSource {
+        width: width.parse().map_err(|_| syntax())?,
+        height: height.parse().map_err(|_| syntax())?,
         fps,
-    }))
+    };
+    let mut issues = Issues::default();
+    source::Kind::check(&pattern, "test-pattern", &mut issues);
+    if let Some(issue) = issues.0.into_iter().next() {
+        return Err(format!("{}: {}", issue.path, issue.message));
+    }
+    Ok(SourceKind::TestPattern(pattern))
+}
+
+/// Whether `filename`'s stem (before the first `.`, ignoring trailing spaces)
+/// is a reserved Windows device name, matching `isocast-mux`'s name policy.
+pub(crate) fn is_reserved_device_name(filename: &str) -> bool {
+    let stem = filename
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+    ) || port.is_some_and(|n| {
+        matches!(
+            n,
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+    })
 }
 
 fn is_valid_id(id: &str) -> bool {
@@ -4542,9 +4842,17 @@ mod tests {
         let toml = Setup::from_toml(&read.to_toml().unwrap()).unwrap();
         assert_eq!(toml, read);
 
-        setup["sources"][0]["hidden_apps"] =
-            json!([{ "id": "com.a" }, { "id": "Text Edit" }, { "id": "COM.A" }, { "id": "" }]);
-        let problems = Setup::from_value(setup).unwrap().validate_apply(None);
+        setup["sources"][0]["hidden_apps"] = json!([
+            { "id": "com.a" },
+            { "id": "Text Edit" },
+            { "id": "COM.A" },
+            { "id": "" },
+            { "id": "com" },
+            { "id": "com..a" },
+        ]);
+        let problems = Setup::from_value(setup.clone())
+            .unwrap()
+            .validate_apply(None);
         let paths: Vec<&str> = problems.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -4552,8 +4860,13 @@ mod tests {
                 "sources.screen.hidden_apps[1].id",
                 "sources.screen.hidden_apps[2].id",
                 "sources.screen.hidden_apps[3].id",
+                "sources.screen.hidden_apps[4].id",
+                "sources.screen.hidden_apps[5].id",
             ]
         );
+        // Unknown fields (such as a stray merge-patch `remove: true`) are rejected.
+        setup["sources"][0]["hidden_apps"] = json!([{ "id": "com.a", "remove": true }]);
+        assert!(Setup::from_value(setup).is_err());
     }
 
     #[test]
@@ -4728,6 +5041,11 @@ iso = { enabled = false, encoder = { codec = "hevc", quality = 70 } }
         // √2·sin(π/8): about −5.33 dB.
         assert!((half(PanLaw::Sine) - 0.541196).abs() < 1e-6);
         assert!(close(PanLaw::Sine.factors(-0.5), [1.0, 0.541196100146197]));
+        for law in [PanLaw::Sine, PanLaw::Square, PanLaw::Linear] {
+            let nan = law.factors(f64::NAN);
+            assert!(nan[0].is_finite() && nan[1].is_finite(), "{law:?}: {nan:?}");
+            assert!(close(nan, [1.0, 1.0]), "{law:?}: {nan:?}");
+        }
     }
 
     fn issues(scenes: &str) -> Vec<Issue> {
@@ -5173,10 +5491,29 @@ iso = {{ enabled = true, sources = ["screen", "window", "camera", "keyed"], enco
             [("screen", 8), ("window", 8), ("camera", 8), ("keyed", 8)]
         );
         assert!(ten_bit_captures(&setup).is_empty());
-        for codec in ["h264", "prores422"] {
-            let other = iso_setup(&format!(r#"{{ codec = "{codec}" }}"#), "");
-            assert_eq!(other.validate(), Vec::new(), "{codec}");
-            assert!(iso_depths(&other).iter().all(|(_, d)| *d == 8), "{codec}");
+        let h264 = iso_setup(r#"{ codec = "h264" }"#, "");
+        assert_eq!(h264.validate(), Vec::new());
+        assert!(iso_depths(&h264).iter().all(|(_, d)| *d == 8));
+        assert!(ten_bit_captures(&h264).is_empty());
+        // ProRes is always 10-bit when bit_depth is omitted, and only screens
+        // listed in recording.iso.sources capture in 10 bits.
+        for codec in [
+            "prores422_proxy",
+            "prores422_lt",
+            "prores422",
+            "prores422_hq",
+            "prores4444",
+        ] {
+            let mut prores = iso_setup(&format!(r#"{{ codec = "{codec}" }}"#), "");
+            assert_eq!(prores.validate(), Vec::new(), "{codec}");
+            assert!(iso_depths(&prores).iter().all(|(_, d)| *d == 10), "{codec}");
+            assert_eq!(
+                ten_bit_captures(&prores),
+                ["screen", "window", "keyed"],
+                "{codec}"
+            );
+            prores.recording.iso.sources.retain(|id| id != "window");
+            assert_eq!(ten_bit_captures(&prores), ["screen", "keyed"], "{codec}");
         }
         // Left out at the incredible HEVC preset: 10 bits, as before.
         let incredible = iso_setup(r#"{ codec = "hevc", quality = "incredible" }"#, "");
@@ -5212,6 +5549,14 @@ iso = {{ enabled = true, sources = ["screen", "window", "camera", "keyed"], enco
             };
             program_only.recording.iso.enabled = true;
             assert_eq!(ten_bit_captures(&program_only), expected);
+            if depth == 10 {
+                program_only
+                    .recording
+                    .iso
+                    .sources
+                    .retain(|id| id != "window");
+                assert_eq!(ten_bit_captures(&program_only), ["screen", "keyed"]);
+            }
             // The program's encoder is its own.
             assert_eq!(setup.recording.program.encoder.bit_depth, 8);
         }
@@ -5725,5 +6070,515 @@ items = []
             face.source = "reading".into();
         }
         assert!(valid.validate().is_empty());
+    }
+
+    #[test]
+    fn file_paths_and_resolve_paths_walk_extra_canvas_items() {
+        let mut setup = Setup::quick(&["test-pattern".into()]).unwrap();
+        setup.scenes = serde_json::from_value(json!([{
+            "id": "main",
+            "items": [
+                { "id": "m", "content": { "kind": "image", "path": "main.png" },
+                  "rect": { "x": 0, "y": 0, "width": 10, "height": 10 } }
+            ],
+            "vertical": {
+                "items": [{
+                    "id": "v",
+                    "content": { "kind": "text", "file": "~/outside/secret.txt" },
+                    "rect": { "x": 0, "y": 0, "width": 10, "height": 10 },
+                    "children": [{
+                        "id": "vc",
+                        "content": { "kind": "image", "path": "vert.png" },
+                        "rect": { "x": 0, "y": 0, "width": 10, "height": 10 }
+                    }]
+                }]
+            },
+            "canvases": {
+                "shorts": {
+                    "items": [{
+                        "id": "s",
+                        "content": { "kind": "image", "path": "shorts.png" },
+                        "rect": { "x": 0, "y": 0, "width": 10, "height": 10 },
+                        "children": [{
+                            "id": "sc",
+                            "content": { "kind": "text", "file": "note.txt" },
+                            "rect": { "x": 0, "y": 0, "width": 10, "height": 10 }
+                        }]
+                    }]
+                }
+            }
+        }]))
+        .unwrap();
+
+        let base = std::path::Path::new("assets");
+        setup.resolve_paths(base);
+        let files = setup.file_paths();
+        let joined = |name: &str| base.join(name).to_string_lossy().into_owned();
+        assert_eq!(
+            files,
+            vec![
+                ("scenes[0].items[0].content.path".into(), joined("main.png")),
+                (
+                    "scenes[0].vertical.items[0].content.file".into(),
+                    "~/outside/secret.txt".into()
+                ),
+                (
+                    "scenes[0].vertical.items[0].children[0].content.path".into(),
+                    joined("vert.png")
+                ),
+                (
+                    "scenes[0].canvases.shorts.items[0].content.path".into(),
+                    joined("shorts.png")
+                ),
+                (
+                    "scenes[0].canvases.shorts.items[0].children[0].content.file".into(),
+                    joined("note.txt")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn recording_filenames_reject_traversal_invalid_chars_and_dos_devices() {
+        let mut base = Setup::quick(&["test-pattern".into()]).unwrap();
+        base.recording.program.enabled = true;
+        for valid in [
+            "{date} {time}",
+            "{SOURCE}-{date} {time}",
+            "{source}_take-1",
+            "%Y-%m-%d_%H-%M-%S",
+            "console",
+            "com10",
+            "CON-{date}",
+        ] {
+            for check_iso in [false, true] {
+                let mut setup = base.clone();
+                setup.recording.program.enabled = !check_iso;
+                setup.recording.iso.enabled = check_iso;
+                if check_iso {
+                    setup.recording.iso.filename = valid.into();
+                } else {
+                    setup.recording.program.filename = valid.into();
+                }
+                let issues = setup.validate();
+                assert!(
+                    !issues.iter().any(|i| i.path.ends_with(".filename")),
+                    "expected {valid:?} (iso={check_iso}) to be valid, got {issues:?}"
+                );
+            }
+        }
+
+        for bad in [
+            "../x",
+            r"..\x",
+            r"sub\x",
+            r"C:\x",
+            "C:x",
+            r"\\host\share\x",
+            "a:b",
+            "a\0b",
+            "a\nb",
+            "a\x1fb",
+            "a\x7fb",
+            "a<b",
+            "a>b",
+            "a\"b",
+            "a|b",
+            "a?b",
+            "a*b",
+            "CON",
+            "con.mp4",
+            "CON ",
+            "CON.{date}",
+            "PRN",
+            "aux.mov",
+            "NUL",
+            "COM1",
+            "com9.mp4",
+            "LPT1",
+            "lpt9.mkv",
+            "CLOCK$",
+            "CONIN$",
+            "CONOUT$",
+        ] {
+            let mut setup = base.clone();
+            setup.recording.program.filename = bad.into();
+            setup.recording.iso.filename = bad.into();
+            setup.vertical = Some(VerticalCanvas {
+                recording: Some(VerticalRecording {
+                    enabled: false,
+                    filename: bad.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            setup.canvases = vec![VerticalCanvas {
+                id: Some("shorts".into()),
+                recording: Some(VerticalRecording {
+                    enabled: false,
+                    filename: bad.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }];
+            let issues = setup.validate();
+            for expected in [
+                "recording.program.filename",
+                "recording.iso.filename",
+                "vertical.recording.filename",
+                "canvases[0].recording.filename",
+            ] {
+                assert!(
+                    issues.iter().any(|i| i.path == expected),
+                    "expected {bad:?} to fail at {expected}, got {issues:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quick_test_pattern_rejects_out_of_range_dimensions_and_fps() {
+        assert!(Setup::quick(&["test-pattern:320x180@30".into()]).is_ok());
+        assert!(Setup::quick(&["test-pattern:640x360".into()]).is_ok());
+        for bad in [
+            "test-pattern:4294967295x1@30",
+            "test-pattern:8194x64@30",
+            "test-pattern:64x8194@30",
+            "test-pattern:0x64@30",
+            "test-pattern:64x0@30",
+            "test-pattern:63x64@30",
+            "test-pattern:64x64@0",
+            "test-pattern:64x64@241",
+            "test-pattern:bogus",
+        ] {
+            assert!(Setup::quick(&[bad.into()]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn scene_graph_handles_diamond_dag_deep_chain_and_downstream_cycle() {
+        let scene_proto: Scene = serde_json::from_value(json!({ "id": "s0" })).unwrap();
+        let item_proto: SceneItem = serde_json::from_value(json!({
+            "scene": "s0",
+            "rect": { "x": 0, "y": 0, "width": 10, "height": 10 }
+        }))
+        .unwrap();
+        let make_scene = |id: String, targets: &[String]| {
+            let mut scene = scene_proto.clone();
+            scene.id = id;
+            scene.items = targets
+                .iter()
+                .map(|target| {
+                    let mut item = item_proto.clone();
+                    item.scene = Some(target.clone());
+                    item
+                })
+                .collect();
+            scene
+        };
+
+        // 35-level diamond DAG (would be O(2^35) without memoization/visited).
+        let mut dag = Setup::quick(&["test-pattern".into()]).unwrap();
+        for i in 0..35 {
+            let next = format!("d{}", i + 1);
+            let left = format!("l{i}");
+            let right = format!("r{i}");
+            dag.scenes
+                .push(make_scene(format!("d{i}"), &[left.clone(), right.clone()]));
+            dag.scenes
+                .push(make_scene(left, std::slice::from_ref(&next)));
+            dag.scenes
+                .push(make_scene(right, std::slice::from_ref(&next)));
+        }
+        dag.scenes.push(make_scene("d35".into(), &[]));
+        let dag_issues = dag.validate();
+        assert!(
+            dag_issues
+                .iter()
+                .any(|i| i.path == "scenes[0]" && i.message.contains("more than")),
+            "{dag_issues:?}"
+        );
+        assert!(
+            !dag_issues
+                .iter()
+                .any(|i| i.message.contains("would show itself"))
+        );
+
+        // 10,000-scene chain completes iteratively without overflowing the stack.
+        let mut chain = Setup::quick(&["test-pattern".into()]).unwrap();
+        let len = 10_000usize;
+        chain.scenes = (0..len)
+            .map(|i| {
+                if i + 1 < len {
+                    make_scene(format!("s{i}"), &[format!("s{}", i + 1)])
+                } else {
+                    make_scene(format!("s{i}"), &[])
+                }
+            })
+            .collect();
+        let chain_issues = chain.validate();
+        assert_eq!(chain_issues.len(), len - 1 - MAX_NESTING as usize);
+
+        // Downstream cycle: A -> B -> B reports cycle on B and depth on A.
+        let mut downstream = Setup::quick(&["test-pattern".into()]).unwrap();
+        downstream.scenes = vec![
+            make_scene("a".into(), &["b".into()]),
+            make_scene("b".into(), &["b".into()]),
+        ];
+        let ds_issues = downstream.validate();
+        assert!(
+            ds_issues
+                .iter()
+                .any(|i| i.path == "scenes[0]" && i.message.contains("more than")),
+            "{ds_issues:?}"
+        );
+        assert!(
+            ds_issues
+                .iter()
+                .any(|i| i.path == "scenes[1]" && i.message.contains("b → b")),
+            "{ds_issues:?}"
+        );
+
+        // Extra-canvas deep validation stops after MAX_EXTRA_CANVASES total
+        // (counting `[vertical]`).
+        let mut many = Setup::quick(&["test-pattern".into()]).unwrap();
+        many.vertical = Some(VerticalCanvas::default());
+        many.canvases = (0..MAX_EXTRA_CANVASES + 2)
+            .map(|i| VerticalCanvas {
+                id: Some(format!("c{i}")),
+                width: 10,
+                ..Default::default()
+            })
+            .collect();
+        let many_issues = many.validate();
+        assert!(many_issues.iter().any(|i| i.path == "canvases"));
+        let last_checked = format!("canvases[{}].width", MAX_EXTRA_CANVASES - 2);
+        let first_skipped = format!("canvases[{}].width", MAX_EXTRA_CANVASES - 1);
+        assert!(
+            many_issues.iter().any(|i| i.path == last_checked),
+            "{many_issues:?}"
+        );
+        assert!(
+            !many_issues.iter().any(|i| i.path == first_skipped),
+            "{many_issues:?}"
+        );
+    }
+
+    #[test]
+    fn canvas_ids_reserved_sources_filenames_and_bounds_are_checked() {
+        for bad in [" main ", "main ", " vertical", " shorts "] {
+            assert!(CanvasId::parse(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(CanvasId::parse("shorts").unwrap().as_str(), "shorts");
+
+        let mut setup =
+            serde_json::to_value(Setup::quick(&["test-pattern".into()]).unwrap()).unwrap();
+        let sources = setup["sources"].as_array_mut().unwrap();
+        sources.extend([
+            json!({ "id": "preview", "kind": "color", "color": "#000" }),
+            json!({ "id": "vertical-preview", "kind": "color", "color": "#000" }),
+            json!({ "id": "win", "kind": "window", "app": "   " }),
+            json!({ "id": "app", "kind": "application", "app": "" }),
+            json!({ "id": "appa", "kind": "application_audio", "app": " " }),
+            json!({ "id": "cam", "kind": "camera", "device": " ", "width": 0, "height": 100, "fps": 0 }),
+            json!({ "id": "img", "kind": "image", "path": "  " }),
+            json!({ "id": "slides", "kind": "slideshow", "files": ["a.png", " "] }),
+            json!({ "id": "txt", "kind": "text", "file": "  " }),
+            json!({ "id": "med", "kind": "media", "files": [""] }),
+            json!({ "id": "web", "kind": "browser", "file": "  " }),
+        ]);
+        let mut parsed = Setup::from_value(setup).unwrap();
+        let mut item: SceneItem = serde_json::from_value(json!({
+            "rect": { "x": 0, "y": 0, "width": 10, "height": 10 },
+            "style": { "shadow": { "x": 0.0, "y": 0.0, "blur": 2.0, "color": "#000" } }
+        }))
+        .unwrap();
+        let shadow = item.style.shadow.as_mut().unwrap();
+        shadow.x = f32::NAN;
+        shadow.y = f32::INFINITY;
+        let mut scene: Scene = serde_json::from_value(json!({ "id": "main" })).unwrap();
+        scene.items.push(item);
+        parsed.scenes.push(scene);
+        let paths: Vec<String> = parsed.validate().into_iter().map(|i| i.path).collect();
+        for expected in [
+            "sources.preview.id",
+            "sources.vertical-preview.id",
+            "sources.win.app",
+            "sources.app.app",
+            "sources.appa.app",
+            "sources.cam.device",
+            "sources.cam.width",
+            "sources.cam.fps",
+            "sources.img.path",
+            "sources.slides.files[1]",
+            "sources.txt.file",
+            "sources.med.files[0]",
+            "sources.web.file",
+            "scenes[0].items[0].style.shadow.x",
+            "scenes[0].items[0].style.shadow.y",
+        ] {
+            assert!(
+                paths.iter().any(|p| p == expected),
+                "missing {expected} in {paths:?}"
+            );
+        }
+
+        // New upper bounds on CameraSource and SlideshowSource are grandfathered.
+        let mut legacy = Setup::quick(&["test-pattern".into()]).unwrap();
+        legacy.sources.push(
+            serde_json::from_value(json!({
+                "id": "cam",
+                "kind": "camera",
+                "device": "Cam",
+                "width": MAX_PICTURE_DIMENSION + 1,
+                "height": 1080,
+                "fps": 300
+            }))
+            .unwrap(),
+        );
+        legacy.sources.push(
+            serde_json::from_value(json!({
+                "id": "slides",
+                "kind": "slideshow",
+                "files": ["a.png"],
+                "slide_ms": 20_000,
+                "transition": { "kind": "fade", "duration_ms": MAX_TRANSITION_MS + 1 }
+            }))
+            .unwrap(),
+        );
+        assert!(
+            legacy.validate_loaded().is_empty(),
+            "{:?}",
+            legacy.validate_loaded()
+        );
+        assert!(
+            legacy.validate_apply(Some(&legacy)).is_empty(),
+            "{:?}",
+            legacy.validate_apply(Some(&legacy))
+        );
+        let fresh_paths: Vec<String> = legacy.validate().into_iter().map(|i| i.path).collect();
+        for expected in [
+            "sources.cam.width",
+            "sources.cam.fps",
+            "sources.slides.transition.duration_ms",
+        ] {
+            assert!(fresh_paths.iter().any(|p| p == expected), "{fresh_paths:?}");
+        }
+
+        // Case-folded and `{source}`-expanded output filename collisions fail.
+        let mut collide = Setup::quick(&["test-pattern".into()]).unwrap();
+        let sid = collide.sources[0].id.clone();
+        collide.recording.program.enabled = true;
+        collide.recording.program.filename = sid.to_uppercase();
+        collide.recording.iso.enabled = true;
+        collide.recording.iso.filename = "{source}".into();
+        collide.vertical = Some(VerticalCanvas {
+            recording: Some(VerticalRecording {
+                enabled: true,
+                filename: sid.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let col_paths: Vec<String> = collide.validate().into_iter().map(|i| i.path).collect();
+        assert!(
+            col_paths.iter().any(|p| p == "recording.iso.filename"),
+            "{col_paths:?}"
+        );
+        assert!(
+            col_paths.iter().any(|p| p == "vertical.recording.filename"),
+            "{col_paths:?}"
+        );
+
+        // Huge Crop values saturate instead of overflowing when fitting a nested scene.
+        let mut cropped = Setup::quick(&["test-pattern".into()]).unwrap();
+        cropped.vertical = Some(VerticalCanvas::default());
+        cropped.scenes = vec![
+            serde_json::from_value(json!({
+                "id": "outer",
+                "items": [{
+                    "scene": "inner",
+                    "fit": "none",
+                    "rect": { "x": 0, "y": 0, "width": 100, "height": 100 },
+                    "crop": { "left": u32::MAX, "right": u32::MAX, "top": u32::MAX, "bottom": u32::MAX }
+                }]
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({ "id": "inner", "items": [] })).unwrap(),
+        ];
+        let fitted = cropped.for_canvas(CanvasId::Vertical).unwrap();
+        let rect = fitted.scenes[0].items[0].rect.unwrap();
+        assert_eq!((rect.width, rect.height), (1, 1));
+    }
+
+    #[test]
+    fn filter_paths_reject_nt_device_prefix_and_dos_device_stems() {
+        for bad in [
+            r"\??\C:\shaders\tint.wgsl",
+            r"\\??\C:\shaders\tint.wgsl",
+            "/??/C:/shaders/tint.wgsl",
+            "//server/share/tint.wgsl",
+            r"\\?\GLOBALROOT\Device\Mup\server\share\tint.wgsl",
+            r"\\?\C:\shaders\NUL.wgsl",
+            "CON.wgsl",
+            "shaders/aux.wgsl",
+            "C:PRN.wgsl",
+            r"C:\dir\com1.wgsl",
+            "LPT9.wgsl",
+            "CONIN$.wgsl",
+            "CONOUT$.wgsl",
+            "NUL:stream.wgsl",
+        ] {
+            assert!(
+                filter::is_unc_or_device_path(bad),
+                "expected reject: {bad:?}"
+            );
+        }
+        for good in [
+            r"\\?\C:\Users\demo\tint.wgsl",
+            r"C:\shaders\console.wgsl",
+            "shaders/com10.wgsl",
+            "/tmp/shaders/tint.wgsl",
+        ] {
+            assert!(
+                !filter::is_unc_or_device_path(good),
+                "expected allow: {good:?}"
+            );
+        }
+
+        // ImageMask and ApplyLut reject NUL and device paths, while keeping
+        // local UNC shares allowed for Windows NAS setups.
+        let mut setup = Setup::quick(&["test-pattern".into()]).unwrap();
+        setup.sources[0].filters = vec![
+            serde_json::from_value(
+                json!({ "id": "m1", "kind": "image_mask", "path": r"\\server\share\mask.png" }),
+            )
+            .unwrap(),
+            serde_json::from_value(
+                json!({ "id": "m2", "kind": "image_mask", "path": r"\??\C:\mask.png" }),
+            )
+            .unwrap(),
+            serde_json::from_value(json!({ "id": "m3", "kind": "image_mask", "path": "a\0b.png" }))
+                .unwrap(),
+            serde_json::from_value(
+                json!({ "id": "l1", "kind": "lut", "path": r"\\server\share\look.cube" }),
+            )
+            .unwrap(),
+            serde_json::from_value(json!({ "id": "l2", "kind": "lut", "path": "NUL.cube" }))
+                .unwrap(),
+            serde_json::from_value(json!({ "id": "l3", "kind": "lut", "path": "a\0b.cube" }))
+                .unwrap(),
+        ];
+        let sid = setup.sources[0].id.clone();
+        let paths: Vec<String> = setup.validate().into_iter().map(|i| i.path).collect();
+        assert_eq!(
+            paths,
+            [
+                format!("sources.{sid}.filters[1].path"),
+                format!("sources.{sid}.filters[2].path"),
+                format!("sources.{sid}.filters[4].path"),
+                format!("sources.{sid}.filters[5].path"),
+            ]
+        );
     }
 }

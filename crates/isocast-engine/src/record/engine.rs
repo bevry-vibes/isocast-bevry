@@ -7,12 +7,11 @@
 //! sources it records (and the canvas) as they were when it started, and
 //! changes to them apply once it ends.
 
-use parking_lot::{Condvar, Mutex};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -34,18 +33,22 @@ use super::file::{
 };
 use super::frame_stream::{self, FrameFeed};
 use super::iso_frames::IsoFrames;
-use super::mix::{MIX_DELAY, MicFrame, MixEdit, Mixer, ProgramAudio, SourceMeter, StereoMeter};
+use super::mix::{
+    MIX_DELAY, MicFrame, MixEdit, MixWake, MixWakers, Mixer, ProgramAudio, SourceMeter, StereoMeter,
+};
 use super::monitor::{Closing, Monitor, MonitorSlot, Tap};
 use super::pointer_log::PointerLog;
-use super::program::{self, Compositor, Feed};
+use super::program::{self, Compositor, DrawOutputs, Feed};
 use super::scene_feeds::{self, SceneFeeds};
 use super::scenes::{SceneInput, SceneThread};
 use super::shared_frames::{self, SharedFeed};
 use super::timings::CompositorTimings;
+#[cfg(all(test, target_os = "macos"))]
+use super::write_manifest;
 use super::{
     AUDIO_TAIL, COMMIT_TIMEOUT, CaptureReport, DiskReport, FIRST_FRAME_TIMEOUT, FilePlan,
-    FolderLock, Formats, MIN_FREE_BYTES, MIN_FREE_SECONDS, MIN_TAKE, MIX_QUEUE_DEPTH, MONITOR_FPS,
-    NoPicture, OnAir, Output, PROGRAM_WARM_TIMEOUT, Packet, RecordOptions, Report,
+    FolderLock, Formats, Lock, MIN_FREE_BYTES, MIN_FREE_SECONDS, MIN_TAKE, MIX_QUEUE_DEPTH,
+    MONITOR_FPS, NoPicture, OnAir, Output, PROGRAM_WARM_TIMEOUT, Packet, RecordOptions, Report,
     SPACE_CHECK_INTERVAL, SPEED_MARGIN, SPLIT_LEAD, STALL_AFTER, START_DELAY, STATUS_INTERVAL,
     SessionControl, Shared, Slots, SourceFilters, SplitRefused, SplitTake, Take, WriterInputs,
     create_writers, expand_home, interrupted_note, interrupted_sessions, is_program, live_status,
@@ -53,8 +56,6 @@ use super::{
     wait_for_frame,
 };
 use super::{AudioStopped, audio_stop_errors, file_audio_stops};
-#[cfg(not(windows))]
-use super::{write_manifest, write_manifest_durable};
 use crate::audio_clock::AudioClock;
 use crate::audio_filter::AudioStage;
 use crate::cover::{CameraCover, Cover, CoverShown};
@@ -64,7 +65,6 @@ use crate::source::{self, ActiveConsumer, Audio, AudioFeed, FrameSlot, Timeline,
 use crate::spectrum::SpectrumStore;
 use crate::transition::stinger_id;
 use crate::{FileWriter, Platform, SAMPLE_RATE, Time, space};
-#[cfg(windows)]
 use isocast_protocol::manifest::SessionManifest;
 
 /// How often audio levels are measured and reported, and failed sources
@@ -123,9 +123,74 @@ pub type OnEngineEvent = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 
 /// Where packets from one producer (a source's audio, the program's frames,
 /// the mix) go: outputs that come and go while it runs.
+/// Like [`Critical`], backed by `std::sync::Mutex` for hot packet-routing
+/// lists that do not wait on a condvar.
+struct RouteLock<T> {
+    broken: AtomicBool,
+    lock: std::sync::Mutex<T>,
+}
+
+struct RouteGuard<'a, T> {
+    panicking: bool,
+    guard: std::sync::MutexGuard<'a, T>,
+    broken: &'a AtomicBool,
+}
+
+impl<T> std::ops::Deref for RouteGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.guard
+    }
+}
+
+impl<T> std::ops::DerefMut for RouteGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.guard
+    }
+}
+
+impl<T> Drop for RouteGuard<'_, T> {
+    fn drop(&mut self) {
+        if !self.panicking && std::thread::panicking() {
+            self.broken.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl<T> RouteLock<T> {
+    fn new(value: T) -> Self {
+        Self {
+            broken: AtomicBool::new(false),
+            lock: std::sync::Mutex::new(value),
+        }
+    }
+
+    fn lock(&self) -> RouteGuard<'_, T> {
+        RouteGuard {
+            panicking: std::thread::panicking(),
+            guard: self
+                .lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            broken: &self.broken,
+        }
+    }
+
+    fn read(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn is_broken(&self) -> bool {
+        self.broken.load(Ordering::SeqCst)
+    }
+}
+
 pub(crate) struct Routes<F> {
-    list: Critical<Vec<Route<F>>>,
+    list: RouteLock<Vec<Route<F>>>,
     next: AtomicU64,
+    mix_wakers: MixWakers,
 }
 
 struct Route<F> {
@@ -151,8 +216,9 @@ struct Route<F> {
 impl<F> Default for Routes<F> {
     fn default() -> Self {
         Self {
-            list: Critical::new(Vec::new()),
+            list: RouteLock::new(Vec::new()),
             next: AtomicU64::new(0),
+            mix_wakers: MixWakers::default(),
         }
     }
 }
@@ -209,6 +275,16 @@ impl<F: Clone + Send + 'static> Routes<F> {
             stop,
             thread,
         })
+    }
+}
+
+impl<F> Routes<F> {
+    pub(super) fn watch_add(&self, wake: &Arc<MixWake>) {
+        self.mix_wakers.watch(wake);
+    }
+
+    pub(super) fn earliest_from(&self) -> Option<Time> {
+        self.list.read().iter().map(|route| route.from).min()
     }
 }
 
@@ -270,6 +346,7 @@ impl<F: Clone> Routes<F> {
             recording_audio,
             dub_index,
         });
+        self.mix_wakers.notify();
         key
     }
 
@@ -384,13 +461,6 @@ impl<F: Clone> Routes<F> {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.list.read().is_empty()
-    }
-
-    fn has_recording(&self) -> bool {
-        self.list
-            .read()
-            .iter()
-            .any(|route| route.output.is_recording())
     }
 
     /// Drop every output, so their receivers see the producer is gone.
@@ -602,7 +672,7 @@ impl<F: Clone> Drop for ProgramTap<F> {
 pub(crate) struct MonitorAudio<F: Clone> {
     pub packets: mpsc::Receiver<Packet<F>>,
     stop: Arc<AtomicBool>,
-    routes: Arc<Mutex<Vec<MonitorRoute<F>>>>,
+    routes: Arc<Lock<Vec<MonitorRoute<F>>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -636,6 +706,10 @@ impl<P: Platform> ProgramTapSource<P> {
     }
     pub(crate) fn stopped(&self) -> bool {
         self.0.stopping.load(Ordering::SeqCst)
+            || self
+                .0
+                .output(self.1)
+                .is_none_or(|output| output.program.stopped().is_some())
     }
     pub(crate) fn cover(&self) -> &Cover {
         &self.0.control.cover
@@ -797,9 +871,18 @@ impl<P: Platform> ProgramTapSource<P> {
         let inner = &self.0;
         // Serialize acquiring the canvas with update's refusal check.
         let _state = inner.state.lock();
+        if inner.stopping.load(Ordering::SeqCst) {
+            bail!("engine stopped");
+        }
         let output = inner
             .output(self.1)
             .ok_or_else(|| anyhow::anyhow!("{}", canvas_off(self.1)))?;
+        if video && let Some(reason) = output.program.stopped() {
+            bail!(
+                "{} output has failed: {reason}",
+                canvas_program_words(self.1)
+            );
+        }
         let from = inner.platform.now();
         let missed_frames = Arc::new(AtomicU64::new(0));
         let (tx, packets) = super::tap::channel(depth, missed_frames.clone());
@@ -837,12 +920,12 @@ impl<P: Platform> ProgramTapSource<P> {
 /// A running engine. Dropping it stops everything.
 pub struct Engine<P: Platform> {
     inner: Arc<Inner<P>>,
-    threads: Mutex<Vec<JoinHandle<()>>>,
+    threads: Lock<Vec<JoinHandle<()>>>,
 }
 
 struct Inner<P: Platform> {
     emergency: AtomicBool,
-    worker_errors: Mutex<Vec<String>>,
+    worker_errors: Lock<Vec<String>>,
     platform: P,
     control: Arc<SessionControl>,
     timeline: Arc<Timeline>,
@@ -852,18 +935,18 @@ struct Inner<P: Platform> {
     on_event: Option<OnEngineEvent>,
     stopping: AtomicBool,
     state: Critical<State<P>>,
-    /// The newest setup the reconciler hasn't opened sources for yet.
-    wanted: Critical<Option<Arc<Setup>>>,
+    /// Whether the reconciler still needs to inspect `state.setup`.
+    wanted: Critical<bool>,
     /// Native opens cannot be cancelled while macOS presents a prompt.
     /// Keep one in flight per source (including removed/changed sources).
-    opening: Mutex<HashSet<String>>,
+    opening: Lock<HashSet<String>>,
     /// Physical camera and microphone ids claimed by running/opening sources,
     /// so USB port-change fallback never steals a device another source uses.
-    device_claims: Arc<Mutex<crate::device_match::DeviceClaims>>,
-    wake: Condvar,
+    device_claims: Arc<Lock<crate::device_match::DeviceClaims>>,
+    wake: std::sync::Condvar,
     /// Event-driven wait counters (leaf lock: never hold while locking another mutex).
-    wait_state: Mutex<WaitState>,
-    wait_cv: Condvar,
+    wait_state: std::sync::Mutex<WaitState>,
+    wait_cv: std::sync::Condvar,
     main: CanvasOutput<P>,
     /// The extra canvases' outputs (`[vertical]`, `[[canvases]]`, #84),
     /// each created when a setup first enables it. They share captured
@@ -873,30 +956,46 @@ struct Inner<P: Platform> {
     /// projectors and the multiview), off the program's thread.
     scene_feeds: Arc<SceneFeeds<P::Frame>>,
     /// A camera-only source is needed only while that output is running.
-    camera_source: Mutex<Option<String>>,
+    camera_source: Lock<Option<String>>,
     camera_cover: Arc<CameraCover>,
     program_meter: Arc<StereoMeter>,
     /// Live FFT bands shared by the main mixer and the compositors.
     spectrum: Arc<SpectrumStore>,
     /// Monitors' H.264 streams, by what they show.
     frame_streams: Arc<frame_stream::Streams>,
-    opus_stream: Mutex<Option<std::sync::Weak<super::opus_stream::Shared>>>,
+    opus_stream: Lock<Option<std::sync::Weak<super::opus_stream::Shared>>>,
     monitor: Arc<MonitorSlot>,
     /// The loudest levels since a recording's status last read them.
     loudest: Critical<BTreeMap<String, (f64, f64)>>,
     recording: AtomicBool,
     /// Audio sources that stopped (and came back) while a recording runs,
     /// for its manifests and report; `None` while none runs.
-    audio_stops: Mutex<Option<Vec<AudioStopped>>>,
+    audio_stops: Lock<Option<Vec<AudioStopped>>>,
     /// Counts changes to `audio_stops`, so the recording rewrites its
     /// manifest when one comes.
     audio_stop_changes: AtomicU64,
-    /// Measured write speeds by folder, and when.
-    speeds: Mutex<HashMap<PathBuf, (Time, f64)>>,
+    /// Measured write speeds by filesystem device (or folder path when the
+    /// device cannot be identified), and when.
+    speeds: Lock<HashMap<SpeedKey, (Time, f64)>>,
     /// Native speech workers, source taps and status.
     speech: Arc<crate::speech::SpeechRuntime>,
     /// Scheduled native dub audio tracks.
     dub: Arc<crate::dub::DubBus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum SpeedKey {
+    Device(u64),
+    Path(PathBuf),
+}
+
+impl SpeedKey {
+    fn of(folder: &Path) -> Self {
+        match space::device(folder) {
+            Some(dev) => Self::Device(dev),
+            None => Self::Path(folder.to_path_buf()),
+        }
+    }
 }
 
 /// The most extra canvases an engine makes outputs for in its life (a
@@ -998,6 +1097,15 @@ pub fn compositor_canvas(name: &str) -> Option<CanvasId> {
     CanvasId::parse(name.strip_suffix(" compositor")?).ok()
 }
 
+/// The worker name of canvas `canvas`'s mixer: `mixer`, `vertical mixer`,
+/// `<id> mixer`, so an extra canvas's mixer panic does not stop main streams.
+fn mixer_worker(canvas: CanvasId) -> String {
+    match canvas {
+        CanvasId::Main => "mixer".into(),
+        other => format!("{other} mixer"),
+    }
+}
+
 /// One composition of the engine's captured sources. Each output size needs
 /// its own bounded frame pool; captured source frames are shared, never copied
 /// or captured twice. No vertical worker or pool exists in a main-only setup.
@@ -1013,13 +1121,20 @@ struct CanvasOutput<P: Platform> {
     preview: Arc<FrameSlot<P::Frame>>,
     /// Monitor-only preview slot: unchanged ticks are skipped so a still preview settles at 0 fps.
     preview_rgb: Arc<FrameSlot<P::Frame>>,
-    preview_scene: Mutex<Option<Arc<str>>>,
+    preview_scene: Lock<Option<Arc<str>>>,
     /// The highest rate the preview was asked for since the program last
     /// looked (0: nobody).
     preview_wanted: AtomicU32,
+    /// The highest rate RGB-only program monitors (`shared_frames`) asked for
+    /// since the program last looked (0: nobody). Kept separate from
+    /// `control`'s `program_wanted` so idle previews can skip `ToYCbCr`.
+    program_rgb_wanted: AtomicU32,
     /// Recording preparation and virtual-camera outputs are not disposable monitors.
     protected_program_wanted: AtomicU32,
     camera_preview_wanted: AtomicU32,
+    /// Active 10-bit recording outputs (HEVC Main 10 or ProRes) on this canvas.
+    /// While non-zero, Y'CbCr program draws prefer 10-bit `x420` / P010.
+    ten_bit_recordings: Arc<AtomicU32>,
     /// Resolves the setup's scenes into what the program draws whenever
     /// they change.
     scenes: SceneThread<P::Frame>,
@@ -1078,6 +1193,8 @@ struct State<P: Platform> {
     ended_screens: HashSet<String>,
     /// Pinned sources to reopen once the recording releases them.
     reopen_after: HashSet<String>,
+    /// Bumped on `reopen` so an in-flight open cannot install a stale capture.
+    reopen_gen: HashMap<String, u64>,
     /// The revision of `setup` (the daemon's count of applied changes).
     revision: u64,
 }
@@ -1116,7 +1233,7 @@ struct Live<P: Platform> {
 /// sends it to the outputs routed to it.
 struct AudioRun<F> {
     routes: Arc<Routes<F>>,
-    meter: Arc<Mutex<SourceMeter>>,
+    meter: Arc<Lock<SourceMeter>>,
     /// The last measured window belongs to this reader, never its successor.
     last_level: Option<AudioLevel>,
     /// Consecutive captured frames at digital zero, excluding empty windows.
@@ -1228,10 +1345,12 @@ impl<P: Platform> CanvasOutput<P> {
             enabled: AtomicBool::new(true),
             preview: Arc::new(FrameSlot::with_capacity(timeline.clone(), 1)),
             preview_rgb: Arc::new(FrameSlot::with_capacity(timeline.clone(), 1)),
-            preview_scene: Mutex::new(None),
+            preview_scene: Lock::new(None),
             preview_wanted: AtomicU32::new(0),
+            program_rgb_wanted: AtomicU32::new(0),
             protected_program_wanted: AtomicU32::new(0),
             camera_preview_wanted: AtomicU32::new(0),
+            ten_bit_recordings: Arc::new(AtomicU32::new(0)),
             scenes,
             program_video: Arc::default(),
             program_audio: Arc::default(),
@@ -1325,10 +1444,10 @@ impl<P: Platform> Inner<P> {
                 || self.loudest.is_broken()
                 || self.main.program_video.list.is_broken()
                 || self.main.program_audio.routes.list.is_broken()
-                || self
-                    .extras
-                    .iter()
-                    .any(|e| e.output.program_audio.routes.list.is_broken());
+                || self.extras.iter().any(|e| {
+                    e.output.program_video.list.is_broken()
+                        || e.output.program_audio.routes.list.is_broken()
+                });
             if broken {
                 self.emergency.store(true, Ordering::SeqCst);
             } else if compositor_canvas(name).is_some()
@@ -1346,6 +1465,12 @@ impl<P: Platform> Inner<P> {
                 self.main
                     .program_fps
                     .store(0.0f64.to_bits(), Ordering::Relaxed);
+                self.timeline
+                    .set_on_air(CanvasId::Main, std::iter::empty(), self.platform.now());
+                self.timeline
+                    .clear_consumer(ActiveConsumer::Preview(CanvasId::Main));
+                self.timeline
+                    .clear_consumer(ActiveConsumer::SceneFeeds(CanvasId::Main));
             } else if let Some(canvas) = compositor_canvas(name)
                 && let Some(extra) = self.extras.get(canvas)
             {
@@ -1372,24 +1497,33 @@ impl<P: Platform> Inner<P> {
     /// Someone shows `target` (the program or studio mode's preview; others
     /// are captured anyway) at `fps`: it is drawn at least that often, on
     /// the canvas's frame grid, until [`PREVIEW_HOLD`] after the last ask.
-    fn want(&self, target: &str, fps: u32) {
+    fn want(&self, target: &str, fps: u32, rgb_only: bool) {
+        let rate = fps.max(1);
         match target {
-            PROGRAM => self.control.want_program(fps),
+            PROGRAM => {
+                if rgb_only {
+                    self.main
+                        .program_rgb_wanted
+                        .fetch_max(rate, Ordering::SeqCst);
+                } else {
+                    self.control.want_program(fps);
+                }
+            }
             "preview" => {
-                self.main
-                    .preview_wanted
-                    .fetch_max(fps.max(1), Ordering::SeqCst);
+                self.main.preview_wanted.fetch_max(rate, Ordering::SeqCst);
             }
             other => {
                 if let Some((canvas, preview)) = self.canvas_target(other)
                     && let Some(output) = self.output(canvas)
                 {
                     if !preview {
-                        output.control.want_program(fps);
+                        if rgb_only {
+                            output.program_rgb_wanted.fetch_max(rate, Ordering::SeqCst);
+                        } else {
+                            output.control.want_program(fps);
+                        }
                     } else {
-                        output
-                            .preview_wanted
-                            .fetch_max(fps.max(1), Ordering::SeqCst);
+                        output.preview_wanted.fetch_max(rate, Ordering::SeqCst);
                     }
                 }
             }
@@ -1503,7 +1637,7 @@ impl<P: Platform> Engine<P> {
         ));
         let inner = Arc::new(Inner {
             emergency: AtomicBool::new(false),
-            worker_errors: Mutex::new(Vec::new()),
+            worker_errors: Lock::new(Vec::new()),
             platform: platform.clone(),
             main: CanvasOutput::new(
                 CanvasId::Main,
@@ -1530,30 +1664,31 @@ impl<P: Platform> Engine<P> {
                 pins: Vec::new(),
                 ended_screens: HashSet::new(),
                 reopen_after: HashSet::new(),
+                reopen_gen: HashMap::new(),
                 revision: 0,
             }),
-            wanted: Critical::new(None),
-            opening: Mutex::new(HashSet::new()),
+            wanted: Critical::new(false),
+            opening: Lock::new(HashSet::new()),
             device_claims: Arc::default(),
-            wake: Condvar::new(),
-            wait_state: Mutex::new(WaitState::default()),
-            wait_cv: Condvar::new(),
-            camera_source: Mutex::new(None),
+            wake: std::sync::Condvar::new(),
+            wait_state: std::sync::Mutex::new(WaitState::default()),
+            wait_cv: std::sync::Condvar::new(),
+            camera_source: Lock::new(None),
             camera_cover: Arc::default(),
             program_meter: Arc::default(),
             spectrum: SpectrumStore::new(),
             frame_streams: Arc::default(),
-            opus_stream: Mutex::default(),
-            monitor: Arc::new(Mutex::new(monitor)),
+            opus_stream: Lock::default(),
+            monitor: Arc::new(Lock::new(monitor)),
             loudest: Critical::new(BTreeMap::new()),
             recording: AtomicBool::new(false),
-            audio_stops: Mutex::new(None),
+            audio_stops: Lock::new(None),
             audio_stop_changes: AtomicU64::new(0),
-            speeds: Mutex::new(HashMap::new()),
+            speeds: Lock::new(HashMap::new()),
             speech,
             dub,
         });
-        reconcile(&inner, setup);
+        reconcile(&inner);
 
         // Wait for every source's first frame (cameras take a moment to
         // warm up), so the program starts with all of them.
@@ -1580,19 +1715,33 @@ impl<P: Platform> Engine<P> {
         inner.timeline.set_start(epoch);
         inner.epoch.store(epoch.as_nanos(), Ordering::SeqCst);
         cue_epoch.store(epoch.as_nanos(), Ordering::SeqCst);
-        {
+        let closing = {
             let mut state = inner.state.lock();
-            publish(&inner, &mut state);
-        }
+            publish(&inner, &mut state)
+        };
+        drop(closing);
         // Measure the recording disk now, so the first recording starts at
         // once.
-        let folder = expand_home(&inner.state.read().setup.recording.folder);
+        let (folder, reserve) = {
+            let state = inner.state.read();
+            (
+                expand_home(&state.setup.recording.folder),
+                (state.setup.recording.keep_free_gb * 1e9) as u64,
+            )
+        };
         if folder.is_dir() {
             let inner = inner.clone();
             let _ = isocast_diagnostics::spawn(
                 "initial disk probe",
                 move || {
-                    let _ = write_speed(&inner, &folder);
+                    let needed = reserve.saturating_add(space::SPEED_TEST_BYTES as u64);
+                    if inner
+                        .platform
+                        .volume(&folder)
+                        .is_ok_and(|v| v.free_bytes >= needed)
+                    {
+                        let _ = write_speed(&inner, &folder, Some(&inner.stopping));
+                    }
                 },
                 |_| {},
             );
@@ -1613,7 +1762,7 @@ impl<P: Platform> Engine<P> {
         ];
         Ok(Self {
             inner,
-            threads: Mutex::new(threads),
+            threads: Lock::new(threads),
         })
     }
 
@@ -1625,7 +1774,7 @@ impl<P: Platform> Engine<P> {
     pub fn update(&self, setup: &Setup, revision: u64) -> Result<(), String> {
         let inner = &self.inner;
         let setup = Arc::new(setup.clone());
-        {
+        let closing = {
             let mut state = inner.state.lock();
             if let Some(issue) = setup_refusal(inner, &state, &setup) {
                 return Err(format!("{}: {}", issue.path, issue.message));
@@ -1649,16 +1798,22 @@ impl<P: Platform> Engine<P> {
                     opened.hide_apps(&inner.platform, &display.hidden_apps);
                 }
             }
-            state.setup = setup.clone();
+            state.setup = setup;
             state.revision = revision;
-            publish(inner, &mut state);
-        }
-        {
-            let mut wanted = inner.wanted.lock();
-            *wanted = Some(setup);
-            inner.wait_state.lock().wanted_gen += 1;
-        }
+            let closing = publish(inner, &mut state);
+            {
+                let mut wanted = inner.wanted.lock();
+                *wanted = true;
+                inner
+                    .wait_state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .wanted_gen += 1;
+            }
+            closing
+        };
         inner.wake.notify_all();
+        drop(closing);
         Ok(())
     }
 
@@ -1687,7 +1842,10 @@ impl<P: Platform> Engine<P> {
             inner.wake.notify_all();
         }
         {
-            let mut wait = inner.wait_state.lock();
+            let mut wait = inner
+                .wait_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             wait.source_events += 1;
             wait.levels_gen += 1;
         }
@@ -1723,7 +1881,8 @@ impl<P: Platform> Engine<P> {
         }
         drop(sources);
         drop(stingers);
-        drop(Closing(inner.monitor.lock().clone()));
+        let monitor = inner.monitor.lock().clone();
+        drop(Closing(monitor));
         // A tap holds these routes itself, so they outlive the engine:
         // dropping the outputs is what tells a stream the program ended.
         inner.speech.stop();
@@ -1962,7 +2121,11 @@ impl<P: Platform> Engine<P> {
     /// [`Self::update`] so [`Self::wait_sources`] never observes stale source
     /// states from before the reconciler processed that update.
     pub fn reconcile_gen(&self) -> u64 {
-        self.inner.wait_state.lock().wanted_gen
+        self.inner
+            .wait_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wanted_gen
     }
 
     /// Wait event-driven (without polling) until the reconciler has processed
@@ -1976,11 +2139,21 @@ impl<P: Platform> Engine<P> {
             if self.inner.stopping.load(Ordering::SeqCst) {
                 return false;
             }
-            let seq = self.inner.wait_state.lock().source_events;
+            let seq = self
+                .inner
+                .wait_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .source_events;
             let settled = {
                 let state = self.inner.state.read();
                 let opening = self.inner.opening.lock();
-                let reconciled = self.inner.wait_state.lock().reconciled_gen;
+                let reconciled = self
+                    .inner
+                    .wait_state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .reconciled_gen;
                 if reconciled < min_gen {
                     false
                 } else {
@@ -2009,9 +2182,21 @@ impl<P: Platform> Engine<P> {
             if std::time::Instant::now() >= deadline {
                 return false;
             }
-            let mut wait = self.inner.wait_state.lock();
+            let wait = self
+                .inner
+                .wait_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             if wait.source_events == seq && !self.inner.stopping.load(Ordering::SeqCst) {
-                let _ = self.inner.wait_cv.wait_until(&mut wait, deadline);
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if !remaining.is_zero() {
+                    let (wait, _) = self
+                        .inner
+                        .wait_cv
+                        .wait_timeout(wait, remaining)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    drop(wait);
+                }
             }
         }
     }
@@ -2020,15 +2205,24 @@ impl<P: Platform> Engine<P> {
     /// (so newly running audio sources report real peak/RMS readings).
     pub fn wait_levels(&self, timeout: Duration) {
         let deadline = std::time::Instant::now() + timeout;
-        let mut wait = self.inner.wait_state.lock();
+        let mut wait = self
+            .inner
+            .wait_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let start = wait.levels_gen;
         while wait.levels_gen == start && !self.inner.stopping.load(Ordering::SeqCst) {
-            if self
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (next, result) = self
                 .inner
                 .wait_cv
-                .wait_until(&mut wait, deadline)
-                .timed_out()
-            {
+                .wait_timeout(wait, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            wait = next;
+            if result.timed_out() {
                 break;
             }
         }
@@ -2040,20 +2234,25 @@ impl<P: Platform> Engine<P> {
     /// the source isn't open.
     pub fn reopen(&self, id: &str) -> bool {
         let inner = &self.inner;
-        let (old, setup) = {
+        let (old, closing) = {
             let mut state = inner.state.lock();
             if pinned(&state, id) && state.sources.contains_key(id) {
                 state.reopen_after.insert(id.to_string());
                 return false;
             }
-            let Some(old) = state.sources.remove(id) else {
+            let old = state.sources.remove(id);
+            if old.is_some() || inner.opening.lock().contains(id) {
+                *state.reopen_gen.entry(id.to_string()).or_default() += 1;
+            }
+            let Some(old) = old else {
                 return true;
             };
-            publish(inner, &mut state);
-            (old, state.setup.clone())
+            let closing = publish(inner, &mut state);
+            (old, closing)
         };
+        drop(closing);
         drop(old);
-        *inner.wanted.lock() = Some(setup);
+        *inner.wanted.lock() = true;
         inner.wake.notify_all();
         true
     }
@@ -2067,25 +2266,26 @@ impl<P: Platform> Engine<P> {
     /// chosen again while it recorded them reopen.
     fn release_pins(&self) {
         let inner = &self.inner;
-        let closed = {
+        let (closed, closing) = {
             let mut state = inner.state.lock();
             state.pins.clear();
             state.ended_screens.clear();
             let reopened = std::mem::take(&mut state.reopen_after);
             if inner.state.is_broken() {
-                Vec::new()
+                (Vec::new(), None)
             } else {
                 let closed: Vec<_> = reopened
                     .iter()
                     .filter_map(|id| state.sources.remove(id))
                     .collect();
-                if !closed.is_empty() {
-                    publish(inner, &mut state);
-                }
-                *inner.wanted.lock() = Some(state.setup.clone());
-                closed
+                let closing = (!closed.is_empty())
+                    .then(|| publish(inner, &mut state))
+                    .flatten();
+                *inner.wanted.lock() = true;
+                (closed, closing)
             }
         };
+        drop(closing);
         drop(closed);
         inner.wake.notify_all();
     }
@@ -2290,7 +2490,11 @@ impl<P: Platform> Engine<P> {
                     from = Time::from_nanos(at.as_nanos().saturating_add(1));
                     continue;
                 }
-                let Some(frame) = P::retain_frame(&frame, crate::FrameUse::Auxiliary) else {
+                // Drop the outer Production lease before JPEG encoding;
+                // shadowing alone keeps it alive until the block ends.
+                let retained = P::retain_frame(&frame, crate::FrameUse::Auxiliary);
+                drop(frame);
+                let Some(frame) = retained else {
                     return Ok(None);
                 };
                 let (jpeg, width, height) = platform
@@ -2372,7 +2576,7 @@ impl<P: Platform> Engine<P> {
         filtered: bool,
     ) -> Result<SharedFeed<P::SharedSurface>, String> {
         let fps = fps.clamp(1, 60);
-        let slot = slot_of_sized(&self.inner, target, fps, max_size)?;
+        let slot = slot_of_sized_for(&self.inner, target, fps, max_size, true)?;
         let filters = (filtered && target_canvas(&self.inner, target).is_none()).then(|| {
             let (inner, id) = (self.inner.clone(), target.to_string());
             Box::new(move || {
@@ -2445,7 +2649,7 @@ impl<P: Platform> Engine<P> {
         let source_guard = if settings.target == Target::Source {
             *inner.camera_source.lock() = settings.source.clone();
             let guard = CameraSourceGuard(inner.clone());
-            *inner.wanted.lock() = Some(setup.clone());
+            *inner.wanted.lock() = true;
             inner.wake.notify_all();
             Some(guard)
         } else {
@@ -2516,9 +2720,13 @@ impl<P: Platform> Engine<P> {
                     {
                         from = from.max(after.as_nanos() + 1);
                     }
-                    return Ok(slot
-                        .wait_from(Time::from_nanos(from), Duration::from_millis(50))
-                        .and_then(|(frame, time)| {
+                    let wait = if P::CAMERA_IS_MONITOR {
+                        Duration::from_millis(250) / fps.max(1)
+                    } else {
+                        (Duration::from_millis(500) / fps.max(1)).min(Duration::from_millis(50))
+                    };
+                    return Ok(slot.wait_from(Time::from_nanos(from), wait).and_then(
+                        |(frame, time)| {
                             let frame = P::retain_frame(&frame, crate::FrameUse::Auxiliary)?;
                             super::virtual_camera::Input::covered(
                                 cover,
@@ -2527,7 +2735,8 @@ impl<P: Platform> Engine<P> {
                                 frame,
                                 time,
                             )
-                        }));
+                        },
+                    ));
                 }
                 if settings.target == Target::Scene && !P::CAMERA_IS_MONITOR {
                     let scene_id = settings.scene.as_deref().unwrap();
@@ -2581,8 +2790,20 @@ impl<P: Platform> Engine<P> {
                 };
                 let slot = match slot {
                     Ok(slot) => slot,
-                    // A screen being reopened can temporarily have no slot.
-                    Err(_) if direct_screen && screen_from.as_nanos() != i64::MIN => {
+                    // A screen being reopened can temporarily have no slot;
+                    // stop holding once it is removed, changed, or failed.
+                    Err(_)
+                        if direct_screen
+                            && screen_from.as_nanos() != i64::MIN
+                            && settings.source.as_deref().is_some_and(|id| {
+                                let state = inner.state.read();
+                                state.setup.source(id).is_some_and(|s| s.kind.is_screen())
+                                    && state
+                                        .sources
+                                        .get(id)
+                                        .is_none_or(|live| live.run != SourceRun::Failed)
+                            }) =>
+                    {
                         return Ok(Some(super::virtual_camera::Input::NoScreen));
                     }
                     Err(_)
@@ -2594,13 +2815,18 @@ impl<P: Platform> Engine<P> {
                     Err(message) => return Err(anyhow::Error::msg(message)),
                 };
                 let frame = if settings.target == Target::Source {
-                    // Decide on the original capture time before putting
-                    // the picture on the camera's own clock.
+                    // Read `now` before re-reading Cover after `slot_of` (which
+                    // may wait on `inner.state`), so an on->off cycle during
+                    // `slot_of` cannot stamp a covered-era frame as `now`.
                     let now = inner.platform.now();
-                    let newest = slot.viewer_frame(None, screen_from);
+                    let until = cover.until();
+                    if cover.times() != cover_times || until == Time::MAX {
+                        return Ok(None);
+                    }
+                    let newest = slot.viewer_frame(None, until);
                     if newest.is_none()
                         && slot.screen_running.is_some()
-                        && screen_from.as_nanos() != i64::MIN
+                        && until.as_nanos() != i64::MIN
                     {
                         return Ok(Some(super::virtual_camera::Input::NoScreen));
                     }
@@ -2611,9 +2837,9 @@ impl<P: Platform> Engine<P> {
                         if P::CAMERA_IS_MONITOR {
                             // Allow compositor jitter, but don't borrow the
                             // next camera tick waiting for a fresh picture.
-                            Duration::from_millis(250) / fps
+                            Duration::from_millis(250) / fps.max(1)
                         } else {
-                            Duration::from_millis(50)
+                            (Duration::from_millis(500) / fps.max(1)).min(Duration::from_millis(50))
                         },
                     )
                 };
@@ -2642,7 +2868,9 @@ impl<P: Platform> Engine<P> {
                     continue;
                 };
                 if output.program.stopped().is_some()
-                    || (output.program_video.is_empty() && !output.program.has_frame())
+                    || (output.program_video.is_empty()
+                        && !output.program.has_frame()
+                        && !output.program_rgb.has_frame())
                 {
                     continue;
                 }
@@ -2853,6 +3081,7 @@ impl<P: Platform> Engine<P> {
         if inner.recording.swap(true, Ordering::SeqCst) {
             bail!("already recording; stop the current recording first");
         }
+        let _active = ActiveRecording::enter();
         let _awake = inner.platform.keep_awake("Isocast is recording");
         let _preview_priority = crate::governor::Recording::new(&inner.state.read().setup.governor);
         *inner.audio_stops.lock() = Some(Vec::new());
@@ -2926,6 +3155,28 @@ impl<P: Platform> Engine<P> {
     }
 }
 
+static ACTIVE_RECORDINGS: AtomicU32 = AtomicU32::new(0);
+
+/// Whether any engine in this process is currently recording.
+pub(crate) fn any_recording() -> bool {
+    ACTIVE_RECORDINGS.load(Ordering::Acquire) > 0
+}
+
+struct ActiveRecording;
+
+impl ActiveRecording {
+    fn enter() -> Self {
+        ACTIVE_RECORDINGS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ActiveRecording {
+    fn drop(&mut self) {
+        ACTIVE_RECORDINGS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Clears `ActiveConsumer::VirtualCameraScene` when the virtual camera stops.
 struct CameraSceneGuard(Arc<Timeline>);
 
@@ -2972,8 +3223,7 @@ impl<P: Platform> Drop for CameraSourceGuard<P> {
     fn drop(&mut self) {
         *self.0.camera_source.lock() = None;
         if !self.0.stopping.load(Ordering::SeqCst) {
-            let setup = self.0.state.read().setup.clone();
-            *self.0.wanted.lock() = Some(setup);
+            *self.0.wanted.lock() = true;
             self.0.wake.notify_all();
         }
     }
@@ -3104,7 +3354,9 @@ fn needed_sources(setup: &Setup) -> Vec<String> {
 /// frames are being recorded or streamed at the current size and rate.
 fn canvas_refusal<P: Platform>(inner: &Inner<P>, current: &Canvas, new: &Canvas) -> Option<String> {
     let canvas = |c: &Canvas| (c.width, c.height, c.fps);
-    (canvas(current) != canvas(new) && !inner.main.program_video.is_empty()).then(|| {
+    (canvas(current) != canvas(new)
+        && (!inner.main.program_video.is_empty() || inner.recording.load(Ordering::SeqCst)))
+    .then(|| {
         format!(
             "the canvas stays {}×{} at {} fps while recording, streaming or keeping a replay \
              buffer; change it once they stop",
@@ -3313,22 +3565,28 @@ fn definition_of(platform: &impl Platform, setup: &Setup, id: &str) -> serde_jso
 /// Open the sources the reconciler is asked for, one setup at a time.
 fn reconciler<P: Platform>(inner: &Arc<Inner<P>>) {
     loop {
-        let (setup, target_gen) = {
+        let target_gen = {
             let mut wanted = inner.wanted.lock();
             loop {
                 if inner.stopping.load(Ordering::SeqCst) {
                     return;
                 }
-                if let Some(setup) = wanted.take() {
-                    let target_gen = inner.wait_state.lock().wanted_gen;
-                    break (setup, target_gen);
+                if std::mem::take(&mut *wanted) {
+                    break inner
+                        .wait_state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .wanted_gen;
                 }
                 wanted.wait(&inner.wake);
             }
         };
-        reconcile(inner, setup);
+        reconcile(inner);
         {
-            let mut wait = inner.wait_state.lock();
+            let mut wait = inner
+                .wait_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             wait.reconciled_gen = wait.reconciled_gen.max(target_gen);
             wait.source_events += 1;
         }
@@ -3339,18 +3597,19 @@ fn reconciler<P: Platform>(inner: &Arc<Inner<P>>) {
 /// Bring the engine's sources in line with `setup`: open new and changed
 /// ones (all at once, outside the lock), close those no longer used
 /// (unless a recording uses them), and retry those that failed.
-fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
-    let mut needed = needed_sources(&setup);
-    if let Some(id) = inner.camera_source.lock().clone()
-        && !needed.contains(&id)
-    {
-        needed.push(id);
-    }
+fn reconcile<P: Platform>(inner: &Arc<Inner<P>>) {
     let mut opening = Vec::new();
     let mut closed = Vec::new();
     let mut warnings = Vec::new();
-    {
+    let (setup, closing) = {
         let mut state = inner.state.lock();
+        let setup = state.setup.clone();
+        let mut needed = needed_sources(&setup);
+        if let Some(id) = inner.camera_source.lock().clone()
+            && !needed.contains(&id)
+        {
+            needed.push(id);
+        }
         let now = inner.platform.now();
         for id in &needed {
             if inner.opening.lock().contains(id) {
@@ -3394,10 +3653,12 @@ fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
         for id in gone {
             closed.extend(state.sources.remove(&id));
         }
-        if !closed.is_empty() {
-            publish(inner, &mut state);
-        }
-    }
+        let closing = (!closed.is_empty())
+            .then(|| publish(inner, &mut state))
+            .flatten();
+        (setup, closing)
+    };
+    drop(closing);
     // Daemon callbacks may need a fresh source snapshot. Never call them
     // under engine state: the daemon acquires its state before ours.
     for warning in warnings {
@@ -3410,28 +3671,37 @@ fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
             .source(&id)
             .and_then(|s| inner.platform.source_permission(&s.kind));
         let budget = source::begin_open(&inner.platform, &setup, &id);
-        if retry {
+        let open_gen = if retry {
             // Keep the last failure or permission error visible while
             // retrying instead of wiping it with `opening` / empty error.
             // Drop any dead handles from a stopped capture before reopening.
-            let dead = {
+            let (dead, closing, open_gen) = {
                 let mut state = inner.state.lock();
-                let dead = state.sources.get_mut(&id).and_then(|live| {
-                    if timed_retry {
-                        live.retry_after = Some(inner.platform.now() + RETRY_INTERVAL);
-                    }
-                    let video = live.video.take();
-                    let audio = live.audio.take();
-                    let opened = live.opened.take();
-                    (video.is_some() || audio.is_some() || opened.is_some())
-                        .then_some((video, audio, opened))
-                });
-                if dead.is_some() {
-                    publish(inner, &mut state);
+                if inner.stopping.load(Ordering::SeqCst) || pinned(&state, &id) {
+                    (None, None, None)
+                } else {
+                    let open_gen = state.reopen_gen.get(&id).copied().unwrap_or(0);
+                    let dead = state.sources.get_mut(&id).and_then(|live| {
+                        if timed_retry {
+                            live.retry_after = Some(inner.platform.now() + RETRY_INTERVAL);
+                        }
+                        let video = live.video.take();
+                        let audio = live.audio.take();
+                        let opened = live.opened.take();
+                        (video.is_some() || audio.is_some() || opened.is_some())
+                            .then_some((video, audio, opened))
+                    });
+                    let closing = dead.is_some().then(|| publish(inner, &mut state)).flatten();
+                    (dead, closing, Some(open_gen))
                 }
-                dead
             };
+            drop(closing);
             drop(dead);
+            let Some(open_gen) = open_gen else {
+                inner.opening.lock().remove(&id);
+                continue;
+            };
+            open_gen
         } else {
             let pending = Live::opening(
                 definition.clone(),
@@ -3448,15 +3718,26 @@ fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
                 }),
             );
             let event = pending.status(&id, inner.platform.now());
-            let old = {
+            let (old, closing, open_gen) = {
                 let mut state = inner.state.lock();
-                let old = state.sources.insert(id.clone(), pending);
-                publish(inner, &mut state);
-                old
+                if inner.stopping.load(Ordering::SeqCst) || pinned(&state, &id) {
+                    (None, None, None)
+                } else {
+                    let open_gen = state.reopen_gen.get(&id).copied().unwrap_or(0);
+                    let old = state.sources.insert(id.clone(), pending);
+                    let closing = publish(inner, &mut state);
+                    (old, closing, Some(open_gen))
+                }
             };
+            drop(closing);
             drop(old);
+            let Some(open_gen) = open_gen else {
+                inner.opening.lock().remove(&id);
+                continue;
+            };
             inner.event(event);
-        }
+            open_gen
+        };
         let inner = inner.clone();
         let setup = setup.clone();
         // Publish each result independently: one hidden permission prompt
@@ -3481,12 +3762,15 @@ fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
             let mut state = inner.state.lock();
             let current = state.setup.clone();
             let wanted = !inner.stopping.load(Ordering::SeqCst)
+                && state.reopen_gen.get(&id).copied().unwrap_or(0) == open_gen
                 && definition_of(&inner.platform, &current, &id) == definition
                 // It may hold a picture of an app hidden while it opened.
                 && hidden_apps(&current, &id) == hidden_apps(&setup, &id)
                 && (needed_sources(&current).contains(&id)
                     || inner.camera_source.lock().as_ref() == Some(&id));
             let mut replaced = None;
+            let mut removed = None;
+            let mut closing = None;
             let event = if wanted {
                 let live = match result {
                     Ok(opened) => Live::running(&inner, &current, &id, definition, opened),
@@ -3550,7 +3834,7 @@ fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
                     live.video.is_some() || live.audio.is_some() || live.opened.is_some();
                 replaced = state.sources.insert(id.clone(), live);
                 if changed || had_media || has_media {
-                    publish(&inner, &mut state);
+                    closing = publish(&inner, &mut state);
                 }
                 changed.then_some(EngineEvent::Source(status))
             } else {
@@ -3558,20 +3842,32 @@ fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
                 if let Ok(opened) = result {
                     replaced = Some(Live::closed(opened));
                 }
-                state.sources.remove(&id);
+                if !pinned(&state, &id) {
+                    removed = state.sources.remove(&id);
+                }
                 None
             };
+            drop(state);
+            drop(closing);
+            drop(replaced);
+            drop(removed);
             inner.opening.lock().remove(&id);
             if !wanted && !inner.stopping.load(Ordering::SeqCst) {
                 let mut w = inner.wanted.lock();
-                *w = Some(current);
-                inner.wait_state.lock().wanted_gen += 1;
+                *w = true;
+                inner
+                    .wait_state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .wanted_gen += 1;
                 inner.wake.notify_all();
             }
-            drop(state);
-            drop(replaced);
             {
-                inner.wait_state.lock().source_events += 1;
+                inner
+                    .wait_state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .source_events += 1;
             }
             inner.wait_cv.notify_all();
             if let Some(event) = event {
@@ -3609,7 +3905,7 @@ fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
 
     let mut replaced = Vec::new();
     let mut events = Vec::new();
-    {
+    let closing = {
         let mut state = inner.state.lock();
         let current = stinger_files(&state.setup);
         let attempted: Vec<String> = missing.iter().map(|file| (*file).clone()).collect();
@@ -3638,9 +3934,11 @@ fn reconcile<P: Platform>(inner: &Arc<Inner<P>>, setup: Arc<Setup>) {
                 replaced.push(stinger);
             }
         }
-        publish(inner, &mut state);
+        let closing = publish(inner, &mut state);
         inner.control.loaded_stingers(&attempted, failed, &current);
-    }
+        closing
+    };
+    drop(closing);
     drop(replaced);
     for event in events {
         inner.event(event);
@@ -3884,7 +4182,7 @@ impl<F: Clone + Send + 'static> AudioRun<F> {
         microphone: bool,
     ) -> Self {
         let routes: Arc<Routes<F>> = Arc::default();
-        let meter: Arc<Mutex<SourceMeter>> = Arc::default();
+        let meter: Arc<Lock<SourceMeter>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let channels = audio.channels;
         let feed = audio.feed.clone();
@@ -4005,7 +4303,16 @@ impl<F: Clone + Send + 'static> AudioRun<F> {
                                     break;
                                 }
                             }
-                            Err(RecvTimeoutError::Disconnected) => break,
+                            Err(RecvTimeoutError::Disconnected) => {
+                                // Non-restarting sparse sources (such as media
+                                // files) drop their sender cleanly at EOF.
+                                if !sparse && !stop.load(Ordering::SeqCst) {
+                                    audio.feed.stopped.lock().get_or_insert_with(|| {
+                                        "audio capture disconnected unexpectedly".into()
+                                    });
+                                }
+                                break;
+                            }
                         }
                     }
                 });
@@ -4035,7 +4342,8 @@ impl<F: Clone + Send + 'static> AudioRun<F> {
 /// Hand the setup's scenes and the running sources to the program, the
 /// mix, the monitor and the control; start the program and mix once the
 /// engine clock has started.
-fn publish<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
+#[must_use]
+fn publish<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) -> Option<Closing> {
     let setup = state.setup.clone();
     let base_slots: HashMap<String, Arc<FrameSlot<P::Frame>>> = state
         .sources
@@ -4216,15 +4524,18 @@ fn publish<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
             .sync(&setup, &speech_routes, inner.platform.now());
     }
 
-    // Another monitoring device: sources heard switch to it.
+    // Another monitoring device: sources heard switch to it. Return the old
+    // monitor so the caller drops (and joins) it outside `inner.state`.
     let monitor = inner.monitor.lock().clone();
-    if monitor.device() != setup.audio.monitoring_device {
+    let closing = if monitor.device() != setup.audio.monitoring_device {
         *inner.monitor.lock() = Arc::new(Monitor::new(
             &setup.audio.monitoring_device,
             inner.control.cover().clone(),
         ));
-        drop(Closing(monitor));
-    }
+        Some(Closing(monitor))
+    } else {
+        None
+    };
 
     if inner.epoch().is_some() && !inner.stopping.load(Ordering::SeqCst) {
         for extra in inner.extras.iter() {
@@ -4240,6 +4551,7 @@ fn publish<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
         ensure_compositor(inner, state);
         ensure_extra_compositors(inner, state);
     }
+    closing
 }
 
 /// Keep one mixer and sample cursor per canvas. Draining and restarting
@@ -4271,6 +4583,19 @@ fn ensure_mixer<P: Platform>(
             wanted.push((id.to_string(), channels, false));
         }
     }
+    if state
+        .mixers
+        .get(&canvas)
+        .is_some_and(|m| m.thread.as_ref().is_none_or(JoinHandle::is_finished))
+        && let Some(mut old) = state.mixers.remove(&canvas)
+    {
+        for route in old.routed.values() {
+            route.source.remove(route.key);
+        }
+        if let Some(thread) = old.thread.take() {
+            let _ = thread.join();
+        }
+    }
     if !state.mixers.contains_key(&canvas) {
         let epoch = inner.epoch().expect("the engine clock has started");
         let mut from = at.ticks_since(epoch, SAMPLE_RATE).max(0);
@@ -4300,11 +4625,9 @@ fn ensure_mixer<P: Platform>(
         if canvas.is_main() {
             mixer.set_spectrum(inner.spectrum.clone());
         }
+        mixer.set_nudge(tx.clone());
         let (edit, edits) = mpsc::channel();
-        let shared = Arc::new(Shared {
-            epoch,
-            end: AtomicI64::new(i64::MAX),
-        });
+        let shared = Arc::new(Shared::new(epoch));
         let thread = thread::spawn({
             let fault_inner = inner.clone();
             let platform = inner.platform.clone();
@@ -4312,7 +4635,8 @@ fn ensure_mixer<P: Platform>(
             let shared = shared.clone();
             move || {
                 platform.audio_thread();
-                let _ = fault_inner.worker("mixer", || {
+                let name = mixer_worker(canvas);
+                let _ = fault_inner.worker(&name, || {
                     mixer.run(&platform, &shared, from, Some(&control), edits)
                 });
             }
@@ -4377,8 +4701,21 @@ fn ensure_mixer<P: Platform>(
     }
     let at = at.ticks_since(mixer.shared.epoch, SAMPLE_RATE);
     if mixer.edit.send(MixEdit { at, inputs }).is_err() {
-        return; // The worker stopped.
+        if let Some(mut old) = state.mixers.remove(&canvas) {
+            for route in old.routed.values() {
+                route.source.remove(route.key);
+            }
+            if let Some(thread) = old.thread.take()
+                && thread.is_finished()
+            {
+                let _ = thread.join();
+            }
+        }
+        *inner.wanted.lock() = true;
+        inner.wake.notify_all();
+        return;
     }
+    program.wake();
     mixer.inputs = wanted;
     for (track, id, mixed) in connect {
         let source = reader(&id).clone();
@@ -4408,6 +4745,7 @@ fn stop_mixer<P: Platform>(inner: &Inner<P>, mut mixer: MixerRun<P::Frame>) {
         route.source.remove(route.key);
     }
     mixer.shared.stop_at(inner.platform.now());
+    let _ = mixer.tx.try_send(Packet::Skipped { pts: Time::MAX });
     if let Some(thread) = mixer.thread.take() {
         let _ = thread.join();
     }
@@ -4429,14 +4767,15 @@ fn ensure_compositor<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) {
     let mut compositor = match Compositor::new(&inner.platform, (wanted.0, wanted.1)) {
         Ok(compositor) => compositor,
         Err(err) => {
-            inner.event(EngineEvent::Warning(format!(
-                "could not set up the GPU for the program: {err:#}"
-            )));
+            let message = format!("could not set up the GPU for the program: {err:#}");
+            inner.main.program.stop(message.clone());
+            inner.event(EngineEvent::Warning(message));
             return;
         }
     };
     compositor.set_spectrum(inner.spectrum.clone());
     compositor.set_data(inner.control.data().clone());
+    inner.main.program.resume();
     let stop = Arc::new(AtomicBool::new(false));
     let thread = thread::spawn({
         let inner = inner.clone();
@@ -4611,6 +4950,8 @@ fn stream_source<P: Platform>(
             slot = output.preview_rgb.clone();
         } else if !(inner.control.cover.is_on() && crate::governor::monitor_fps(fps) == 0) {
             slot = output.program_rgb.clone();
+        } else {
+            output.control.want_program(fps);
         }
     }
     let grid = canvas.and_then(|canvas| {
@@ -4706,7 +5047,7 @@ fn slot_of_sized_for<P: Platform>(
         return scene_slot(inner, canvas, id, fps, max_size, monitor_only);
     }
     // The program and the preview are drawn while they are asked for.
-    inner.want(target, fps);
+    inner.want(target, fps, monitor_only);
     match target {
         PROGRAM => Ok(inner.main.program.clone()),
         "preview" => {
@@ -4899,6 +5240,25 @@ static FAULT_FIRED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 /// stream), the program is drawn only while clients' monitors ask for it,
 /// at the rates they ask for (on the canvas's grid); what is on air is
 /// still published at every tick.
+/// First tick strictly after `n` that is not obsolete at `now`, in O(1)
+/// even after a long stall or system sleep.
+fn next_live_tick(epoch: Time, n: u64, fps: u32, frame: Duration, now: Time, tight: bool) -> u64 {
+    let is_obsolete = |k: u64| {
+        if tight {
+            now >= epoch.add_ticks(k + 1, fps) + frame
+        } else {
+            now > epoch.add_ticks(k, fps) + 3 * frame
+        }
+    };
+    let lead = if tight { frame } else { 3 * frame };
+    let mut next = (now - lead).ticks_since(epoch, fps).max(0) as u64;
+    next = next.saturating_sub(1).max(n + 1);
+    while is_obsolete(next) {
+        next += 1;
+    }
+    next
+}
+
 fn run_program<P: Platform>(
     inner: &Arc<Inner<P>>,
     canvas: CanvasId,
@@ -4948,8 +5308,10 @@ fn run_program<P: Platform>(
     let mut preview_key: Option<(u64, Arc<str>)> = None;
     let mut was_covered = false;
     output.covered_from.store(i64::MAX, Ordering::SeqCst);
-    // The rates monitors show the program and the preview at.
+    let ycbcr_platform = platform.encoder_frame_format() == crate::EncoderFrameFormat::Ycbcr;
+    // The rates monitors show the program (Y'CbCr and RGB-only) and the preview at.
     let mut program_rates = Rates::default();
+    let mut rgb_rates = Rates::default();
     let mut preview_rates = Rates::default();
     let mut protected_program_rates = Rates::default();
     let mut camera_preview_rates = Rates::default();
@@ -4963,7 +5325,18 @@ fn run_program<P: Platform>(
         revision: 0,
         generation: 0,
     };
-    for n in first.. {
+    let mut had_program = true;
+    let mut cleared_program_drawn = output.frames_drawn.load(Ordering::Acquire);
+    let mut had_ycbcr = true;
+    let ycbcr_pushed = Arc::new(AtomicU64::new(0));
+    let mut cleared_ycbcr_pushed = 0u64;
+    let mut had_preview = true;
+    let preview_pushed = Arc::new(AtomicU64::new(0));
+    let mut cleared_preview_pushed = 0u64;
+    let mut next_n = first;
+    loop {
+        let n = next_n;
+        next_n += 1;
         let tick = epoch.add_ticks(n, fps);
         clock.sleep_until(platform, tick + frame);
         if stop.load(Ordering::SeqCst) || inner.stopping.load(Ordering::SeqCst) {
@@ -4987,6 +5360,9 @@ fn run_program<P: Platform>(
                     compositor = replacement;
                     version = 0;
                     warned = false;
+                    had_program = true;
+                    had_ycbcr = true;
+                    had_preview = true;
                     inner.event(EngineEvent::Warning(format!(
                         "the {canvas:?} GPU device was lost; its compositor was recreated"
                     )));
@@ -5015,8 +5391,6 @@ fn run_program<P: Platform>(
             !output.scenes.broken(),
             "the canvas scene worker has broken state"
         );
-        // What this tick costs the thread, if it gives the program a frame.
-        let cpu = platform.thread_cpu_time();
         let mut gave = None;
         let now = platform.now();
         let elapsed = now.saturating_since(window.0);
@@ -5048,6 +5422,11 @@ fn run_program<P: Platform>(
         };
         let now = platform.now();
         program_rates.ask(output.control.take_program_wanted(), fps, now);
+        rgb_rates.ask(
+            output.program_rgb_wanted.swap(0, Ordering::SeqCst),
+            fps,
+            now,
+        );
         preview_rates.ask(output.preview_wanted.swap(0, Ordering::SeqCst), fps, now);
         protected_program_rates.ask(
             output.protected_program_wanted.swap(0, Ordering::Relaxed),
@@ -5060,23 +5439,30 @@ fn run_program<P: Platform>(
             now,
         );
         let outputs = !output.program_video.is_empty();
-        compositor.protect_inputs(output.program_video.has_recording());
-        let monitor_requested = program_rates.any(now);
-        let monitored = monitor_requested && !crate::governor::previews_paused();
-        let preview_wanted = (preview_rates.any(now) && !crate::governor::previews_paused())
-            || camera_preview_rates.any(now);
-        let obsolete = if platform.prefers_deadline_timer() {
+        compositor.protect_inputs(outputs);
+        let paused = crate::governor::previews_paused();
+        let ycbcr_requested = program_rates.any(now);
+        let rgb_requested = rgb_rates.any(now);
+        let monitor_requested = ycbcr_requested || rgb_requested;
+        let monitored = monitor_requested && !paused;
+        let protected_wanted = protected_program_rates.any(now);
+        let preview_wanted = (preview_rates.any(now) && !paused) || camera_preview_rates.any(now);
+        let tight = platform.tight_obsolete_deadline();
+        let obsolete = if tight {
             now >= epoch.add_ticks(n + 1, fps) + frame
         } else {
             now > tick + 3 * frame
         };
         if obsolete {
+            let resume_n = next_live_tick(epoch, n, fps, frame, now, tight);
+            let skipped = resume_n - n;
             if outputs || monitored {
-                output.frames_missed.fetch_add(1, Ordering::Relaxed);
+                output.frames_missed.fetch_add(skipped, Ordering::Relaxed);
                 if outputs {
-                    crate::governor::program_missed(canvas, 1);
+                    crate::governor::program_missed(canvas, skipped);
                 }
             }
+            next_n = resume_n;
             continue;
         }
         // Read as the frame is drawn, not by its time: a tick from before
@@ -5099,28 +5485,57 @@ fn run_program<P: Platform>(
             (Some(compositor.covered()), None)
         } else {
             // A frame on, so a stinger's video can start a frame early.
-            (control.on_air(tick), control.on_air(tick + frame))
+            control.on_air_pair(tick, tick + frame)
         };
         if compositor.visible(on_air.as_ref(), ahead.as_ref(), tick, &mut on_air_sources) {
             inner
                 .timeline
                 .set_on_air(canvas, on_air_sources.iter().map(|id| &**id), tick);
         }
-        let monitor_due = program_rates.draws_preview(n, fps)
-            || (covered && monitor_requested && !output.program.current());
-        if outputs || monitor_due || protected_program_rates.draws(n, fps) {
+        let program_has_frame =
+            (covered || ycbcr_requested || protected_wanted) && output.program.has_frame();
+        let demand = program_demand(ProgramDemandInput {
+            ycbcr_platform,
+            outputs,
+            paused,
+            covered,
+            ycbcr_requested,
+            ycbcr_grid_due: program_rates.draws_preview(n, fps),
+            rgb_requested,
+            rgb_grid_due: rgb_rates.draws_preview(n, fps),
+            protected_wanted,
+            protected_due: protected_program_rates.draws(n, fps),
+            program_has_frame,
+            program_current: covered && program_has_frame && output.program.current(),
+            program_rgb_current: covered
+                && output.program_rgb.has_frame()
+                && output.program_rgb.current(),
+        });
+        let draw_program = demand.draw;
+        let need_ycbcr = demand.need_ycbcr;
+        let need_rgb = demand.need_rgb;
+        let cpu = draw_program.then(|| platform.thread_cpu_time()).flatten();
+        if draw_program {
+            had_program = true;
+            if need_ycbcr {
+                had_ycbcr = true;
+            }
             let draw_started = std::time::Instant::now();
-            match compositor.draw(
-                Feed::Program,
+            match compositor.draw_program(
                 on_air.as_ref(),
                 tick,
                 tick + frame / 2,
-                monitored,
+                DrawOutputs {
+                    rgb: need_rgb,
+                    ycbcr: need_ycbcr,
+                    ten_bit: need_ycbcr && output.ten_bit_recordings.load(Ordering::Acquire) > 0,
+                },
             ) {
                 Ok(Some((image, reused))) => {
                     gave = Some((reused, compositor.draws(), compositor.animated()));
                     let zoomed = compositor.zoomed(on_air.as_ref());
                     let inner = inner.clone();
+                    let ycbcr_pushed = ycbcr_pushed.clone();
                     let scene = on_air
                         .as_ref()
                         .filter(|on_air| on_air.from.is_none() && !on_air.scene.is_empty())
@@ -5135,36 +5550,42 @@ fn run_program<P: Platform>(
                         frame_stream::drawn(&output.zoomed[0], tick, zoomed);
                         let feeds = inner.feeds(canvas);
                         if let Some(scene) = scene {
-                            feeds.publish(
-                                &scene,
-                                version,
-                                rgb.as_ref().unwrap_or(&image).clone(),
-                                tick,
-                                Some(Feed::Program),
-                                reused,
-                                P::retain_frame,
-                            );
+                            if let Some(published) = rgb.as_ref().or(image.as_ref()) {
+                                feeds.publish(
+                                    &scene,
+                                    version,
+                                    published.clone(),
+                                    tick,
+                                    Some(Feed::Program),
+                                    reused,
+                                    P::retain_frame,
+                                );
+                            }
                         } else {
                             feeds.clear_reuse(Feed::Program);
                         }
-                        if let Some(rgb) = rgb
+                        if need_rgb
+                            && let Some(rgb) = rgb
                             && (!reused
                                 || !output.program_rgb.has_frame()
                                 || !output.program_rgb.current())
                         {
                             output.program_rgb.push_program(rgb, tick, cover_times);
                         }
-                        output
-                            .program
-                            .push_program(image.clone(), tick, cover_times);
-                        output.program_video.video_retained(
-                            &image,
-                            tick,
-                            Some(canvas),
-                            cover_times,
-                            P::retain_frame,
-                        );
-                        output.frames_drawn.fetch_add(1, Ordering::Relaxed);
+                        if let Some(image) = image.filter(|_| need_ycbcr) {
+                            output
+                                .program
+                                .push_program(image.clone(), tick, cover_times);
+                            output.program_video.video_retained(
+                                &image,
+                                tick,
+                                Some(canvas),
+                                cover_times,
+                                P::retain_frame,
+                            );
+                            ycbcr_pushed.fetch_add(1, Ordering::Release);
+                        }
+                        output.frames_drawn.fetch_add(1, Ordering::Release);
                         if covered {
                             output.cover_shown.fetch_max(cover_times, Ordering::SeqCst);
                         }
@@ -5198,17 +5619,32 @@ fn run_program<P: Platform>(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .draw_wall(draw_started.elapsed());
-        } else if !monitored
-            && !outputs
-            && !protected_program_rates.any(now)
-            && !(covered && monitor_requested)
-        {
-            // Nothing wants the program: let its canvas go back to the pool.
-            output.program.clear();
-            output.program_rgb.clear();
-            let feeds = inner.feeds(canvas);
-            feeds.clear_reuse(Feed::Program);
-            compositor.forget(Feed::Program);
+        } else if !monitored && !outputs && !protected_wanted && !(covered && monitor_requested) {
+            let drawn = output.frames_drawn.load(Ordering::Acquire);
+            let pushed = ycbcr_pushed.load(Ordering::Acquire);
+            if had_program || drawn != cleared_program_drawn {
+                // Nothing wants the program: let its canvas go back to the pool.
+                output.program.clear();
+                output.program_rgb.clear();
+                let feeds = inner.feeds(canvas);
+                feeds.clear_reuse(Feed::Program);
+                compositor.forget(Feed::Program);
+                cleared_program_drawn = drawn;
+                cleared_ycbcr_pushed = pushed;
+                had_program = false;
+                had_ycbcr = false;
+            }
+        }
+        if !demand.ycbcr_wanted {
+            let pushed = ycbcr_pushed.load(Ordering::Acquire);
+            if had_ycbcr || pushed != cleared_ycbcr_pushed {
+                // Drop stale Y'CbCr frames so the next reader waits for a
+                // fresh conversion instead of reading an old picture.
+                output.program.clear();
+                compositor.forget_ycbcr();
+                cleared_ycbcr_pushed = pushed;
+                had_ycbcr = false;
+            }
         }
         let scene = preview_wanted
             .then(|| output.preview_scene.lock().clone())
@@ -5229,6 +5665,7 @@ fn run_program<P: Platform>(
             Some(scene)
                 if preview_rates.draws_preview(n, fps) || camera_preview_rates.draws(n, fps) =>
             {
+                had_preview = true;
                 compositor.protect_inputs(false);
                 let staged = OnAir { scene, from: None };
                 if let Ok(Some((image, reused))) =
@@ -5237,6 +5674,7 @@ fn run_program<P: Platform>(
                     let slot = output.preview.clone();
                     let slot_rgb = output.preview_rgb.clone();
                     let zoomed = (output.zoomed[1].clone(), compositor.zoomed(Some(&staged)));
+                    let pushed = preview_pushed.clone();
                     let inner = inner.clone();
                     image.then(move |(rgb, _), _| {
                         frame_stream::drawn(&zoomed.0, tick, zoomed.1);
@@ -5254,20 +5692,26 @@ fn run_program<P: Platform>(
                             slot_rgb.push(rgb.clone(), tick);
                         }
                         slot.push(rgb, tick);
+                        pushed.fetch_add(1, Ordering::Release);
                     });
                 }
             }
             Some(_) => {}
             None => {
-                output.preview.clear();
-                output.preview_rgb.clear();
-                let feeds = inner.feeds(canvas);
-                feeds.clear_reuse(Feed::Preview);
-                compositor.forget(Feed::Preview);
+                let pushed = preview_pushed.load(Ordering::Acquire);
+                if had_preview || pushed != cleared_preview_pushed {
+                    output.preview.clear();
+                    output.preview_rgb.clear();
+                    let feeds = inner.feeds(canvas);
+                    feeds.clear_reuse(Feed::Preview);
+                    compositor.forget(Feed::Preview);
+                    cleared_preview_pushed = pushed;
+                    had_preview = false;
+                }
             }
         }
-        if let (Some((reused, draws, animated)), Some(from), Some(to)) =
-            (gave, cpu, platform.thread_cpu_time())
+        if let (Some((reused, draws, animated)), Some(from)) = (gave, cpu)
+            && let Some(to) = platform.thread_cpu_time()
         {
             let spent = to.saturating_sub(from);
             output
@@ -5307,6 +5751,84 @@ fn program_errors<P: Platform>(
                 canvas.program()
             ));
         }
+    }
+}
+
+/// Which outputs one `run_program` tick must draw and retain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProgramDemand {
+    draw: bool,
+    need_ycbcr: bool,
+    need_rgb: bool,
+    /// Whether any consumer still wants `output.program` kept populated,
+    /// including on off-grid ticks of a lower-rate Y'CbCr monitor.
+    ycbcr_wanted: bool,
+}
+
+/// Per-tick demand inputs for [`program_demand`].
+#[derive(Debug, Clone, Copy, Default)]
+struct ProgramDemandInput {
+    ycbcr_platform: bool,
+    outputs: bool,
+    paused: bool,
+    covered: bool,
+    ycbcr_requested: bool,
+    ycbcr_grid_due: bool,
+    rgb_requested: bool,
+    rgb_grid_due: bool,
+    protected_wanted: bool,
+    protected_due: bool,
+    program_has_frame: bool,
+    program_current: bool,
+    program_rgb_current: bool,
+}
+
+fn program_demand(input: ProgramDemandInput) -> ProgramDemand {
+    let rgb_monitored = input.rgb_requested && !input.paused;
+    if !input.ycbcr_platform {
+        let monitor_requested = input.ycbcr_requested || input.rgb_requested;
+        let monitored = monitor_requested && !input.paused;
+        let cover_due = input.covered
+            && ((monitor_requested && !input.program_current)
+                || (rgb_monitored && !input.program_rgb_current));
+        let draw = input.outputs
+            || input.ycbcr_grid_due
+            || input.rgb_grid_due
+            || cover_due
+            || input.protected_due;
+        let ycbcr_wanted =
+            draw || monitored || input.protected_wanted || (input.covered && monitor_requested);
+        return ProgramDemand {
+            draw,
+            need_ycbcr: draw,
+            need_rgb: monitored || input.rgb_grid_due,
+            ycbcr_wanted,
+        };
+    }
+    let ycbcr_monitored = input.ycbcr_requested && !input.paused;
+    let paused_cover = input.covered && input.paused && input.rgb_requested;
+    let ycbcr_cover_due =
+        input.covered && (input.ycbcr_requested || paused_cover) && !input.program_current;
+    let rgb_cover_due = input.covered && rgb_monitored && !input.program_rgb_current;
+    let ycbcr_due = input.ycbcr_grid_due || ycbcr_cover_due;
+    let rgb_due = input.rgb_grid_due || rgb_cover_due;
+    // When an RGB tick is already drawing and a newly attached Y'CbCr reader
+    // has no frame yet, convert right away instead of waiting for its grid.
+    let ycbcr_first =
+        rgb_due && (ycbcr_monitored || input.protected_wanted) && !input.program_has_frame;
+    let need_ycbcr = input.outputs || ycbcr_due || input.protected_due || ycbcr_first;
+    let need_rgb = rgb_monitored || rgb_due;
+    let draw = need_ycbcr || rgb_due;
+    let ycbcr_wanted = need_ycbcr
+        || ycbcr_monitored
+        || (input.covered && input.ycbcr_requested)
+        || input.protected_wanted
+        || paused_cover;
+    ProgramDemand {
+        draw,
+        need_ycbcr,
+        need_rgb,
+        ycbcr_wanted,
     }
 }
 
@@ -5444,10 +5966,16 @@ fn housekeeping<P: Platform>(inner: &Arc<Inner<P>>) {
                         None => periodic,
                     }
             });
-            if failed {
+            let dead_mixer = periodic
+                && !inner.emergency.load(Ordering::SeqCst)
+                && state
+                    .mixers
+                    .values()
+                    .any(|m| m.thread.as_ref().is_none_or(JoinHandle::is_finished));
+            if failed || dead_mixer {
                 let mut wanted = inner.wanted.lock();
-                if wanted.is_none() {
-                    *wanted = Some(state.setup.clone());
+                if !*wanted {
+                    *wanted = true;
                     inner.wake.notify_all();
                 }
             }
@@ -5474,14 +6002,19 @@ fn housekeeping<P: Platform>(inner: &Arc<Inner<P>>) {
                 if let Some(audio) = &mut live.audio {
                     // File packets can span several housekeeping intervals.
                     // Only new samples count toward silence and Mic watch.
-                    let mut meter = audio.meter.lock();
-                    let measured = meter.level.take();
-                    if live.run == SourceRun::Running {
-                        mic_frames.extend(meter.frames.drain(..).map(|frame| (id.clone(), frame)));
-                    } else {
-                        meter.frames.clear();
-                    }
-                    drop(meter);
+                    let (measured, drained) = {
+                        let mut meter = audio.meter.lock();
+                        let measured = meter.level.take();
+                        let drained: Vec<_> =
+                            if live.run == SourceRun::Running && !meter.frames.is_empty() {
+                                meter.frames.drain(..).collect()
+                            } else {
+                                meter.frames.clear();
+                                Vec::new()
+                            };
+                        (measured, drained)
+                    };
+                    mic_frames.extend(drained.into_iter().map(|frame| (id.clone(), frame)));
                     if live.run != SourceRun::Running {
                         audio.last_level = None;
                         audio.silent_frames = 0;
@@ -5582,6 +6115,7 @@ fn housekeeping<P: Platform>(inner: &Arc<Inner<P>>) {
                         }
                     }
                     live.run = SourceRun::Failed;
+                    live.desktop_mode = None;
                     live.retry_after = Some(now + RETRY_INTERVAL);
                     // A chat says itself what is wrong with its channel.
                     let chat = setup
@@ -5684,7 +6218,7 @@ fn housekeeping<P: Platform>(inner: &Arc<Inner<P>>) {
                 }
             }
             if wake_reconcile {
-                *inner.wanted.lock() = Some(setup);
+                *inner.wanted.lock() = true;
                 inner.wake.notify_all();
             }
             // Like the reader meters, the stereo meter is a leaf lock.
@@ -5712,7 +6246,10 @@ fn housekeeping<P: Platform>(inner: &Arc<Inner<P>>) {
             }
         }
         {
-            let mut wait = inner.wait_state.lock();
+            let mut wait = inner
+                .wait_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             wait.levels_gen += 1;
             if !events.is_empty() {
                 wait.source_events += 1;
@@ -5741,6 +6278,9 @@ struct IsoRunner<P: Platform> {
     /// Its files' encoders take only Y'CbCr (H.264, HEVC on a platform
     /// whose encoders want Y'CbCr).
     ycbcr_only: bool,
+    /// Its file's encoder is 10-bit (HEVC Main 10 or ProRes), so a GPU stage
+    /// emits 10-bit Y'CbCr (`x420` / P010) when supported.
+    ten_bit: bool,
     /// Every source's filters, if the files record this one filtered.
     filters: Option<SourceFilters>,
     /// When the engine's clock started: mask animations on `clock` run
@@ -5769,7 +6309,7 @@ struct IsoOutput<F> {
 
 /// The GPU the recording's ISO files filter and convert frames with, one
 /// for all of them, opened when the first one needs it.
-type IsoGpu = Mutex<Option<Gpu>>;
+type IsoGpu = Lock<Option<Gpu>>;
 
 impl<P: Platform> IsoRunner<P> {
     /// Whether `image` must go through the stage before the files take it.
@@ -5797,15 +6337,27 @@ impl<P: Platform> IsoRunner<P> {
                     None => gpu.insert(Gpu::for_platform(platform)?).clone(),
                 }
             };
-            let stage = IsoFrames::new(
-                platform,
-                gpu,
-                &self.id,
-                self.size,
-                self.filters.clone(),
-                self.epoch,
-                isocast_protocol::ScaleFilter::Bilinear,
-            )
+            let stage = if self.ten_bit {
+                IsoFrames::new_ten_bit(
+                    platform,
+                    gpu,
+                    &self.id,
+                    self.size,
+                    self.filters.clone(),
+                    self.epoch,
+                    isocast_protocol::ScaleFilter::Bilinear,
+                )
+            } else {
+                IsoFrames::new(
+                    platform,
+                    gpu,
+                    &self.id,
+                    self.size,
+                    self.filters.clone(),
+                    self.epoch,
+                    isocast_protocol::ScaleFilter::Bilinear,
+                )
+            }
             .with_context(|| format!("could not prepare {:?}'s frames for its file", self.id))?;
             self.stage = Some(Box::new(stage));
             isocast_diagnostics::diagnostic!("debug"; "{}: opened ISO GPU stage", self.id);
@@ -5882,7 +6434,10 @@ fn run_iso<P: Platform>(
     let governor_pin = crate::governor::iso_pin(&runner.id);
     let mut retry_gpu = std::time::Instant::now();
     let mut missing_screen = None;
-    for n in 0.. {
+    let mut next_n = 0u64;
+    loop {
+        let n = next_n;
+        next_n += 1;
         let tick = epoch.add_ticks(n, fps);
         // Frames up to half a frame after the tick are nearest to it; wait
         // another half frame for them to arrive.
@@ -5961,7 +6516,8 @@ fn run_iso<P: Platform>(
             );
         }
         let now = platform.now();
-        let obsolete = if platform.prefers_deadline_timer() {
+        let tight = platform.tight_obsolete_deadline();
+        let obsolete = if tight {
             now >= epoch.add_ticks(n + 1, fps) + frame
         } else {
             now > tick + 3 * frame
@@ -5985,12 +6541,43 @@ fn run_iso<P: Platform>(
                     }
                 }
             }
+            if obsolete {
+                next_n = next_live_tick(epoch, n, fps, frame, now, tight);
+                if epoch.add_ticks(next_n, fps) >= shared.end() {
+                    break;
+                }
+            }
             continue;
         };
         if obsolete {
+            next_n = next_live_tick(epoch, n, fps, frame, now, tight);
+            if epoch.add_ticks(next_n, fps) >= shared.end() {
+                break;
+            }
             continue;
         }
-        let Some(image) = P::retain_frame(&image, crate::FrameUse::Recording) else {
+        // Drop the outer Production lease right after retaining for recording
+        // so it is not held across `prepare` or `Packet::Skipped` delivery.
+        let retained = P::retain_frame(&image, crate::FrameUse::Recording);
+        drop(image);
+        let Some(image) = retained else {
+            // Keep the writer's queue and pending-video drain moving when the
+            // recording frame budget is temporarily full, ordered after any
+            // earlier GPU conversion on this ISO clock.
+            let outputs: Vec<_> = runner
+                .outputs
+                .iter()
+                .map(|output| (output.tx.clone(), output.wanted.clone()))
+                .collect();
+            let send = move || {
+                for (output, wanted) in outputs {
+                    wanted.deliver(&output, Packet::Skipped { pts: tick }, tick);
+                }
+            };
+            match &last_gpu {
+                Some(done) => done.then(move |_| send()),
+                None => send(),
+            }
             continue;
         };
         if missing_screen.take().is_some() {
@@ -6107,6 +6694,32 @@ fn run_iso<P: Platform>(
         done.wait()?;
     }
     Ok(())
+}
+
+/// Whether `encoder` writes 10-bit video (HEVC Main 10 or any ProRes variant),
+/// so Y'CbCr GPU stages should emit 10-bit `x420` / P010 when supported.
+fn encoder_is_ten_bit(encoder: &isocast_protocol::Encoder) -> bool {
+    match encoder.codec {
+        Codec::H264 => false,
+        Codec::Hevc => encoder.effective_bit_depth() == 10,
+        Codec::Prores422Proxy
+        | Codec::Prores422Lt
+        | Codec::Prores422
+        | Codec::Prores422Hq
+        | Codec::Prores4444 => true,
+    }
+}
+
+/// Releases a recording's 10-bit program-output requests when it ends,
+/// however it ends (declared before [`Unroute`] so routes detach first).
+struct ClearTenBit(Vec<Arc<AtomicU32>>);
+
+impl Drop for ClearTenBit {
+    fn drop(&mut self) {
+        for count in self.0.drain(..) {
+            count.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 }
 
 /// Removes a recording's routes when it ends, however it ends.
@@ -6246,11 +6859,31 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
     }
     let project = isocast_protocol::project::read(&folder);
     #[cfg(not(windows))]
-    let _folder_lock = FolderLock::hold(&folder);
+    let folder_lock = std::sync::Mutex::new(FolderLock::hold(&folder));
     #[cfg(windows)]
     let folder_lock = FolderLock::hold(&folder)?;
-    // Every checkpoint uses the original Windows folder object even if the
-    // path or a parent junction is renamed meanwhile. Unix stays unchanged.
+    // Every checkpoint uses the pinned folder object even if the path or a
+    // parent directory is renamed meanwhile.
+    #[cfg(not(windows))]
+    let write_manifest_locked = |path: &Path, manifest: &SessionManifest, durable: bool| {
+        let mut guard = folder_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(FolderLock::is_unlinked)
+            && let Some(reopened) = FolderLock::reopen(&folder)
+        {
+            *guard = Some(reopened);
+        }
+        match guard.as_ref() {
+            Some(lock) => lock.write(path, manifest, durable),
+            None if durable => super::write_manifest_durable(path, manifest),
+            None => super::write_manifest(path, manifest),
+        }
+    };
+    #[cfg(not(windows))]
+    let write_manifest =
+        |path: &Path, manifest: &SessionManifest| write_manifest_locked(path, manifest, false);
+    #[cfg(not(windows))]
+    let write_manifest_durable =
+        |path: &Path, manifest: &SessionManifest| write_manifest_locked(path, manifest, true);
     #[cfg(windows)]
     let write_manifest =
         |path: &Path, manifest: &SessionManifest| folder_lock.write(path, manifest, false);
@@ -6261,14 +6894,14 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
     let finish_manifest =
         |path: &Path, manifest: &SessionManifest| folder_lock.finish(path, manifest, control);
     #[cfg(not(windows))]
-    let finish_manifest = write_manifest;
+    let finish_manifest = &write_manifest_durable;
     #[cfg(windows)]
     let publish_final = |path: &Path, manifest: &SessionManifest| {
         folder_lock.save_final(path, manifest)?;
         folder_lock.write(path, manifest, false)
     };
     #[cfg(not(windows))]
-    let publish_final = write_manifest;
+    let publish_final = &write_manifest_durable;
 
     // The files need the capture. A chat can supply its empty picture
     // before Twitch answers; a missing device or permission still fails.
@@ -6291,7 +6924,23 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
         .fold(SOURCE_WAIT, std::cmp::max);
     let waiting_since = platform.now();
     loop {
+        if options.stop.load(Ordering::SeqCst) {
+            bail!("the recording was stopped before it started, so nothing was recorded");
+        }
         let state = inner.state.read();
+        if !std::ptr::eq(&*state.setup, setup) {
+            for id in &required {
+                if state.setup.source(id).is_none()
+                    || definition_of(&inner.platform, &state.setup, id)
+                        != definition_of(&inner.platform, setup, id)
+                {
+                    bail!(
+                        "source {id:?} changed or was removed while the recording was starting; \
+                         start the recording again"
+                    );
+                }
+            }
+        }
         // A source the setup just changed (another device, say) is still
         // the old one until it reopens: wait for it, or the recording would
         // keep the old one to the end.
@@ -6472,6 +7121,19 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
         }
         // Keep the recorded sources as they are until the recording ends.
         if iso_enabled {
+            for id in &iso.sources {
+                match formats.video.get(id) {
+                    Some(&(_, _, fps)) if fps > 0 => {}
+                    Some(_) => bail!(
+                        "recording.iso.sources: source {id:?} reported 0 fps; set a positive \
+                         frame rate or remove it from recording.iso.sources"
+                    ),
+                    None => bail!(
+                        "recording.iso.sources: source {id:?} has no video track (or stopped \
+                         before recording began); remove it from recording.iso.sources"
+                    ),
+                }
+            }
             state
                 .pins
                 .extend(iso.sources.iter().chain(iso.listed_audio()).cloned());
@@ -6507,25 +7169,49 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
     let volume = platform
         .volume(&folder)
         .with_context(|| format!("could not check the disk holding {}", folder.display()))?;
+    let initial_dev = space::device(&folder);
     let free = volume.free_bytes;
     let planned = options
         .duration
         .map_or(space::MIN_OPEN_ENDED_SECONDS, |d| d.as_secs_f64());
     let reserve = (setup.recording.keep_free_gb * 1e9) as u64;
-    let needed = rate * planned + reserve as f64;
+    let stop_below = reserve.max((rate * MIN_FREE_SECONDS).max(MIN_FREE_BYTES) as u64);
+    let probe_needed = reserve.saturating_add(space::SPEED_TEST_BYTES as u64);
+    let record_needed = rate * planned + stop_below as f64;
+    let needed = record_needed.max(probe_needed as f64);
     if (free as f64) < needed {
-        let kept = format!(
-            "{} kept free (recording.keep_free_gb = {})",
-            space::human(reserve as f64),
-            setup.recording.keep_free_gb
-        );
-        if free <= reserve {
+        let kept = if stop_below > reserve {
+            format!(
+                "{} kept free to finish cleanly (recording.keep_free_gb = {})",
+                space::human(stop_below as f64),
+                setup.recording.keep_free_gb
+            )
+        } else {
+            format!(
+                "{} kept free (recording.keep_free_gb = {})",
+                space::human(reserve as f64),
+                setup.recording.keep_free_gb
+            )
+        };
+        if free <= stop_below {
             bail!(
                 "not enough free space in {}: {} free, less than the {kept}; free some \
                  space, record somewhere else with --folder, or lower recording.keep_free_gb \
                  (in GB, 0 or more)",
                 folder.display(),
                 space::human(free as f64),
+            );
+        }
+        if (free as f64) >= record_needed {
+            bail!(
+                "not enough free space in {}: {} free, but the disk speed test needs {} plus \
+                 {} kept free (recording.keep_free_gb = {}); free some space, record somewhere \
+                 else with --folder, or lower recording.keep_free_gb (in GB, 0 or more)",
+                folder.display(),
+                space::human(free as f64),
+                space::human(space::SPEED_TEST_BYTES as f64),
+                space::human(reserve as f64),
+                setup.recording.keep_free_gb,
             );
         }
         let length = match planned < 120.0 {
@@ -6563,10 +7249,17 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             volume.file_system
         ));
     }
-    let speed = write_speed(inner, &folder)?;
+    let speed_key = SpeedKey::of(&folder);
+    let speed = match write_speed(inner, &folder, Some(&options.stop)) {
+        Ok(speed) => speed,
+        Err(_) if options.stop.load(Ordering::SeqCst) => {
+            bail!("the recording was stopped before it started, so nothing was recorded");
+        }
+        Err(err) => return Err(err),
+    };
     if speed < rate {
         // One slow test (the disk was busy) mustn't refuse the next start.
-        inner.speeds.lock().remove(&folder);
+        inner.speeds.lock().remove(&speed_key);
         bail!(
             "{} is too slow for this recording: it took {}/s in a test, but the files may \
              need up to {}/s at their highest likely data rate; if the disk was busy, try \
@@ -6594,37 +7287,48 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
     // VideoToolbox places sessions on their first picture. Reserve the shared
     // stream/replay encoder before starting the recording writers, even when
     // the live output will only join later (#68). No output configured: no cost.
-    let _warm = if setup.stream.is_some() || !setup.recording.replay.is_default() {
-        let spec =
-            crate::replay::encoder_spec(engine, &setup.recording.replay, setup.stream.as_ref());
-        match inner.main.encoders.warm(engine, &spec, &options.stop) {
-            Ok(subscription) => Some(subscription),
-            Err(error) => {
-                // A missing optional H.264 encoder must not prevent an otherwise
-                // valid recording (for example ProRes on a hosted Mac).
-                warnings.push(format!(
-                    "could not prepare the live encoder before recording: {error:#}"
-                ));
-                None
+    let mut warm_encoders = if platform.prewarms_live_encoders() {
+        let warm = if !options.stop.load(Ordering::SeqCst)
+            && (setup.stream.is_some() || !setup.recording.replay.is_default())
+        {
+            let spec =
+                crate::replay::encoder_spec(engine, &setup.recording.replay, setup.stream.as_ref());
+            match inner.main.encoders.warm(engine, &spec, &options.stop) {
+                Ok(subscription) => Some(subscription),
+                Err(error) => {
+                    // A missing optional H.264 encoder must not prevent an otherwise
+                    // valid recording (for example ProRes on a hosted Mac).
+                    warnings.push(format!(
+                        "could not prepare the live encoder before recording: {error:#}"
+                    ));
+                    None
+                }
             }
-        }
-    } else {
-        None
-    };
-    // Stream destinations with their own bitrate or size have encoders of
-    // their own (#73): place those too, so one starting mid-recording
-    // joins a placed session rather than stalling the writers.
-    let _warm_destinations =
-        crate::stream::warm_destinations(engine, setup, &options.stop, &mut warnings);
-    let _warm_vertical = crate::stream::warm_vertical(engine, setup, &options.stop, &mut warnings);
-    // Every other canvas's replay may join later too (#68, #84), including
-    // with its default settings and no stream. Place each before the
-    // writers; a stream of the same format shares that session, not a
-    // second encoder.
-    let _warm_canvas_replays: Vec<_> = setup
-        .extra_canvas_ids()
-        .into_iter()
-        .filter_map(|canvas| {
+        } else {
+            None
+        };
+        // Stream destinations with their own bitrate or size have encoders of
+        // their own (#73): place those too, so one starting mid-recording
+        // joins a placed session rather than stalling the writers.
+        let warm_destinations = if options.stop.load(Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            crate::stream::warm_destinations(engine, setup, &options.stop, &mut warnings)
+        };
+        let warm_vertical = if options.stop.load(Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            crate::stream::warm_vertical(engine, setup, &options.stop, &mut warnings)
+        };
+        // Every other canvas's replay may join later too (#68, #84), including
+        // with its default settings and no stream. Place each before the
+        // writers; a stream of the same format shares that session, not a
+        // second encoder.
+        let mut warm_canvas_replays = Vec::new();
+        for canvas in setup.extra_canvas_ids() {
+            if options.stop.load(Ordering::SeqCst) {
+                break;
+            }
             let result = (|| {
                 let spec = crate::replay::canvas_encoder_spec(
                     engine,
@@ -6637,23 +7341,17 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                     .warm_canvas(engine, canvas, &spec, &options.stop)
             })();
             match result {
-                Ok(subscription) => Some(subscription),
-                Err(error) => {
-                    warnings.push(format!(
-                        "could not prepare the {} replay encoder before recording: {error:#}",
-                        canvas_words(canvas)
-                    ));
-                    None
-                }
+                Ok(subscription) => warm_canvas_replays.push(subscription),
+                Err(error) => warnings.push(format!(
+                    "could not prepare the {} replay encoder before recording: {error:#}",
+                    canvas_words(canvas)
+                )),
             }
-        })
-        .collect();
-    let mut warm_encoders = Some((
-        _warm,
-        _warm_destinations,
-        _warm_vertical,
-        _warm_canvas_replays,
-    ));
+        }
+        Some((warm, warm_destinations, warm_vertical, warm_canvas_replays))
+    } else {
+        None
+    };
     if options.stop.load(Ordering::SeqCst) {
         bail!("the recording was stopped before it started, so nothing was recorded");
     }
@@ -6666,6 +7364,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
     // source's frames come in, so those sources' first frames decide their
     // stage before the writers open.
     let raw_inputs = platform.encoder_frame_format() == crate::EncoderFrameFormat::Bgra;
+    let iso_wait_started = std::time::Instant::now();
     let mut runners: BTreeMap<String, IsoRunner<P>> = BTreeMap::new();
     for plan in plans.iter().filter(|plan| !is_program(plan)) {
         let id = plan.source.as_str();
@@ -6683,6 +7382,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             size: (width, height),
             fps,
             ycbcr_only,
+            ten_bit: encoder_is_ten_bit(&plan.spec.video.encoder),
             filters: filtered.contains(&id).then(|| control.filters.clone()),
             epoch: inner.epoch().expect("the engine clock has started"),
             stage: None,
@@ -6695,7 +7395,17 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
         };
         let newest = match raw_inputs && runner.filters.is_none() {
             true => {
-                match wait_for_first_picture(&runner.slot, FIRST_FRAME_TIMEOUT, &options.stop) {
+                let limit = if setup
+                    .source(id)
+                    .is_some_and(|s| matches!(s.kind, SourceKind::Browser(_) | SourceKind::Chat(_)))
+                {
+                    Duration::from_secs(10)
+                } else {
+                    FIRST_FRAME_TIMEOUT
+                };
+                let left =
+                    (iso_wait_started + limit).saturating_duration_since(std::time::Instant::now());
+                match wait_for_first_picture(&runner.slot, left, &options.stop) {
                     Ok((frame, _)) => Some(frame),
                     Err(NoPicture::Stopped) => {
                         bail!(
@@ -6709,7 +7419,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                         "recording.iso.sources: {id:?} has no input picture yet (waited {} s after \
                          it opened). Check that it shows a picture in a preview, or set its \
                          fps (for example 30) in its source settings.",
-                        FIRST_FRAME_TIMEOUT.as_secs()
+                        limit.as_secs()
                     ),
                 }
             }
@@ -6747,18 +7457,35 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             extra_output(&plan.source).expect("recorded canvas output")
         }
     };
+    // Request 10-bit Y'CbCr before warm-up so the 10-bit pool and lazy
+    // `ToYCbCr` pipelines are ready before the recording epoch.
+    let ycbcr_platform = platform.encoder_frame_format() == crate::EncoderFrameFormat::Ycbcr;
+    let mut ten_bit_guard = ClearTenBit(Vec::new());
+    let mut switched_ten_bit: Vec<String> = Vec::new();
     // Every program starts drawing at once, so several idle canvases warm
     // together within the one bound rather than one after another.
     for plan in plans.iter().filter(|plan| is_program(plan)) {
-        program_output(plan)
+        let output = program_output(plan);
+        if ycbcr_platform && encoder_is_ten_bit(&plan.spec.video.encoder) {
+            if output.ten_bit_recordings.fetch_add(1, Ordering::AcqRel) == 0 {
+                switched_ten_bit.push(plan.source.clone());
+            }
+            ten_bit_guard.0.push(output.ten_bit_recordings.clone());
+        }
+        output
             .protected_program_wanted
             .fetch_max(plan.spec.video.fps, Ordering::Relaxed);
     }
     for plan in plans.iter().filter(|plan| is_program(plan)) {
         // A picture from the last two ticks shows a program already drawing
         // (a preview or monitor watching): no wait. Ticks publish a frame
-        // after they're due, so an idle canvas still has to draw one.
-        let since = platform.now() - Duration::from_secs(2) / plan.spec.video.fps;
+        // after they're due, so an idle canvas (or one switching to 10-bit)
+        // still has to draw one.
+        let since = if switched_ten_bit.contains(&plan.source) {
+            platform.now()
+        } else {
+            platform.now() - Duration::from_secs(2) / plan.spec.video.fps
+        };
         let deadline = if required {
             std::time::Instant::now() + FIRST_FRAME_TIMEOUT
         } else {
@@ -6806,6 +7533,10 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
         );
     }
     let (writers, admission_notes) = create_writers(platform, plans, &writer_inputs)?;
+    if options.stop.load(Ordering::SeqCst) {
+        writers.into_iter().for_each(FileWriter::cancel);
+        bail!("the recording was stopped before it started, so nothing was recorded");
+    }
 
     // Keep the short epoch -> manifest -> spawn handoff ahead of default-QoS
     // load so writer and ISO threads are running before `START_DELAY` elapses;
@@ -6822,10 +7553,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
         (after.ticks_since(engine_epoch, fps).max(0) + 1) as u64,
         fps,
     );
-    let shared = Arc::new(Shared {
-        epoch,
-        end: AtomicI64::new(i64::MAX),
-    });
+    let shared = Arc::new(Shared::new(epoch));
     let mut clock =
         super::pause::RecordingClock::new(epoch, plans.iter().map(|plan| plan.spec.video.fps));
     clock.iso_sources.extend(
@@ -6966,10 +7694,6 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
         .iter()
         .map(|extra| FinishRecording(extra))
         .collect();
-    if let Some(on_start) = options.on_start {
-        let paths: Vec<PathBuf> = plans.iter().map(|p| p.spec.path.clone()).collect();
-        on_start(&paths, &first.manifest_path, &admission_notes);
-    }
     let started_at = Local::now() + epoch.saturating_since(platform.now());
     let mut first_take = Take::begin(first, epoch, started_at);
     first_take.captured_start = initial_captured;
@@ -6992,13 +7716,17 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             ),
         )
     };
-    write(&takes[0], SessionStatus::Recording, &[])?;
+    if let Err(err) = write(&takes[0], SessionStatus::Recording, &[]) {
+        writers.into_iter().for_each(FileWriter::cancel);
+        return Err(err);
+    }
 
     let (done_tx, done_rx) = mpsc::channel::<Done>();
     // Takes reported to `on_take` so far, and those before that cursor
     // passed over because their metadata failed (the end tries them again).
     let mut reported = 0;
     let mut withheld = Vec::new();
+    let mut disk_full = None;
     let mut errors = thread::scope(|scope| {
         let shared = &shared;
         let warn = |message: String| {
@@ -7073,18 +7801,27 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             })
             .collect();
         drop(handoff);
+        if let Some(on_start) = options.on_start {
+            let paths: Vec<PathBuf> = takes[0].plans.iter().map(|p| p.spec.path.clone()).collect();
+            on_start(&paths, &takes[0].manifest_path, &admission_notes);
+        }
 
         let mut all_started = false;
         let mut handover = false;
         let mut audio_stops_seen = inner.audio_stop_changes.load(Ordering::SeqCst);
         let mut video_changes_seen = 0;
-        // A pause's commit barrier under way: its generation, cut and deadline.
-        let mut pending_commit: Option<(u64, Time, Time)> = None;
+        // A pause's commit barrier under way: its take index, generation, cut and deadline.
+        let mut pending_commit: Option<(usize, u64, Time, Time)> = None;
+        // The last open-pause cut whose barrier started, so later non-pause
+        // edits while paused do not re-arm it.
+        let mut last_committed_pause: Option<Time> = None;
+        let mut pause_drain_until: i64 = 0;
+        // Set only when actively stopping (never by `options.duration`), so
+        // timed recordings still wait for a pause's commit barrier.
+        let stopping = AtomicBool::new(false);
         let mut pointer_log = PointerLog::default();
         // Files put back after someone deleted them, by take.
         let mut put_back = (0, 0);
-        #[cfg(not(windows))]
-        let mut _folder_made_again = None;
         let note_pointer = |written: Result<bool>| match written {
             Ok(false) => {}
             Ok(true) => control.note_changed(),
@@ -7096,12 +7833,10 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
         let mut next_status = platform.now() + STATUS_INTERVAL;
         let mut output_activity = (1, 0);
         let mut next_space_check = platform.now();
-        let mut disk_full = None;
         let mut gpu_error = None;
         type Replacement = JoinHandle<(Box<dyn crate::RecordingActivity>, Result<()>)>;
         let mut replacing: Option<Replacement> = None;
         let mut waiting_layers = Vec::<(String, Arc<FrameSlot<P::Frame>>)>::new();
-        let stop_below = reserve.max((rate * MIN_FREE_SECONDS).max(MIN_FREE_BYTES) as u64);
         let coordinator = isocast_diagnostics::contain("recording coordinator", || {
             loop {
                 let now = platform.now();
@@ -7121,9 +7856,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                             recording_activity = Some(activity);
                             result?;
                             // The reconciler, not the take/disk clock, opens compositors.
-                            let state = inner.state.read();
-                            let mut wanted = inner.wanted.lock();
-                            wanted.get_or_insert_with(|| state.setup.clone());
+                            *inner.wanted.lock() = true;
                             inner.wake.notify_all();
                         }
                         let activity = recording_activity.as_mut().expect("not replacing");
@@ -7219,6 +7952,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                     })();
                     if let Err(err) = recover {
                         gpu_error = Some(format!("recording GPU loss: {err:#}"));
+                        stopping.store(true, Ordering::Release);
                         shared.stop_at(platform.now().max(shared.epoch));
                         break;
                     }
@@ -7227,20 +7961,32 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                     || inner.state.is_broken()
                     || inner.main.scenes.broken()
                 {
-                    shared.stop_at(now.max(shared.epoch));
+                    stopping.store(true, Ordering::Release);
+                    shared.stop_at(platform.now().max(shared.epoch));
                     break;
                 }
                 // Stop cleanly, finishing every file, before the disk is full.
                 if now >= next_space_check {
                     next_space_check = now + SPACE_CHECK_INTERVAL;
-                    // A folder that was moved leaves its files on the disk.
-                    let volume = folder.ancestors().find_map(|f| platform.volume(f).ok());
+                    // A folder that was moved leaves its files on the disk;
+                    // never cross a mount boundary onto a different volume.
+                    let volume = folder.ancestors().find_map(|f| {
+                        if !f.exists() {
+                            return None;
+                        }
+                        let same_device = match initial_dev {
+                            Some(dev) => space::device(f) == Some(dev),
+                            None => f == folder,
+                        };
+                        same_device.then(|| platform.volume(f).ok()).flatten()
+                    });
                     if let Some(free) = volume.map(|v| v.free_bytes)
                         && free < stop_below
                         && disk_full.is_none()
                     {
                         disk_full = Some(free);
-                        shared.stop_at(now.max(shared.epoch));
+                        stopping.store(true, Ordering::Release);
+                        shared.stop_at(platform.now().max(shared.epoch));
                     }
                 }
                 note_pointer(pointer_log.poll(
@@ -7257,22 +8003,28 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                 if put_back != (current.epoch.as_nanos(), back) && back > 0 {
                     #[cfg(not(windows))]
                     {
-                        _folder_made_again = FolderLock::hold(&folder);
+                        let mut guard = folder_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.as_ref().is_none_or(FolderLock::is_unlinked)
+                            && let Some(reopened) = FolderLock::reopen(&folder)
+                        {
+                            *guard = Some(reopened);
+                        }
                     }
-                    let restored = project
-                        .as_ref()
-                        .map_or(Ok(()), |file| {
-                            isocast_protocol::project::restore(&folder, file)
-                        })
-                        .map_err(anyhow::Error::from)
-                        .and(pointer_log.put_back(current))
-                        .and_then(|()| write(current, SessionStatus::Recording, &[]));
-                    if let Err(error) = restored {
+                    if let Some(file) = &project
+                        && let Err(error) = isocast_protocol::project::restore(&folder, file)
+                    {
+                        tell(format!("{error:#}; the recording goes on without it"));
+                    }
+                    if let Err(error) = pointer_log.put_back(current) {
+                        tell(format!("{error:#}; the recording goes on without it"));
+                    }
+                    if let Err(error) = write(current, SessionStatus::Recording, &[]) {
                         tell(format!("{error:#}; the recording goes on without it"));
                     }
                 }
                 put_back = (current.epoch.as_nanos(), back);
-                let current = takes.last().expect("a take");
+                let current_idx = takes.len() - 1;
+                let current = &takes[current_idx];
                 let activity = (
                     takes.len(),
                     current
@@ -7297,7 +8049,8 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                         })
                         .collect();
                     let mut status = live_status(&current.plans, levels, shared, now, &clock);
-                    status.monitor = inner.monitor.lock().status();
+                    let monitor = inner.monitor.lock().clone();
+                    status.monitor = monitor.status();
                     status.handover = control.handover(now);
                     // While frames or audio are being lost, see whether the
                     // disk is why.
@@ -7317,14 +8070,17 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                 // A pause of crash-safe files first has every file commit what
                 // it holds up to the cut, so its checkpoint states a fact:
                 // the saved timeline up to which every file is on disk.
-                let checkpoint = |generation: u64, errors: &[String], durable: bool| {
+                let checkpoint = |take: &Take,
+                                  save_generation: Option<u64>,
+                                  errors: &[String],
+                                  durable: bool| {
                     let result = if durable {
                         write_manifest_durable(
-                            &current.manifest_path,
+                            &take.manifest_path,
                             &take_manifest(
                                 platform,
                                 setup,
-                                current,
+                                take,
                                 SessionStatus::Recording,
                                 errors,
                                 &stops(),
@@ -7334,11 +8090,13 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                             ),
                         )
                     } else {
-                        write(current, SessionStatus::Recording, errors)
+                        write(take, SessionStatus::Recording, errors)
                     };
                     let mut state = control.state.lock();
                     state.manifest_error = result.err().map(|e| format!("{e:#}"));
-                    if state.manifest_error.is_none() {
+                    if state.manifest_error.is_none()
+                        && let Some(generation) = save_generation
+                    {
                         // A durable pause can finish after a newer Resume
                         // checkpoint. Do not make that caller wait for a
                         // second save of a cut already in the manifest.
@@ -7348,11 +8106,11 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                 if let Some(generation) = control.take_changed() {
                     // A newer pause supersedes an earlier pause's unfinished commit
                     // barrier so its files still commit and clear pressure; non-pause
-                    // metadata updates share the same generation and do not reset it.
-                    let barrier = clock.open_pause().filter(|_| {
-                        pending_commit
-                            .as_ref()
-                            .is_none_or(|(pending, ..)| *pending < generation)
+                    // metadata updates share the same generation and do not reset or
+                    // re-arm it.
+                    let barrier = clock.open_pause().filter(|&at| {
+                        last_committed_pause != Some(at)
+                            && pending_commit.is_none_or(|(_, pending, ..)| pending < generation)
                             && current
                                 .plans
                                 .iter()
@@ -7366,56 +8124,132 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                                     plan.commit_requested.store(generation, Ordering::Release);
                                 }
                             }
-                            pending_commit = Some((generation, at, now + COMMIT_TIMEOUT));
+                            let drain = at.as_nanos();
+                            if drain > 0 {
+                                control.mix_drain_until.fetch_max(drain, Ordering::Release);
+                                control.wake_mixers();
+                                pause_drain_until = drain;
+                            }
+                            last_committed_pause = Some(at);
+                            pending_commit =
+                                Some((current_idx, generation, at, now + COMMIT_TIMEOUT));
                         }
-                        None => checkpoint(generation, &[], false),
+                        None => {
+                            // Keep `saved_pause_generation` behind an active
+                            // pause barrier for the same (or newer) generation;
+                            // a newer Resume (`generation > pending`) advances.
+                            let save = pending_commit
+                                .is_none_or(|(_, pending, ..)| pending < generation)
+                                .then_some(generation);
+                            checkpoint(current, save, &[], false);
+                        }
                     }
                 }
-                if let Some((generation, at, deadline)) = pending_commit {
-                    let committed: Vec<&Arc<FilePlan>> = current
-                        .plans
-                        .iter()
-                        .filter(|p| p.crash_safe.load(Ordering::Acquire))
-                        .collect();
-                    let all = committed
-                        .iter()
-                        .all(|p| p.commit_done.load(Ordering::Acquire) >= generation);
-                    // A file whose commit failed answers at once, with its
-                    // error; one that never answers is reported at the
-                    // deadline. Neither leaves this pause with a number.
-                    let mut errors: Vec<String> = committed
-                        .iter()
-                        .filter_map(|p| p.stopped.get().cloned())
-                        .collect();
-                    let failed = !errors.is_empty();
-                    if all || failed || now >= deadline || shared.end() != Time::MAX {
-                        if !all && !failed {
-                            for plan in committed
-                                .iter()
-                                .filter(|p| p.commit_done.load(Ordering::Acquire) < generation)
-                            {
-                                errors.push(format!(
-                                    "{}: did not confirm its commit within {} s of the pause; \
-                                     nothing durable is promised for it at this pause",
-                                    plan.spec.path.display(),
-                                    COMMIT_TIMEOUT.as_secs()
-                                ));
-                            }
+                if let Some((take_idx, generation, at, deadline)) = pending_commit {
+                    let target = &takes[take_idx];
+                    let mut resolved = false;
+                    if target.finalized {
+                        let mut state = control.state.lock();
+                        if state
+                            .pause_outcome
+                            .as_ref()
+                            .is_none_or(|(g, ..)| *g <= generation)
+                        {
+                            state.pause_outcome = Some((generation, None, Vec::new()));
                         }
-                        let recoverable = if all && !failed {
-                            let cuts = clock.state.read();
-                            committed
-                                .iter()
-                                .map(|p| p.recoverable(current.epoch, &cuts))
-                                .try_fold(f64::INFINITY, |min, r| r.map(|r| min.min(r)))
-                                .filter(|r| r.is_finite())
-                        } else {
-                            None
+                        if state.manifest_error.is_none() {
+                            state.saved_pause_generation =
+                                state.saved_pause_generation.max(generation);
+                        }
+                        resolved = true;
+                    } else {
+                        let committed: Vec<(usize, &Arc<FilePlan>)> = target
+                            .plans
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, p)| p.crash_safe.load(Ordering::Acquire))
+                            .collect();
+                        let answered = |i: usize, p: &FilePlan| {
+                            p.commit_done.load(Ordering::Acquire) >= generation
+                                || p.stopped.get().is_some()
+                                || target.results[i].is_some()
                         };
-                        clock.set_recoverable(at, recoverable);
-                        control.state.lock().pause_outcome =
-                            Some((generation, recoverable, errors.clone()));
-                        checkpoint(generation, &errors, true);
+                        // Wait on healthy files even if a sibling ISO stopped;
+                        // a stopped file still withholds `recoverable` and
+                        // reports its error.
+                        let all_done = committed.iter().all(|(i, p)| answered(*i, p));
+                        let mut errors: Vec<String> = committed
+                            .iter()
+                            .filter_map(|(_, p)| p.stopped.get().cloned())
+                            .collect();
+                        let ending = stopping.load(Ordering::Acquire)
+                            || options.stop.load(Ordering::Acquire)
+                            || now >= shared.end();
+                        if all_done || now >= deadline || ending {
+                            if !all_done {
+                                for &(i, plan) in &committed {
+                                    if answered(i, plan) {
+                                        continue;
+                                    }
+                                    errors.push(if now < deadline {
+                                        format!(
+                                            "{}: the recording began stopping before it confirmed \
+                                             its commit at the pause; nothing durable is promised \
+                                             for it at this pause",
+                                            plan.spec.path.display()
+                                        )
+                                    } else {
+                                        format!(
+                                            "{}: did not confirm its commit within {} s of the \
+                                             pause; nothing durable is promised for it at this \
+                                             pause",
+                                            plan.spec.path.display(),
+                                            COMMIT_TIMEOUT.as_secs()
+                                        )
+                                    });
+                                }
+                            }
+                            let all_committed = committed.len() == target.plans.len()
+                                && errors.is_empty()
+                                && committed.iter().all(|(_, p)| {
+                                    p.commit_done.load(Ordering::Acquire) >= generation
+                                });
+                            let recoverable = if all_committed {
+                                let cuts = clock.state.read();
+                                committed
+                                    .iter()
+                                    .map(|(_, p)| p.recoverable(target.epoch, &cuts))
+                                    .try_fold(f64::INFINITY, |min, r| r.map(|r| min.min(r)))
+                                    .filter(|r| r.is_finite())
+                            } else {
+                                None
+                            };
+                            clock.set_recoverable(at, recoverable);
+                            {
+                                let mut state = control.state.lock();
+                                if state
+                                    .pause_outcome
+                                    .as_ref()
+                                    .is_none_or(|(g, ..)| *g <= generation)
+                                {
+                                    state.pause_outcome =
+                                        Some((generation, recoverable, errors.clone()));
+                                }
+                            }
+                            checkpoint(target, Some(generation), &errors, true);
+                            resolved = true;
+                        }
+                    }
+                    if resolved {
+                        let drain = std::mem::take(&mut pause_drain_until);
+                        if drain != 0 {
+                            let _ = control.mix_drain_until.compare_exchange(
+                                drain,
+                                0,
+                                Ordering::AcqRel,
+                                Ordering::Relaxed,
+                            );
+                        }
                         pending_commit = None;
                     }
                 }
@@ -7478,7 +8312,8 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                 // time: the split is then refused, rather than announcing a take
                 // the stop ends before it begins.
                 if options.stop.load(Ordering::SeqCst) {
-                    shared.stop_at(now.max(current.epoch + MIN_TAKE));
+                    stopping.store(true, Ordering::Release);
+                    shared.stop_at(platform.now().max(current.epoch + MIN_TAKE));
                 }
                 // A split: the next take's files start at a moment on every
                 // file's frame grid (the next whole second on the recording's
@@ -7531,6 +8366,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                                 // Before the writer thread can take the split:
                                 // however far behind it is, admission hands
                                 // over every picture from `at` on.
+                                file.epoch.store(at.as_nanos(), Ordering::SeqCst);
                                 demand.split_sent(at);
                                 let sent = split.send(Split {
                                     at,
@@ -7583,11 +8419,13 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                             let mut take = Take::begin(plan, at, started_at);
                             take.captured_start = snap;
                             for i in gone {
-                                take.results[i] = Some(Err(anyhow::anyhow!(
+                                let message = format!(
                                     "{}: not recorded, because this source's file stopped in the \
                                      previous take",
                                     take.plans[i].spec.path.display()
-                                )));
+                                );
+                                let _ = take.plans[i].stopped.set(message.clone());
+                                take.results[i] = Some(Err(anyhow::anyhow!("{message}")));
                             }
                             takes.push(take);
                             control.begin_take(at);
@@ -7618,7 +8456,12 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                 let earlier = takes.len() - 1;
                 let mut update_current = false;
                 for done in done_rx.try_iter() {
-                    update_current |= done.take == earlier && done.result.is_err();
+                    if let Err(err) = &done.result {
+                        update_current |= done.take == earlier;
+                        let _ = takes[done.take].plans[done.index]
+                            .stopped
+                            .set(format!("{err:#}"));
+                    }
                     takes[done.take].results[done.index] = Some(done.result);
                 }
                 if update_current {
@@ -7732,7 +8575,8 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                 let observed_stop = options.stop.load(Ordering::SeqCst);
                 if observed_stop {
                     let current = takes.last().expect("a take");
-                    shared.stop_at(now.max(current.epoch + MIN_TAKE));
+                    stopping.store(true, Ordering::Release);
+                    shared.stop_at(platform.now().max(current.epoch + MIN_TAKE));
                 }
                 if writer_threads
                     .iter()
@@ -7742,7 +8586,8 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                             || (p.stopped.get().is_some() && !p.stalled.load(Ordering::Relaxed))
                     })
                 {
-                    shared.stop_at(now.max(shared.epoch));
+                    stopping.store(true, Ordering::Release);
+                    shared.stop_at(platform.now().max(shared.epoch));
                 }
                 // Markers and switches after the end are refused from now on
                 // (the files take a moment longer to finish).
@@ -7753,7 +8598,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                         extra.end_recording(end);
                     }
                 }
-                if now >= end {
+                if platform.now() >= end {
                     break;
                 }
                 #[cfg(windows)]
@@ -7794,6 +8639,7 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             control
                 .mix_drain_until
                 .store(until.as_nanos(), Ordering::Release);
+            control.wake_mixers();
         }
         // Files finish themselves once their last frame and audio arrive.
         // Keep the full capture/mixer allowance for missing or late inputs,
@@ -7803,6 +8649,10 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             thread::sleep(Duration::from_millis(2));
         }
         drop(std::mem::replace(&mut routes, Unroute(Vec::new())));
+        drop(std::mem::replace(
+            &mut ten_bit_guard,
+            ClearTenBit(Vec::new()),
+        ));
         let mut errors = coordinator.err().into_iter().collect::<Vec<_>>();
         errors.extend(gpu_error);
         if inner.emergency.load(Ordering::SeqCst)
@@ -7826,15 +8676,31 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
                 errors.push("writer panicked while finalizing; inspect recovered fragments".into());
             }
         }
-        control.mix_drain_until.store(0, Ordering::Release);
-        if let Some(free) = disk_full {
-            errors.push(format!(
-                "stopped early because only {} was left free in {}; the files were \
-                 finished and are playable",
-                space::human(free as f64),
-                folder.display()
-            ));
+        // Writers run a final `keep(true)` while finishing, after the
+        // coordinator loop exits: restore the project file, pointer log and
+        // folder lock if anything was deleted just before stop.
+        let current = takes.last_mut().expect("a take");
+        let back: u32 = current.plans.iter().map(|plan| plan.back.lock().0).sum();
+        if put_back != (current.epoch.as_nanos(), back) && back > 0 {
+            #[cfg(not(windows))]
+            {
+                let mut guard = folder_lock.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.as_ref().is_none_or(FolderLock::is_unlinked)
+                    && let Some(reopened) = FolderLock::reopen(&folder)
+                {
+                    *guard = Some(reopened);
+                }
+            }
+            if let Some(file) = &project
+                && let Err(error) = isocast_protocol::project::restore(&folder, file)
+            {
+                tell(format!("{error:#}; the recording goes on without it"));
+            }
+            if let Err(error) = pointer_log.put_back(current) {
+                tell(format!("{error:#}; the recording goes on without it"));
+            }
         }
+        control.mix_drain_until.store(0, Ordering::Release);
         errors
     });
 
@@ -7867,6 +8733,18 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
         take_errors.extend(audio_errors.iter().cloned());
         file_errors.extend(take_errors.iter().cloned());
         if i == last {
+            if let Some(free) = disk_full {
+                let outcome = if file_errors.is_empty() && errors.is_empty() {
+                    "the files were finished and are playable"
+                } else {
+                    "some files reported errors while finishing; check the errors listed here"
+                };
+                errors.push(format!(
+                    "stopped early because only {} was left free in {}; {outcome}",
+                    space::human(free as f64),
+                    folder.display()
+                ));
+            }
             take_errors.extend(errors.iter().cloned());
         }
         // A take finalized before a stop in it was noticed is made again,
@@ -8128,19 +9006,24 @@ fn report_finished(
 
 /// The write speed of the disk holding `folder`, measured at most every
 /// [`SPEED_TTL`].
-fn write_speed<P: Platform>(inner: &Inner<P>, folder: &Path) -> Result<f64> {
+fn write_speed<P: Platform>(
+    inner: &Inner<P>,
+    folder: &Path,
+    stop: Option<&AtomicBool>,
+) -> Result<f64> {
+    let key = SpeedKey::of(folder);
     let now = inner.platform.now();
-    if let Some((at, speed)) = inner.speeds.lock().get(folder)
+    if let Some((at, speed)) = inner.speeds.lock().get(&key)
         && now.saturating_since(*at) < SPEED_TTL
     {
         return Ok(*speed);
     }
-    let speed = space::write_speed(folder)
+    let speed = space::write_speed_until(folder, stop)
         .with_context(|| format!("could not write a test file in {}", folder.display()))?;
-    inner
-        .speeds
-        .lock()
-        .insert(folder.to_path_buf(), (now, speed));
+    let measured_at = inner.platform.now();
+    let mut speeds = inner.speeds.lock();
+    speeds.retain(|_, (at, _)| measured_at.saturating_since(*at) < SPEED_TTL);
+    speeds.insert(key, (measured_at, speed));
     Ok(speed)
 }
 
@@ -8192,7 +9075,7 @@ mod tests {
         let monitor = MonitorAudio {
             packets,
             stop: Arc::new(AtomicBool::new(false)),
-            routes: Arc::new(Mutex::new(vec![MonitorRoute {
+            routes: Arc::new(Lock::new(vec![MonitorRoute {
                 id: "tone".into(),
                 source: source.clone(),
                 key,
@@ -8302,13 +9185,82 @@ mod tests {
     }
 
     #[test]
+    fn idle_mixer_parks_without_polling_and_wakes_on_output_and_stop() {
+        let platform = inert::Inert::default();
+        let epoch = platform.now();
+        let shared = Arc::new(Shared::new(epoch));
+        let program = Arc::<ProgramAudio<()>>::default();
+        let (tx, input) = sync_channel(MIX_QUEUE_DEPTH);
+        let mut mixer = Mixer::new(
+            Vec::new(),
+            Default::default(),
+            input,
+            Arc::default(),
+            program.clone(),
+        );
+        mixer.set_nudge(tx.clone());
+        let (_edit_tx, edits) = mpsc::channel();
+        let start_calls = platform.now_calls.load(Ordering::Relaxed);
+        let worker = {
+            let platform = platform.clone();
+            let shared = shared.clone();
+            thread::spawn(move || mixer.run(&platform, &shared, 0, None, edits))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while platform.now_calls.load(Ordering::Relaxed) == start_calls {
+            assert!(std::time::Instant::now() < deadline, "mixer never started");
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(20));
+        let parked = platform.now_calls.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(
+            platform.now_calls.load(Ordering::Relaxed),
+            parked,
+            "idle mixer must not poll while parked"
+        );
+        // Jump 1 hour while parked, then attach a route from `epoch`: the mixer
+        // must wake and skip the idle hour (clamped to the 4 s slack floor).
+        platform
+            .clock_offset_ns
+            .store(3_600_000_000_000, Ordering::Relaxed);
+        let attach_at = platform.now();
+        let (out_tx, out_rx) = sync_channel(64);
+        let key = program
+            .routes
+            .add_counted(out_tx.into(), 0, epoch, None, None, false);
+        let first = out_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("attaching an output wakes the idle mixer");
+        let Packet::Audio { pts, .. } = first else {
+            panic!("expected mixed audio block");
+        };
+        assert!(
+            pts >= attach_at - Duration::from_secs(5),
+            "expected idle skip near {}, got {}",
+            attach_at.as_nanos(),
+            pts.as_nanos()
+        );
+        program.routes.remove(key);
+        thread::sleep(Duration::from_millis(30));
+        shared.stop_at(platform.now());
+        let stop_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !worker.is_finished() {
+            assert!(
+                std::time::Instant::now() < stop_deadline,
+                "idle mixer did not stop"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        worker.join().unwrap();
+        drop(tx);
+    }
+
+    #[test]
     fn a_late_mixer_uses_all_the_audio_that_already_arrived() {
         let platform = inert::Inert::default();
         let epoch = Time::from_nanos(0);
-        let shared = Shared {
-            epoch,
-            end: AtomicI64::new(epoch.add_ticks(5, 100).as_nanos()),
-        };
+        let shared = Shared::with_end(epoch, epoch.add_ticks(5, 100));
         let program = Arc::<ProgramAudio<()>>::default();
         let (tx, output) = sync_channel(5);
         program
@@ -8565,15 +9517,20 @@ iso = {iso}
         let off = r#"{ enabled = false, encoder = { codec = "hevc" } }"#;
         let program_only = setup(", encoder = { bit_depth = 10 }", off);
         assert!(changed(&setup("", off), &program_only).is_empty());
-        // A set 10 reopens every screen, as it always did; the screen's own
-        // 8 keeps only it as it was.
-        let ten = setup("", &iso(", bit_depth = 10"));
-        assert_eq!(changed(&default, &ten), ["screen", "other"]);
+        // A set 10 reopens only screens listed in recording.iso.sources; the
+        // screen's own 8 keeps it at 8 bits.
+        let mut ten = setup("", &iso(", bit_depth = 10"));
+        assert_eq!(changed(&default, &ten), ["screen"]);
         let mut disabled = ten.clone();
         disabled.recording.iso.enabled = false;
         assert!(changed(&default, &disabled).is_empty());
-        assert_eq!(changed(&ten, &disabled), ["screen", "other"]);
-        let ten_own_eight = setup(", encoder = { bit_depth = 8 }", &iso(", bit_depth = 10"));
+        assert_eq!(changed(&ten, &disabled), ["screen"]);
+        let mut ten_own_eight = setup(", encoder = { bit_depth = 8 }", &iso(", bit_depth = 10"));
+        assert!(changed(&default, &ten_own_eight).is_empty());
+        // Once "other" is listed in recording.iso.sources, it reopens too.
+        ten.recording.iso.sources.push("other".into());
+        assert_eq!(changed(&default, &ten), ["screen", "other"]);
+        ten_own_eight.recording.iso.sources.push("other".into());
         assert_eq!(changed(&default, &ten_own_eight), ["other"]);
     }
 
@@ -8600,7 +9557,7 @@ iso = {iso}
         type CameraHook = Arc<dyn Fn(&str, VideoSink<()>) -> Result<CaptureFormat> + Send + Sync>;
         type MicHook = Arc<dyn Fn(&str, AudioSink) -> Result<u32> + Send + Sync>;
         type AwakeHook = Arc<dyn Fn(&str) -> Option<Box<dyn crate::AwakeGuard>> + Send + Sync>;
-        type DefaultMicSlot = Arc<parking_lot::Mutex<Option<(String, String)>>>;
+        type DefaultMicSlot = Arc<crate::record::Lock<Option<(String, String)>>>;
         type PermHook = Arc<dyn Fn() -> PermissionsReport + Send + Sync>;
         /// Told what a display capture leaves out: as it opens (true) and
         /// while it runs.
@@ -8624,6 +9581,7 @@ iso = {iso}
             pub screen: Option<HideHook>,
             pub hides: bool,
             pub clock_offset_ns: Arc<std::sync::atomic::AtomicI64>,
+            pub now_calls: Arc<std::sync::atomic::AtomicU64>,
         }
 
         impl Inert {
@@ -8749,6 +9707,8 @@ iso = {iso}
 
             fn now(&self) -> Time {
                 static ORIGIN: OnceLock<Instant> = OnceLock::new();
+                self.now_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let nanos = ORIGIN.get_or_init(Instant::now).elapsed().as_nanos();
                 let base = i64::try_from(nanos).unwrap_or(i64::MAX);
                 let extra = self
@@ -9189,10 +10149,7 @@ encoder = { codec = "hevc", quality = 70 }
             epoch,
             Local::now(),
         );
-        let shared = Shared {
-            epoch,
-            end: AtomicI64::new(i64::MAX),
-        };
+        let shared = Shared::new(epoch);
         let s = clock
             .recovery
             .interrupted(
@@ -9333,7 +10290,10 @@ encoder = { codec = "hevc", quality = 70 }
         let timeout = Duration::from_secs(3);
         let sink = rx.recv_timeout(timeout).unwrap();
         assert!(engine.wait_sources(&["mic".into()], engine.reconcile_gen(), timeout));
-        let program = engine.tap_program(256);
+        let program = engine
+            .program_tap_source()
+            .tap_inner(256, Arc::new(AtomicU64::new(0)), false)
+            .unwrap();
         let routes = engine.inner.state.read().sources["mic"]
             .audio
             .as_ref()
@@ -9399,11 +10359,14 @@ encoder = { codec = "hevc", quality = 70 }
         .unwrap();
         let platform = inert::Inert::default();
         let engine = Engine::start(&platform, &setup, None, None).unwrap();
-        let main = engine.tap_program(256);
+        let main = engine
+            .program_tap_source()
+            .tap_inner(256, Arc::default(), false)
+            .unwrap();
         let vertical = engine
             .canvas_tap_source(CanvasId::Vertical)
             .unwrap()
-            .tap(256, Arc::default())
+            .tap_inner(256, Arc::default(), false)
             .unwrap();
         let at = platform.now();
         engine
@@ -9678,9 +10641,21 @@ encoder = { codec = "hevc", quality = 70 }
         renamed.sources[0].name = Some("Desk".into());
         engine.update(&renamed, 3).unwrap();
         engine.release_pins();
-        let settled = engine.inner.wait_state.lock().wanted_gen;
+        let settled = engine
+            .inner
+            .wait_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wanted_gen;
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while engine.inner.wait_state.lock().reconciled_gen < settled {
+        while engine
+            .inner
+            .wait_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reconciled_gen
+            < settled
+        {
             assert!(std::time::Instant::now() < deadline, "never settled");
             thread::sleep(Duration::from_millis(10));
         }
@@ -9693,7 +10668,7 @@ encoder = { codec = "hevc", quality = 70 }
     fn a_screen_that_opened_with_an_older_list_opens_again() {
         let (tx, rx) = std::sync::mpsc::channel();
         let (release, held) = std::sync::mpsc::channel::<()>();
-        let held = Mutex::new(held);
+        let held = Lock::new(held);
         let platform = inert::Inert {
             screen: Some(Arc::new(move |_, apps| {
                 tx.send(apps.len()).unwrap();
@@ -9863,7 +10838,7 @@ encoder = { codec = "hevc", quality = 70 }
         let attempt = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (retry_entered_tx, retry_entered_rx) = mpsc::channel();
         let (retry_release_tx, retry_release_rx) = mpsc::channel();
-        let retry_release_rx = Arc::new(Mutex::new(retry_release_rx));
+        let retry_release_rx = Arc::new(Lock::new(retry_release_rx));
 
         let attempt_hook = attempt.clone();
         let platform = inert::Inert::with_camera(move |_device, _sink| {
@@ -9886,7 +10861,7 @@ encoder = { codec = "hevc", quality = 70 }
             }
         });
 
-        let events = Arc::new(Mutex::new(Vec::<SourceStatus>::new()));
+        let events = Arc::new(Lock::new(Vec::<SourceStatus>::new()));
         let on_event: OnEngineEvent = {
             let events = events.clone();
             Arc::new(move |event| {
@@ -9933,8 +10908,7 @@ encoder = { codec = "hevc", quality = 70 }
 
         // 2. Trigger retry #1 (returns identical err_a). While in flight,
         // status must stay Failed with err_a and no Opening event may fire.
-        let current_setup = engine.inner.state.read().setup.clone();
-        reconcile(&engine.inner, current_setup);
+        reconcile(&engine.inner);
         retry_entered_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("retry 1 entered open");
@@ -9964,8 +10938,7 @@ encoder = { codec = "hevc", quality = 70 }
 
         // 3. Trigger retry #2 (returns a different error err_b): emits one
         // event with the new error.
-        let current_setup = engine.inner.state.read().setup.clone();
-        reconcile(&engine.inner, current_setup);
+        reconcile(&engine.inner);
         wait_for(
             &|| {
                 attempt.load(Ordering::SeqCst) >= 3
@@ -9982,8 +10955,7 @@ encoder = { codec = "hevc", quality = 70 }
         );
 
         // 4. Trigger retry #3 (succeeds): transitions to Running, clears error.
-        let current_setup = engine.inner.state.read().setup.clone();
-        reconcile(&engine.inner, current_setup);
+        reconcile(&engine.inner);
         wait_for(
             &|| {
                 !engine.inner.opening.lock().contains("cam")
@@ -10056,8 +11028,8 @@ encoder = { codec = "hevc", quality = 70 }
         )
         .unwrap();
 
-        let opened_cameras = Arc::new(Mutex::new(Vec::<String>::new()));
-        let opened_mics = Arc::new(Mutex::new(Vec::<String>::new()));
+        let opened_cameras = Arc::new(Lock::new(Vec::<String>::new()));
+        let opened_mics = Arc::new(Lock::new(Vec::<String>::new()));
         let cam_log = opened_cameras.clone();
         let mic_log = opened_mics.clone();
         let platform = inert::Inert {
@@ -10084,14 +11056,18 @@ encoder = { codec = "hevc", quality = 70 }
                     anyhow::bail!("no camera matches {device:?}")
                 }
             })),
-            microphone: Some(Arc::new(move |device, _sink| {
-                mic_log.lock().push(device.to_string());
-                if device
-                    == "AppleUSBAudioEngine:CalDigit, Inc.:CalDigit TS5 Plus Audio - Rear:240000:2"
-                {
-                    Ok(2)
-                } else {
-                    anyhow::bail!("no microphone matches {device:?}")
+            microphone: Some(Arc::new({
+                let sinks: Lock<Vec<crate::AudioSink>> = Lock::default();
+                move |device, sink| {
+                    mic_log.lock().push(device.to_string());
+                    if device
+                        == "AppleUSBAudioEngine:CalDigit, Inc.:CalDigit TS5 Plus Audio - Rear:240000:2"
+                    {
+                        sinks.lock().push(sink);
+                        Ok(2)
+                    } else {
+                        anyhow::bail!("no microphone matches {device:?}")
+                    }
                 }
             })),
             ..inert::Inert::default()
@@ -10214,10 +11190,10 @@ encoder = { codec = "hevc", quality = 70 }
         .unwrap();
 
         type StopFn = Box<dyn Fn(String) + Send + Sync>;
-        let stops: Arc<Mutex<HashMap<String, StopFn>>> = Arc::default();
-        let opened: Arc<Mutex<Vec<String>>> = Arc::default();
+        let stops: Arc<Lock<HashMap<String, StopFn>>> = Arc::default();
+        let opened: Arc<Lock<Vec<String>>> = Arc::default();
         let cam_a_ready = Arc::new(AtomicBool::new(true));
-        let warnings: Arc<Mutex<Vec<String>>> = Arc::default();
+        let warnings: Arc<Lock<Vec<String>>> = Arc::default();
 
         let platform = inert::Inert::with_camera({
             let stops = stops.clone();
@@ -10444,7 +11420,7 @@ encoder = { codec = "hevc", quality = 70 }
 
         struct TrackedGuard {
             reason: String,
-            log: Arc<Mutex<Vec<(String, String)>>>,
+            log: Arc<Lock<Vec<(String, String)>>>,
         }
         impl Drop for TrackedGuard {
             fn drop(&mut self) {
@@ -10454,7 +11430,7 @@ encoder = { codec = "hevc", quality = 70 }
             }
         }
 
-        let log: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let log: Arc<Lock<Vec<(String, String)>>> = Arc::default();
         let platform = inert::Inert {
             awake: Some(Arc::new({
                 let log = log.clone();
@@ -10547,12 +11523,12 @@ encoder = { codec = "hevc", quality = 70 }
         )
         .unwrap();
 
-        let default_mic = Arc::new(Mutex::new(Some((
+        let default_mic = Arc::new(Lock::new(Some((
             "mic-x".to_string(),
             "Built-in Mic".to_string(),
         ))));
-        let opened: Arc<Mutex<Vec<String>>> = Arc::default();
-        let events: Arc<Mutex<Vec<SourceStatus>>> = Arc::default();
+        let opened: Arc<Lock<Vec<String>>> = Arc::default();
+        let events: Arc<Lock<Vec<SourceStatus>>> = Arc::default();
 
         let platform = inert::Inert {
             microphones: Some(vec![
@@ -10575,8 +11551,10 @@ encoder = { codec = "hevc", quality = 70 }
             default_mic: Some(default_mic.clone()),
             microphone: Some(Arc::new({
                 let opened = opened.clone();
-                move |device, _sink| {
+                let sinks: Lock<Vec<crate::AudioSink>> = Lock::default();
+                move |device, sink| {
                     opened.lock().push(device.to_string());
+                    sinks.lock().push(sink);
                     Ok(2)
                 }
             })),
@@ -10743,7 +11721,7 @@ encoder = { codec = "hevc", quality = 70 }
         )
         .unwrap();
 
-        let sink_slot: Arc<Mutex<Option<crate::AudioSink>>> = Arc::default();
+        let sink_slot: Arc<Lock<Option<crate::AudioSink>>> = Arc::default();
         let captured = sink_slot.clone();
         let platform = inert::Inert {
             microphone: Some(Arc::new(move |_device, sink| {
@@ -10943,7 +11921,7 @@ encoder = { codec = "hevc", quality = 70 }
         )
         .unwrap();
 
-        let perm_state = Arc::new(Mutex::new(Permission::NotDetermined));
+        let perm_state = Arc::new(Lock::new(Permission::NotDetermined));
         let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let platform = inert::Inert {
             permissions: Some(Arc::new({
@@ -11079,8 +12057,7 @@ encoder = { codec = "hevc", quality = 70 }
             CheckStatus::Ok
         );
 
-        let current_setup = engine.inner.state.read().setup.clone();
-        reconcile(&engine.inner, current_setup);
+        reconcile(&engine.inner);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let running = loop {
             let status = engine
@@ -11144,7 +12121,7 @@ encoder = { codec = "hevc", quality = 70 }
         )
         .unwrap();
 
-        let sink_slot: Arc<Mutex<Option<crate::VideoSink<()>>>> = Arc::default();
+        let sink_slot: Arc<Lock<Option<crate::VideoSink<()>>>> = Arc::default();
         let offset = Arc::new(AtomicI64::new(0));
         let platform = inert::Inert {
             permissions: Some(Arc::new(|| camera_permissions_report(Permission::Granted))),
@@ -11288,8 +12265,8 @@ encoder = { codec = "hevc", quality = 70 }
         )
         .unwrap();
 
-        let seen_cam: Arc<Mutex<Vec<String>>> = Arc::default();
-        let seen_mic: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen_cam: Arc<Lock<Vec<String>>> = Arc::default();
+        let seen_mic: Arc<Lock<Vec<String>>> = Arc::default();
         let platform = inert::Inert {
             cameras: Some(vec![
                 crate::DeviceIdentity {
@@ -11443,8 +12420,10 @@ encoder = { codec = "hevc", quality = 70 }
             })),
             microphone: Some(Arc::new({
                 let mic_opens = mic_opens.clone();
-                move |_device, _sink| {
+                let sinks: Lock<Vec<crate::AudioSink>> = Lock::default();
+                move |_device, sink| {
                     mic_opens.fetch_add(1, Ordering::SeqCst);
+                    sinks.lock().push(sink);
                     Ok(2)
                 }
             })),
@@ -11580,8 +12559,8 @@ encoder = { codec = "hevc", quality = 70 }
         .unwrap();
 
         let offset = Arc::new(AtomicI64::new(0));
-        let sink_slot: Arc<Mutex<Option<crate::AudioSink>>> = Arc::default();
-        let events: Arc<Mutex<Vec<SourceStatus>>> = Arc::default();
+        let sink_slot: Arc<Lock<Option<crate::AudioSink>>> = Arc::default();
+        let events: Arc<Lock<Vec<SourceStatus>>> = Arc::default();
 
         let platform = inert::Inert {
             microphones: Some(vec![crate::DeviceIdentity {
@@ -11711,5 +12690,263 @@ encoder = { codec = "hevc", quality = 70 }
         );
 
         engine.stop();
+    }
+
+    #[test]
+    fn next_live_tick_jumps_directly_to_first_non_obsolete_tick() {
+        let epoch = Time::from_nanos(1_000_000_000);
+        for fps in [24u32, 30, 60] {
+            let frame = Duration::from_secs(1) / fps;
+            for tight in [false, true] {
+                let is_obsolete = |k: u64, now: Time| {
+                    if tight {
+                        now >= epoch.add_ticks(k + 1, fps) + frame
+                    } else {
+                        now > epoch.add_ticks(k, fps) + 3 * frame
+                    }
+                };
+                for secs in [1u64, 10, 3600] {
+                    let now = epoch + Duration::from_secs(secs);
+                    assert!(is_obsolete(0, now));
+                    let next = next_live_tick(epoch, 0, fps, frame, now, tight);
+                    assert!(next > 0);
+                    assert!(
+                        !is_obsolete(next, now),
+                        "fps={fps} tight={tight} next={next}"
+                    );
+                    assert!(
+                        is_obsolete(next - 1, now),
+                        "fps={fps} tight={tight} next={next}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn canvas_refusal_blocks_resize_while_recording_starts_and_mixers_are_named_per_canvas() {
+        let setup = empty_engine_setup();
+        let engine = Engine::start(&inert::Inert::default(), &setup, None, None).unwrap();
+        let mut bigger = setup.canvas.clone();
+        bigger.width = 128;
+        assert!(canvas_refusal(&engine.inner, &setup.canvas, &bigger).is_none());
+        engine.inner.recording.store(true, Ordering::SeqCst);
+        assert!(canvas_refusal(&engine.inner, &setup.canvas, &bigger).is_some());
+        engine.inner.recording.store(false, Ordering::SeqCst);
+        assert_eq!(mixer_worker(CanvasId::Main), "mixer");
+        assert_eq!(mixer_worker(CanvasId::Vertical), "vertical mixer");
+        engine.stop();
+    }
+
+    #[test]
+    fn program_demand_skips_ycbcr_for_rgb_only_preview_and_wakes_for_consumers() {
+        let base = ProgramDemandInput {
+            ycbcr_platform: true,
+            ..Default::default()
+        };
+        // Nobody watching.
+        assert_eq!(
+            program_demand(base),
+            ProgramDemand {
+                draw: false,
+                need_ycbcr: false,
+                need_rgb: false,
+                ycbcr_wanted: false,
+            }
+        );
+        // RGB-only idle preview (`shared_frames`) skips ToYCbCr and drops Y'CbCr.
+        assert_eq!(
+            program_demand(ProgramDemandInput {
+                rgb_requested: true,
+                rgb_grid_due: true,
+                ..base
+            }),
+            ProgramDemand {
+                draw: true,
+                need_ycbcr: false,
+                need_rgb: true,
+                ycbcr_wanted: false,
+            }
+        );
+        // Recording/stream/replay output, or a newly attached Y'CbCr reader on
+        // an RGB tick with an empty program slot, immediately requests Y'CbCr.
+        let rec = program_demand(ProgramDemandInput {
+            outputs: true,
+            ..base
+        });
+        assert!(rec.draw && rec.need_ycbcr && !rec.need_rgb && rec.ycbcr_wanted);
+        let first = program_demand(ProgramDemandInput {
+            rgb_requested: true,
+            rgb_grid_due: true,
+            ycbcr_requested: true,
+            ..base
+        });
+        assert!(first.draw && first.need_ycbcr && first.need_rgb && first.ycbcr_wanted);
+        // Once populated, an off-grid tick of a slower Y'CbCr reader skips
+        // ToYCbCr while keeping `output.program` retained.
+        let off_grid = program_demand(ProgramDemandInput {
+            rgb_requested: true,
+            rgb_grid_due: true,
+            ycbcr_requested: true,
+            program_has_frame: true,
+            program_current: true,
+            ..base
+        });
+        assert!(
+            off_grid.draw && !off_grid.need_ycbcr && off_grid.need_rgb && off_grid.ycbcr_wanted
+        );
+        // Paused projector under Cover needs one safe Y'CbCr frame, then holds it.
+        let paused_cover = program_demand(ProgramDemandInput {
+            paused: true,
+            covered: true,
+            rgb_requested: true,
+            ..base
+        });
+        assert!(paused_cover.draw && paused_cover.need_ycbcr && paused_cover.ycbcr_wanted);
+        let paused_held = program_demand(ProgramDemandInput {
+            paused: true,
+            covered: true,
+            rgb_requested: true,
+            program_has_frame: true,
+            program_current: true,
+            ..base
+        });
+        assert!(!paused_held.draw && !paused_held.need_ycbcr && paused_held.ycbcr_wanted);
+        // Protected output (recording warm-up / virtual camera) ignores pause.
+        let prot = program_demand(ProgramDemandInput {
+            paused: true,
+            protected_wanted: true,
+            protected_due: true,
+            ..base
+        });
+        assert!(prot.draw && prot.need_ycbcr && prot.ycbcr_wanted);
+        // BGRA platforms keep the single drawn canvas feeding both slots.
+        let bgra = program_demand(ProgramDemandInput {
+            ycbcr_platform: false,
+            rgb_requested: true,
+            rgb_grid_due: true,
+            ..base
+        });
+        assert!(bgra.draw && bgra.need_ycbcr && bgra.need_rgb && bgra.ycbcr_wanted);
+
+        // `slot_of_sized_for` keeps RGB-only and Y'CbCr demand in separate counters.
+        let setup = empty_engine_setup();
+        let engine = Engine::start(&inert::Inert::default(), &setup, None, None).unwrap();
+        let _ = slot_of_sized_for(&engine.inner, PROGRAM, 60, (None, None), true).unwrap();
+        assert_eq!(
+            engine
+                .inner
+                .main
+                .program_rgb_wanted
+                .swap(0, Ordering::SeqCst),
+            60
+        );
+        assert_eq!(engine.inner.control.take_program_wanted(), 0);
+        let _ = slot_of_sized_for(&engine.inner, PROGRAM, 30, (None, None), false).unwrap();
+        assert_eq!(
+            engine
+                .inner
+                .main
+                .program_rgb_wanted
+                .swap(0, Ordering::SeqCst),
+            0
+        );
+        assert_eq!(engine.inner.control.take_program_wanted(), 30);
+        engine.stop();
+
+        // Still-scene reuse must redraw when a Y'CbCr or RGB consumer attaches
+        // or when the requested Y'CbCr bit depth changes.
+        let rgb_only = DrawOutputs {
+            rgb: true,
+            ycbcr: false,
+            ten_bit: false,
+        };
+        let ycbcr_8 = DrawOutputs {
+            rgb: false,
+            ycbcr: true,
+            ten_bit: false,
+        };
+        let ycbcr_10 = DrawOutputs {
+            rgb: false,
+            ycbcr: true,
+            ten_bit: true,
+        };
+        let both_8 = DrawOutputs {
+            rgb: true,
+            ycbcr: true,
+            ten_bit: false,
+        };
+        let both_10 = DrawOutputs {
+            rgb: true,
+            ycbcr: true,
+            ten_bit: true,
+        };
+        assert!(program::outputs_reusable(rgb_only, rgb_only));
+        assert!(!program::outputs_reusable(rgb_only, ycbcr_8));
+        assert!(!program::outputs_reusable(rgb_only, ycbcr_10));
+        assert!(!program::outputs_reusable(rgb_only, both_8));
+        assert!(!program::outputs_reusable(ycbcr_8, rgb_only));
+        assert!(program::outputs_reusable(both_8, rgb_only));
+        assert!(program::outputs_reusable(both_8, ycbcr_8));
+        assert!(!program::outputs_reusable(both_8, ycbcr_10));
+        assert!(!program::outputs_reusable(both_10, ycbcr_8));
+        assert!(program::outputs_reusable(both_10, ycbcr_10));
+        assert!(program::outputs_reusable(both_10, rgb_only));
+    }
+
+    #[test]
+    fn encoder_is_ten_bit_and_clear_guard_match_codecs() {
+        use isocast_protocol::{Container, Encoder, EncoderQuality, QualityPreset};
+        let enc = |codec, quality, bit_depth| Encoder {
+            codec,
+            quality,
+            container: Container::Mov,
+            bit_depth,
+        };
+        assert!(!encoder_is_ten_bit(&enc(
+            Codec::H264,
+            EncoderQuality::Value(80),
+            8
+        )));
+        assert!(!encoder_is_ten_bit(&enc(
+            Codec::Hevc,
+            EncoderQuality::Value(80),
+            8
+        )));
+        assert!(!encoder_is_ten_bit(&enc(
+            Codec::Hevc,
+            EncoderQuality::Value(100),
+            8
+        )));
+        assert!(encoder_is_ten_bit(&enc(
+            Codec::Hevc,
+            EncoderQuality::Value(80),
+            10
+        )));
+        assert!(encoder_is_ten_bit(&enc(
+            Codec::Hevc,
+            EncoderQuality::Preset(QualityPreset::Incredible),
+            8,
+        )));
+        for codec in [
+            Codec::Prores422Proxy,
+            Codec::Prores422Lt,
+            Codec::Prores422,
+            Codec::Prores422Hq,
+            Codec::Prores4444,
+        ] {
+            assert!(encoder_is_ten_bit(&enc(
+                codec,
+                EncoderQuality::Value(80),
+                8
+            )));
+        }
+        let count = Arc::new(AtomicU32::new(0));
+        count.fetch_add(1, Ordering::AcqRel);
+        let mut guard = ClearTenBit(Vec::new());
+        guard.0.push(count.clone());
+        assert_eq!(count.load(Ordering::Acquire), 1);
+        drop(guard);
+        assert_eq!(count.load(Ordering::Acquire), 0);
     }
 }

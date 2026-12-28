@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::{Applied, Tuning};
 use crate::change::Difference;
 use crate::stream::{StreamService, StreamSettings};
-use crate::{Codec, EncoderQuality, QualityPreset, Setup, SourceKind};
+use crate::{CanvasId, Codec, EncoderQuality, QualityPreset, Setup, SourceKind};
 
 /// The params of `obs_discover`, all optional.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -70,17 +70,32 @@ impl Goal {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpeedTestParams {
-    /// The service to test against; the live setup's stream service if
-    /// absent.
+    /// A destination of the live setup (`main`, or an id in
+    /// `stream.destinations`): tests that destination with its own stored
+    /// key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// Which canvas's stream: `main` (the default, `[stream]`), `vertical`
+    /// (`[vertical.stream]`) or a `[[canvases]]` id. Each canvas keeps its
+    /// own destinations and keys.
+    #[serde(default, skip_serializing_if = "CanvasId::is_main")]
+    pub canvas: CanvasId,
+    /// The service to test against; the chosen destination's (or live
+    /// setup's main) stream service if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<StreamService>,
     /// Its ingest server (`rtmp://host/app`); the service's default, or the
-    /// live setup's, if absent. Required for custom and Kick.
+    /// chosen destination's, if absent. Required for custom and Kick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     /// How long to send for, 3 to 20 seconds; 8 if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u32>,
+    /// Allow publishing filler video to a `custom` server, which has no
+    /// test mode and may go live if it relays to a live service (such as X).
+    /// Refused from remote callers and plugins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_live: bool,
 }
 
 /// What `speed_test` measured, or why it couldn't, and the stream bitrate
@@ -218,12 +233,34 @@ pub struct StreamChoice {
 /// `setup` changed for `goal` (see the module's rules), before `tune`
 /// checks it, with notes on what changed.
 pub fn prepare(setup: &Setup, goal: Goal, stream: Option<&StreamChoice>) -> (Setup, Vec<String>) {
+    prepare_with_preferred(setup, goal, stream, Codec::platform_default())
+}
+
+fn prepare_with_preferred(
+    setup: &Setup,
+    goal: Goal,
+    stream: Option<&StreamChoice>,
+    preferred: Codec,
+) -> (Setup, Vec<String>) {
     let mut out = setup.clone();
     let mut notes = Vec::new();
     if goal.records() {
+        let mut reset_depth = false;
         let program = &mut out.recording.program;
         program.enabled = true;
-        quality_encoder(&mut program.encoder.codec, &mut program.encoder.quality);
+        let program_was_hevc = program.encoder.codec == Codec::Hevc;
+        quality_encoder(
+            &mut program.encoder.codec,
+            &mut program.encoder.quality,
+            preferred,
+        );
+        if program_was_hevc
+            && program.encoder.codec == Codec::H264
+            && program.encoder.bit_depth == 10
+        {
+            program.encoder.bit_depth = 8;
+            reset_depth = true;
+        }
         let iso = &mut out.recording.iso;
         if iso.sources.is_empty() {
             iso.sources = setup
@@ -248,13 +285,36 @@ pub fn prepare(setup: &Setup, goal: Goal, stream: Option<&StreamChoice>) -> (Set
             }
         }
         iso.enabled = !iso.sources.is_empty();
-        quality_encoder(&mut iso.encoder.codec, &mut iso.encoder.quality);
+        let iso_was_hevc = iso.encoder.codec == Codec::Hevc;
+        let iso_was_ten = iso.encoder.depth() == 10;
+        quality_encoder(&mut iso.encoder.codec, &mut iso.encoder.quality, preferred);
+        if iso_was_hevc && iso.encoder.codec == Codec::H264 {
+            if iso.encoder.bit_depth == Some(10) {
+                iso.encoder.bit_depth = Some(8);
+                reset_depth = true;
+            } else if iso_was_ten {
+                reset_depth = true;
+            }
+            for source in &mut out.sources {
+                if source.encoder.bit_depth == Some(10) {
+                    source.encoder.bit_depth = Some(8);
+                    reset_depth = true;
+                }
+            }
+        }
+        if reset_depth {
+            notes.push(
+                "switched 10-bit HEVC to 8-bit H.264 (H.264 only supports 8-bit here)".into(),
+            );
+        }
     } else if out.recording.iso.enabled {
         out.recording.iso.enabled = false;
-        notes.push(
+        notes.push(if out.recording.program.enabled {
             "ISO files are off, so the encoders serve the stream (the program is still recorded)"
-                .into(),
-        );
+                .into()
+        } else {
+            "ISO files are off, so the encoders serve the stream".into()
+        });
     }
     if let (true, Some(choice)) = (goal.streams(), stream) {
         let mut kbps = stream_bitrate(choice.service, choice.upload_kbps, out.canvas.fps);
@@ -298,19 +358,18 @@ pub fn prepare(setup: &Setup, goal: Goal, stream: Option<&StreamChoice>) -> (Set
     (out, notes)
 }
 
-/// Favour quality: HEVC at the High preset (H.264 where the platform
-/// records that only, `Codec::platform_default`), keeping ProRes or a
-/// better preset.
-fn quality_encoder(codec: &mut Codec, quality: &mut EncoderQuality) {
+/// Favour quality: switch H.264/HEVC to `preferred` (HEVC on macOS and
+/// Windows; H.264 on Linux, where only 8-bit H.264 is recorded) and raise
+/// quality up to the High preset, keeping ProRes or a better quality setting.
+fn quality_encoder(codec: &mut Codec, quality: &mut EncoderQuality, preferred: Codec) {
     if !matches!(codec, Codec::H264 | Codec::Hevc) {
         return;
     }
-    *codec = Codec::platform_default();
-    let better = matches!(
-        quality,
-        EncoderQuality::Preset(QualityPreset::VeryHigh | QualityPreset::Incredible)
-    ) || matches!(quality, EncoderQuality::Value(v) if *v > 60);
-    if !better {
+    if matches!(preferred, Codec::H264 | Codec::Hevc) {
+        *codec = preferred;
+    }
+    let high = EncoderQuality::Preset(QualityPreset::High).value();
+    if quality.value() <= high {
         *quality = EncoderQuality::Preset(QualityPreset::High);
     }
 }
@@ -497,6 +556,101 @@ mod tests {
                 "1080p60, {} High, 2 ISO files, 6 Mbps stream",
                 codec_label(Codec::platform_default())
             )
+        );
+    }
+
+    #[test]
+    fn speed_test_params_defaults_omit_optional_fields() {
+        let params = SpeedTestParams::default();
+        assert!(!params.allow_live);
+        assert!(params.canvas.is_main());
+        assert_eq!(
+            serde_json::to_value(&params).unwrap(),
+            serde_json::json!({})
+        );
+        let parsed: SpeedTestParams = serde_json::from_value(serde_json::json!({
+            "destination": "twitch",
+            "canvas": "square",
+            "allow_live": true,
+        }))
+        .unwrap();
+        assert_eq!(parsed.destination.as_deref(), Some("twitch"));
+        assert_eq!(parsed.canvas.as_str(), "square");
+        assert!(parsed.allow_live);
+    }
+
+    #[test]
+    fn quality_encoder_follows_preferred_codec_and_resets_ten_bit() {
+        let mut codec = Codec::Hevc;
+        let mut quality = EncoderQuality::Value(65);
+        quality_encoder(&mut codec, &mut quality, Codec::H264);
+        assert_eq!(codec, Codec::H264);
+        assert_eq!(quality, EncoderQuality::Preset(QualityPreset::High));
+
+        let mut prores = Codec::Prores422;
+        let mut prores_q = EncoderQuality::Value(65);
+        quality_encoder(&mut prores, &mut prores_q, Codec::H264);
+        assert_eq!(prores, Codec::Prores422);
+
+        let mut at_high =
+            EncoderQuality::Value(EncoderQuality::Preset(QualityPreset::High).value());
+        quality_encoder(&mut codec, &mut at_high, Codec::H264);
+        assert_eq!(at_high, EncoderQuality::Preset(QualityPreset::High));
+
+        let mut above = EncoderQuality::Value(71);
+        quality_encoder(&mut codec, &mut above, Codec::H264);
+        assert_eq!(above, EncoderQuality::Value(71));
+
+        let mut ten_bit = setup();
+        ten_bit.recording.program.encoder.codec = Codec::Hevc;
+        ten_bit.recording.program.encoder.bit_depth = 10;
+        ten_bit.recording.iso.encoder.codec = Codec::Hevc;
+        ten_bit.recording.iso.encoder.bit_depth = Some(10);
+        ten_bit.sources[0].encoder.bit_depth = Some(10);
+
+        // Where H.264 is preferred (Linux), HEVC switches to H.264 and every
+        // 10-bit depth resets to 8-bit with a note.
+        let (h264, h264_notes) =
+            prepare_with_preferred(&ten_bit, Goal::Recording, None, Codec::H264);
+        assert_eq!(h264.recording.program.encoder.codec, Codec::H264);
+        assert_eq!(h264.recording.program.encoder.bit_depth, 8);
+        assert_eq!(h264.recording.iso.encoder.codec, Codec::H264);
+        assert_eq!(h264.recording.iso.encoder.bit_depth, Some(8));
+        assert_eq!(h264.sources[0].encoder.bit_depth, Some(8));
+        assert_eq!(h264.sources[1].encoder.bit_depth, None);
+        assert!(
+            h264_notes.iter().any(|n| n.contains("8-bit H.264")),
+            "{h264_notes:?}"
+        );
+        assert!(h264.validate().is_empty(), "{:?}", h264.validate());
+
+        // Where HEVC is preferred (macOS/Windows), 10-bit HEVC stays intact.
+        let (hevc, hevc_notes) =
+            prepare_with_preferred(&ten_bit, Goal::Recording, None, Codec::Hevc);
+        assert_eq!(hevc.recording.program.encoder.codec, Codec::Hevc);
+        assert_eq!(hevc.recording.program.encoder.bit_depth, 10);
+        assert_eq!(hevc.recording.iso.encoder.codec, Codec::Hevc);
+        assert_eq!(hevc.recording.iso.encoder.bit_depth, Some(10));
+        assert_eq!(hevc.sources[0].encoder.bit_depth, Some(10));
+        assert!(!hevc_notes.iter().any(|n| n.contains("8-bit H.264")));
+        assert!(hevc.validate().is_empty(), "{:?}", hevc.validate());
+
+        let (out, _) = prepare(&ten_bit, Goal::Recording, None);
+        assert_eq!(
+            out.recording.program.encoder.codec,
+            Codec::platform_default()
+        );
+        assert_eq!(out.recording.iso.encoder.codec, Codec::platform_default());
+        assert!(out.validate().is_empty(), "{:?}", out.validate());
+
+        let mut no_program = setup();
+        no_program.recording.program.enabled = false;
+        no_program.recording.iso.enabled = true;
+        no_program.recording.iso.sources = vec!["screen".into()];
+        let (_, notes) = prepare(&no_program, Goal::Streaming, None);
+        assert_eq!(
+            notes,
+            ["ISO files are off, so the encoders serve the stream"]
         );
     }
 }

@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 
+use crate::record::Lock as Mutex;
 use isocast_protocol::BackgroundRemovalBackend;
-use parking_lot::Mutex;
 use tract_onnx::prelude::*;
 
 const MODEL: &[u8] =

@@ -6,12 +6,11 @@ use isocast_protocol::manifest::{
     VideoFaultKind, VideoIncident, VideoRecovery, VideoRecoveryScope as Scope,
     VideoRecoveryState as State,
 };
-use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
-use super::{file::file_end, pause::Cuts};
+use super::{Lock, file::file_end, pause::Cuts};
 use crate::Time;
 
 /// A writer's view of its take, including its pause mapping. The movie uses
@@ -54,11 +53,9 @@ impl OutputRecovery {
             self.can_resume(ticket, saved, now),
             "stale rollover generation"
         );
-        let epoch = self
-            .clock
-            .state
-            .read()
-            .map(Time::from_nanos(self.plan.epoch.load(Ordering::Acquire)));
+        let raw_epoch = self.plan.epoch.load(Ordering::Acquire);
+        anyhow::ensure!(raw_epoch != i64::MIN, "rollover take has no epoch yet");
+        let epoch = self.clock.state.read().map(Time::from_nanos(raw_epoch));
         let offset = saved.saturating_since(epoch);
         let first_name = self
             .plan
@@ -85,7 +82,11 @@ impl OutputRecovery {
         let mut parts = self.plan.parts.lock();
         let number = parts.len().max(1) as u32 + 1;
         let changed = ledger.update(ticket.incident, now, |e| {
-            if e.attempts.last() != Some(&ticket) || e.rollover.is_some() {
+            if e.attempts.last() != Some(&ticket)
+                || e.rollover
+                    .as_ref()
+                    .is_some_and(|r| r.state != RolloverState::ReservedNoMedia)
+            {
                 return false;
             }
             e.rollover = Some(VideoRollover {
@@ -236,7 +237,11 @@ impl OutputRecovery {
                     return false;
                 }
                 e.resumed = Some(picture);
-                if let Some(roll) = e.rollover.as_mut() {
+                if let Some(roll) = e
+                    .rollover
+                    .as_mut()
+                    .filter(|r| r.state == RolloverState::Pending)
+                {
                     roll.state = RolloverState::Committed;
                     e.reason.push_str("; committed_seconds stays at the continuous prefix before the picture gap; resumed in a new output part with ");
                 } else {
@@ -467,8 +472,8 @@ pub enum RetryRefused {
 /// belongs to one incident in this ledger; stale callbacks cannot close a
 /// later one. All event times are uncut host times, never since a retry.
 pub struct VideoRecoveryLedger {
-    pub(super) part_commits: Mutex<Vec<PartCheckpoint>>,
-    entries: Mutex<Vec<Incident>>,
+    pub(super) part_commits: Lock<Vec<PartCheckpoint>>,
+    entries: Lock<Vec<Incident>>,
     revision: AtomicU64,
     stop: AtomicI64,
     limited_from: AtomicI64,

@@ -7,9 +7,9 @@
 //! program's thread or touches its compositor, so the program and the
 //! recordings don't wait for it; it only shares the GPU.
 
-use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use isocast_protocol::CanvasId;
@@ -39,10 +39,18 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 /// The prefix of a scene target.
 pub(crate) const PREFIX: &str = "scene:";
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The scenes being watched, and whether the thread drawing them runs.
 pub(super) struct SceneFeeds<F> {
     canvas: CanvasId,
     state: Mutex<State<F>>,
+    /// Fast path so `publish` and `clear_reuse` skip locking when no scene
+    /// feed is watched. Updated only while holding `state`; whenever `feeds`
+    /// is empty, `state.publishing` is `[None, None]`.
+    has_watchers: AtomicBool,
     timeline: Arc<Timeline>,
 }
 
@@ -60,8 +68,16 @@ struct State<F> {
 }
 
 /// A watched scene: its id, where its frames go, and the rate asked for.
-type MaxSize = (Option<u32>, Option<u32>);
-type Watching<F> = (Arc<str>, Arc<FrameSlot<F>>, u32, Vec<MaxSize>);
+pub(super) type MaxSize = (Option<u32>, Option<u32>);
+pub(super) struct Watching {
+    pub(super) id: Arc<str>,
+    pub(super) fps: u32,
+    pub(super) sizes: Vec<MaxSize>,
+    /// Most recently requested size, kept only while `sizes` is empty during
+    /// the `[RATE_HOLD, HOLD)` close grace so a scene without a compositor
+    /// yet does not open at full canvas size.
+    pub(super) latest_size: Option<MaxSize>,
+}
 struct Drawing<P: Platform> {
     compositor: Option<Compositor<P>>,
     version: u64,
@@ -93,6 +109,7 @@ impl<F: Clone> SceneFeeds<F> {
                 running: false,
                 failure: None,
             }),
+            has_watchers: AtomicBool::new(false),
             timeline,
         }
     }
@@ -108,7 +125,7 @@ impl<F: Clone> SceneFeeds<F> {
         size: (Option<u32>, Option<u32>),
         monitor_only: bool,
     ) -> Result<(Arc<FrameSlot<F>>, bool, bool), String> {
-        let mut state = self.state.lock();
+        let mut state = lock(&self.state);
         let now = Instant::now();
         if !state.running
             && let Some((error, _, retry)) = &state.failure
@@ -123,8 +140,8 @@ impl<F: Clone> SceneFeeds<F> {
         let watched = state.feeds.entry(id.into()).or_insert_with(|| {
             added = true;
             Watched {
-                slot: Arc::new(FrameSlot::with_capacity(self.timeline.clone(), 1)),
-                monitor_slot: Arc::new(FrameSlot::with_capacity(self.timeline.clone(), 1)),
+                slot: Arc::new(FrameSlot::cover_scoped(self.timeline.clone(), 1)),
+                monitor_slot: Arc::new(FrameSlot::cover_scoped(self.timeline.clone(), 1)),
                 fps: 0,
                 fps_asked: now,
                 asked: now,
@@ -151,6 +168,7 @@ impl<F: Clone> SceneFeeds<F> {
         } else {
             watched.slot.clone()
         };
+        self.has_watchers.store(true, Ordering::Release);
         let start = !std::mem::replace(&mut state.running, true);
         Ok((slot, start, added))
     }
@@ -159,7 +177,7 @@ impl<F: Clone> SceneFeeds<F> {
     /// multiview tiles and scene projectors keep browser sources active.
     pub(super) fn sync_active(&self, scenes: Option<&ProgramScenes<F>>) {
         let ids: Vec<Arc<str>> = {
-            let state = self.state.lock();
+            let state = lock(&self.state);
             let now = Instant::now();
             state
                 .feeds
@@ -190,14 +208,19 @@ impl<F: Clone> SceneFeeds<F> {
     /// The scenes still watched and their rates (those nobody asked for
     /// within [`HOLD`] are let go), or none: the thread is then marked
     /// stopped and must end.
-    fn watched(&self) -> Option<Vec<Watching<F>>> {
-        let mut state = self.state.lock();
-        let now = Instant::now();
+    fn watched(&self) -> Option<Vec<Watching>> {
+        self.watched_at(Instant::now())
+    }
+
+    pub(super) fn watched_at(&self, now: Instant) -> Option<Vec<Watching>> {
+        let mut state = lock(&self.state);
         state
             .feeds
-            .retain(|_, watched| now.duration_since(watched.asked) < HOLD);
+            .retain(|_, watched| now.saturating_duration_since(watched.asked) < HOLD);
         if state.feeds.is_empty() {
+            state.publishing = [None, None];
             state.running = false;
+            self.has_watchers.store(false, Ordering::Release);
             return None;
         }
         Some(
@@ -205,17 +228,28 @@ impl<F: Clone> SceneFeeds<F> {
                 .feeds
                 .iter()
                 .map(|(id, watched)| {
-                    (
-                        id.clone(),
-                        watched.slot.clone(),
-                        watched.fps,
-                        watched
-                            .sizes
-                            .iter()
-                            .filter(|(_, asked)| now.duration_since(*asked) < RATE_HOLD)
-                            .map(|(size, _)| *size)
-                            .collect(),
-                    )
+                    let sizes: Vec<MaxSize> = watched
+                        .sizes
+                        .iter()
+                        .filter(|(_, asked)| now.saturating_duration_since(*asked) < RATE_HOLD)
+                        .map(|(size, _)| *size)
+                        .collect();
+                    let latest_size = sizes
+                        .is_empty()
+                        .then(|| {
+                            watched
+                                .sizes
+                                .iter()
+                                .max_by_key(|(_, asked)| *asked)
+                                .map(|(size, _)| *size)
+                        })
+                        .flatten();
+                    Watching {
+                        id: id.clone(),
+                        fps: watched.fps,
+                        sizes,
+                        latest_size,
+                    }
                 })
                 .collect(),
         )
@@ -224,7 +258,7 @@ impl<F: Clone> SceneFeeds<F> {
     /// The thread is gone (the engine stops): start a new one at the
     /// next ask.
     pub(super) fn stopped(&self) {
-        self.state.lock().running = false;
+        lock(&self.state).running = false;
         self.clear_active();
     }
 
@@ -232,7 +266,7 @@ impl<F: Clone> SceneFeeds<F> {
     /// that doubles with each failure in a row, which it returns.
     pub(super) fn failed(&self, error: String) -> Duration {
         let wait = {
-            let mut state = self.state.lock();
+            let mut state = lock(&self.state);
             state.running = false;
             let failures = state.failure.as_ref().map_or(0, |(_, n, _)| *n) + 1;
             let wait = RETRY_FIRST
@@ -247,7 +281,7 @@ impl<F: Clone> SceneFeeds<F> {
 
     /// The thread draws again: a later failure waits the shortest time.
     fn recovered(&self) {
-        self.state.lock().failure = None;
+        lock(&self.state).failure = None;
     }
 
     /// Publish a completed, labelled scene picture. Program/preview hand
@@ -264,7 +298,56 @@ impl<F: Clone> SceneFeeds<F> {
         reused: bool,
         retain: fn(&F, crate::FrameUse) -> Option<F>,
     ) {
-        let mut state = self.state.lock();
+        if !self.has_watchers.load(Ordering::Acquire) {
+            return;
+        }
+        let observed = self.timeline.cover().map(|gate| {
+            let times = gate.times();
+            let until = gate.until();
+            (times, until)
+        });
+        self.publish_with_cover(id, version, frame, at, publisher, reused, observed, retain);
+    }
+
+    /// Publish a scene picture tagged with the `(cover.times(), cover.until())`
+    /// snapshot observed before drawing it, so a frame drawn under `Time::MAX`
+    /// (even with `at >= t_off`) is rejected or immediately invalidated when
+    /// `Cover::off` runs.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn publish_with_cover(
+        &self,
+        id: &str,
+        version: u64,
+        frame: F,
+        at: Time,
+        publisher: Option<Feed>,
+        reused: bool,
+        observed: Option<(u64, Time)>,
+        retain: fn(&F, crate::FrameUse) -> Option<F>,
+    ) {
+        if !self.has_watchers.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some((times, until)) = observed {
+            match self.timeline.cover() {
+                Some(gate) => {
+                    if gate.until() != until || gate.times() != times {
+                        return;
+                    }
+                }
+                // Without a shared gate to invalidate the slot on `Cover::off`,
+                // fail closed instead of publishing a covered-era frame.
+                None if until == Time::MAX => return,
+                None => {}
+            }
+            if until != Time::MAX && at < until {
+                return;
+            }
+        }
+        let mut state = lock(&self.state);
+        if state.feeds.is_empty() {
+            return;
+        }
         if let Some(publisher) = publisher {
             match &mut state.publishing[publisher as usize] {
                 Some((scene, time)) if &**scene == id => *time = at,
@@ -274,13 +357,15 @@ impl<F: Clone> SceneFeeds<F> {
         let Some(watched) = state.feeds.get_mut(id) else {
             return;
         };
+        let stale_cover = !watched.slot.current();
         if watched
             .published
-            .is_some_and(|(drawn, last)| version < drawn || at < last)
+            .is_some_and(|(drawn, last)| version < drawn || (!stale_cover && at < last))
         {
             return;
         }
-        let version_changed = watched.published.is_none_or(|(drawn, _)| drawn != version);
+        let version_changed =
+            stale_cover || watched.published.is_none_or(|(drawn, _)| drawn != version);
         let next = retain(&frame, crate::FrameUse::Auxiliary).or_else(|| {
             // Readers/GPU submissions hold their own leases. Retiring this
             // stale publication must not require a seventeenth cache permit.
@@ -294,16 +379,36 @@ impl<F: Clone> SceneFeeds<F> {
             }
             return;
         };
-        watched.published = Some((version, at));
-        if !reused || version_changed || !watched.monitor_slot.has_frame() {
-            watched.monitor_slot.push(frame.clone(), at);
+        let push_monitor = !reused
+            || version_changed
+            || !watched.monitor_slot.has_frame()
+            || !watched.monitor_slot.current();
+        let accepted = match observed {
+            Some((times, until)) => {
+                if push_monitor {
+                    watched
+                        .monitor_slot
+                        .push_cover_scoped(frame.clone(), at, times, until);
+                }
+                watched.slot.push_cover_scoped(frame, at, times, until)
+            }
+            None => {
+                if push_monitor {
+                    watched.monitor_slot.push(frame.clone(), at);
+                }
+                watched.slot.push(frame, at);
+                true
+            }
+        };
+        if accepted {
+            watched.published = Some((version, at));
+        } else if let Some(publisher) = publisher {
+            state.publishing[publisher as usize] = None;
         }
-        watched.slot.push(frame, at);
     }
 
     fn reused(&self, id: &str, tick: Time) -> bool {
-        self.state
-            .lock()
+        lock(&self.state)
             .publishing
             .iter()
             .flatten()
@@ -313,11 +418,14 @@ impl<F: Clone> SceneFeeds<F> {
     }
 
     pub(super) fn clear_reuse(&self, publisher: Feed) {
-        self.state.lock().publishing[publisher as usize] = None;
+        if !self.has_watchers.load(Ordering::Acquire) {
+            return;
+        }
+        lock(&self.state).publishing[publisher as usize] = None;
     }
 
     pub(super) fn clear_gpu_slots(&self) {
-        let mut state = self.state.lock();
+        let mut state = lock(&self.state);
         for w in state.feeds.values_mut() {
             w.slot.clear();
             w.monitor_slot.clear();
@@ -338,6 +446,28 @@ impl<F: Clone> Drop for ClearSceneFeedsActive<F> {
     fn drop(&mut self) {
         self.0.clear_active();
     }
+}
+
+/// Pick the raster size for a watched scene. When no viewer asked within
+/// [`RATE_HOLD`] (the `[2s, 3s)` close grace before [`HOLD`]), keep the
+/// existing compositor's size instead of rebuilding a closing tile at full
+/// canvas size.
+pub(super) fn target_size(
+    canvas: (u32, u32),
+    sizes: &[MaxSize],
+    latest: Option<MaxSize>,
+    current: Option<(u32, u32)>,
+) -> (u32, u32) {
+    let fit =
+        |size: MaxSize| super::shared_frames::fitted(canvas, crate::governor::monitor_size(size));
+    sizes
+        .iter()
+        .copied()
+        .map(fit)
+        .max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))
+        .or(current)
+        .or_else(|| latest.map(fit))
+        .unwrap_or(canvas)
 }
 
 pub(super) fn run<P: Platform>(
@@ -368,9 +498,9 @@ pub(super) fn run<P: Platform>(
         let Some(watched) = feeds.watched() else {
             return Ok(());
         };
-        drawing.retain(|id, _| watched.iter().any(|(watched, ..)| watched == id));
+        drawing.retain(|id, _| watched.iter().any(|item| &item.id == id));
         if let Some(latest) = scenes() {
-            let mut ids: Vec<Arc<str>> = watched.iter().map(|(id, ..)| id.clone()).collect();
+            let mut ids: Vec<Arc<str>> = watched.iter().map(|item| item.id.clone()).collect();
             ids.sort();
             let key = (latest.version, ids);
             if active_key.as_ref() != Some(&key) {
@@ -381,7 +511,7 @@ pub(super) fn run<P: Platform>(
         let now = Instant::now();
         let next = watched
             .iter()
-            .map(|(id, ..)| drawing.get(id).map_or(now, |drawing| drawing.due))
+            .map(|item| drawing.get(&item.id).map_or(now, |drawing| drawing.due))
             .min()
             .unwrap_or(now);
         if next > now {
@@ -394,7 +524,13 @@ pub(super) fn run<P: Platform>(
         };
         let tick = platform.now();
         let canvas = latest.compiled.canvas;
-        for (id, _, fps, sizes) in &watched {
+        for Watching {
+            id,
+            fps,
+            sizes,
+            latest_size,
+        } in &watched
+        {
             let Drawing {
                 compositor,
                 version,
@@ -426,13 +562,15 @@ pub(super) fn run<P: Platform>(
                 // its next completed frame will catch up without a rebuild.
                 continue;
             }
-            let size = sizes
-                .iter()
-                .map(|size| {
-                    super::shared_frames::fitted(canvas, crate::governor::monitor_size(*size))
-                })
-                .max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))
-                .unwrap_or(canvas);
+            let size = target_size(
+                canvas,
+                sizes,
+                *latest_size,
+                compositor
+                    .as_ref()
+                    .filter(|c| c.canvas() == canvas)
+                    .map(Compositor::size),
+            );
             if compositor
                 .as_ref()
                 .is_none_or(|c| c.canvas() != canvas || (c.size() != size && now >= *resize_after))
@@ -448,8 +586,22 @@ pub(super) fn run<P: Platform>(
                 *version = latest.version;
                 compositor.adopt(latest.clone(), tick);
             }
-            // A named scene can also be a virtual camera's input.
-            compositor.follow_cover(cover, tick);
+            // A named scene can also be a virtual camera's input. Snapshot
+            // `(times, until)` around `follow_cover` so the published frame
+            // is bound to the exact cutoff `draw` used; `Cover::off` updates
+            // `until` without bumping `times`, and `tick < until` makes
+            // `follow_cover` select `Time::MAX` (allowing during-cover screen
+            // pixels for local previews).
+            let cover_times = cover.times();
+            let cover_until = cover.until();
+            let covered = compositor.follow_cover(cover, tick);
+            if cover.until() != cover_until
+                || cover.times() != cover_times
+                || covered != (cover_until == Time::MAX)
+            {
+                *due = now + Duration::from_millis(1);
+                continue;
+            }
             let scene = OnAir {
                 scene: id.clone(),
                 from: None,
@@ -457,11 +609,26 @@ pub(super) fn run<P: Platform>(
             if let Some((frame, reused)) =
                 compositor.draw(Feed::Preview, Some(&scene), tick, tick, true)?
             {
+                if cover.until() != cover_until || cover.times() != cover_times {
+                    frame.then(|_, _| {});
+                    *due = now + Duration::from_millis(1);
+                    continue;
+                }
                 let publish = feeds.clone();
                 let id = id.clone();
                 let version = *version;
+                let observed = Some((cover_times, cover_until));
                 frame.then(move |(rgb, _), _| {
-                    publish.publish(&id, version, rgb, tick, None, reused, P::retain_frame)
+                    publish.publish_with_cover(
+                        &id,
+                        version,
+                        rgb,
+                        tick,
+                        None,
+                        reused,
+                        observed,
+                        P::retain_frame,
+                    );
                 });
                 if !std::mem::replace(&mut drew, true) {
                     feeds.recovered();

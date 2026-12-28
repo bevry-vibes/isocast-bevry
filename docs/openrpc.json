@@ -12504,6 +12504,7 @@
         "type": "object"
       },
       "HiddenApp": {
+        "additionalProperties": false,
         "description": "An app a display source leaves out of its picture.",
         "properties": {
           "id": {
@@ -13457,7 +13458,7 @@
         "description": "The ISO files' encoder: [`Encoder`]'s fields, but `bit_depth` can be\nleft out (it then stays out when saved).",
         "properties": {
           "bit_depth": {
-            "description": "8 or 10, for every ISO file without a depth of its own (a source's\n`encoder.bit_depth`). 10-bit HEVC uses the Main 10 profile, which\navoids banding in gradients, and captures displays, windows and\napplications in 10 bits, at more encoder work and bigger files.\nProRes is always 10-bit; H.264 can only be 8-bit. A set 8 stays 8\neven at the incredible preset. Left out: 8, but 10 at incredible\nHEVC.",
+            "description": "8 or 10, for every ISO file without a depth of its own (a source's\n`encoder.bit_depth`). 10-bit HEVC uses the Main 10 profile, which\navoids banding in gradients, and captures displays, windows and\napplications in 10 bits, at more encoder work and bigger files.\nProRes is always 10-bit; H.264 can only be 8-bit. A set 8 stays 8\neven at the incredible preset. Left out: 8, but 10 for ProRes and at\nincredible HEVC.",
             "format": "uint8",
             "maximum": 255,
             "minimum": 0,
@@ -13497,7 +13498,7 @@
         "description": "The ISO files' encoder: [`Encoder`]'s fields, but `bit_depth` can be\nleft out (it then stays out when saved).",
         "properties": {
           "bit_depth": {
-            "description": "8 or 10, for every ISO file without a depth of its own (a source's\n`encoder.bit_depth`). 10-bit HEVC uses the Main 10 profile, which\navoids banding in gradients, and captures displays, windows and\napplications in 10 bits, at more encoder work and bigger files.\nProRes is always 10-bit; H.264 can only be 8-bit. A set 8 stays 8\neven at the incredible preset. Left out: 8, but 10 at incredible\nHEVC.",
+            "description": "8 or 10, for every ISO file without a depth of its own (a source's\n`encoder.bit_depth`). 10-bit HEVC uses the Main 10 profile, which\navoids banding in gradients, and captures displays, windows and\napplications in 10 bits, at more encoder work and bigger files.\nProRes is always 10-bit; H.264 can only be 8-bit. A set 8 stays 8\neven at the incredible preset. Left out: 8, but 10 for ProRes and at\nincredible HEVC.",
             "format": "uint8",
             "maximum": 255,
             "minimum": 0,
@@ -26768,6 +26769,25 @@
       "SpeedTestParams": {
         "additionalProperties": false,
         "properties": {
+          "allow_live": {
+            "description": "Allow publishing filler video to a `custom` server, which has no\ntest mode and may go live if it relays to a live service (such as X).\nRefused from remote callers and plugins.",
+            "type": "boolean"
+          },
+          "canvas": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CanvasId"
+              }
+            ],
+            "description": "Which canvas's stream: `main` (the default, `[stream]`), `vertical`\n(`[vertical.stream]`) or a `[[canvases]]` id. Each canvas keeps its\nown destinations and keys."
+          },
+          "destination": {
+            "description": "A destination of the live setup (`main`, or an id in\n`stream.destinations`): tests that destination with its own stored\nkey.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "seconds": {
             "description": "How long to send for, 3 to 20 seconds; 8 if absent.",
             "format": "uint32",
@@ -26778,7 +26798,7 @@
             ]
           },
           "server": {
-            "description": "Its ingest server (`rtmp://host/app`); the service's default, or the\nlive setup's, if absent. Required for custom and Kick.",
+            "description": "Its ingest server (`rtmp://host/app`); the service's default, or the\nchosen destination's, if absent. Required for custom and Kick.",
             "type": [
               "string",
               "null"
@@ -26793,7 +26813,7 @@
                 "type": "null"
               }
             ],
-            "description": "The service to test against; the live setup's stream service if\nabsent."
+            "description": "The service to test against; the chosen destination's (or live\nsetup's main) stream service if absent."
           }
         },
         "type": "object"
@@ -36213,6 +36233,37 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "Allow publishing filler video to a `custom` server, which has no\ntest mode and may go live if it relays to a live service (such as X).\nRefused from remote callers and plugins.",
+          "name": "allow_live",
+          "schema": {
+            "description": "Allow publishing filler video to a `custom` server, which has no\ntest mode and may go live if it relays to a live service (such as X).\nRefused from remote callers and plugins.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Which canvas's stream: `main` (the default, `[stream]`), `vertical`\n(`[vertical.stream]`) or a `[[canvases]]` id. Each canvas keeps its\nown destinations and keys.",
+          "name": "canvas",
+          "schema": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CanvasId"
+              }
+            ],
+            "description": "Which canvas's stream: `main` (the default, `[stream]`), `vertical`\n(`[vertical.stream]`) or a `[[canvases]]` id. Each canvas keeps its\nown destinations and keys."
+          }
+        },
+        {
+          "description": "A destination of the live setup (`main`, or an id in\n`stream.destinations`): tests that destination with its own stored\nkey.",
+          "name": "destination",
+          "schema": {
+            "description": "A destination of the live setup (`main`, or an id in\n`stream.destinations`): tests that destination with its own stored\nkey.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "How long to send for, 3 to 20 seconds; 8 if absent.",
           "name": "seconds",
           "schema": {
@@ -36226,10 +36277,10 @@
           }
         },
         {
-          "description": "Its ingest server (`rtmp://host/app`); the service's default, or the\nlive setup's, if absent. Required for custom and Kick.",
+          "description": "Its ingest server (`rtmp://host/app`); the service's default, or the\nchosen destination's, if absent. Required for custom and Kick.",
           "name": "server",
           "schema": {
-            "description": "Its ingest server (`rtmp://host/app`); the service's default, or the\nlive setup's, if absent. Required for custom and Kick.",
+            "description": "Its ingest server (`rtmp://host/app`); the service's default, or the\nchosen destination's, if absent. Required for custom and Kick.",
             "type": [
               "string",
               "null"
@@ -36237,7 +36288,7 @@
           }
         },
         {
-          "description": "The service to test against; the live setup's stream service if\nabsent.",
+          "description": "The service to test against; the chosen destination's (or live\nsetup's main) stream service if absent.",
           "name": "service",
           "schema": {
             "anyOf": [
@@ -36248,7 +36299,7 @@
                 "type": "null"
               }
             ],
-            "description": "The service to test against; the live setup's stream service if\nabsent."
+            "description": "The service to test against; the chosen destination's (or live\nsetup's main) stream service if absent."
           }
         }
       ],

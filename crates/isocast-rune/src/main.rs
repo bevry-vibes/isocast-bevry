@@ -168,6 +168,12 @@ fn main() -> Result<()> {
             );
         }
     }
+    // Skip projector children: `isocast-diagnostics` stops scanning abnormal
+    // `isocast-ui` runs at the newest clean marker, so a projector exiting
+    // cleanly on stdin EOF would mask a crashed main window.
+    let _logs = projector
+        .is_none()
+        .then(|| isocast_diagnostics::init("isocast-ui", true));
     let spec = AppSpec {
         fonts: FONTS,
         families: ("Mona Sans", "Martian Mono"),
@@ -186,10 +192,7 @@ fn main() -> Result<()> {
         .app_id("dev.isocast.Isocast")
         .args(flags)
         .settle_ready(std::time::Duration::from_secs(6), App::capture_ready)
-        .on_key_capture(|s, event, tx| {
-            palette::key_first(s, event, tx.key_repeat(), tx.clock())
-                || s.quit == desktop::Quit::Idle && s.menu.is_none() && hotkeys::key(s, event, tx)
-        })
+        .on_key_capture(key_capture)
         .on_key_up_capture(|s, event, tx| {
             palette::key_up(s, event);
             hotkeys::key_up(s, event, tx)
@@ -217,27 +220,54 @@ fn main() -> Result<()> {
     {
         window = window.compositor(preview::VideoCompositor::default());
     }
-    #[cfg(target_os = "linux")]
-    {
-        window = window.on_frame_drawn(|rt| rt.state.feeds.drawn());
-    }
+    window = window.on_frame_drawn(|rt| rt.state.feeds.drawn());
     if projector.is_none() {
         window = desktop::menus(window).chrome(rune::Chrome {
             traffic_lights: Some(canvas::LIGHTS),
             ..rune::Chrome::DEFAULT
         });
     } else {
-        window = window.on_placement(projectors::placement);
+        // Standard titled frame on macOS so traffic lights never cover
+        // windowed single-view video and the projector title stays visible;
+        // fullscreen still offsets multiview by `chrome.top` in `tiles.rs`.
+        window = window
+            .chrome(rune::Chrome {
+                full_size_content: false,
+                ..rune::Chrome::DEFAULT
+            })
+            .on_placement(projectors::placement);
     }
     #[cfg(windows)]
-    {
-        window = window.with_gpu(compositor::windows_gpu()?);
-        // Normal quits bypass the return from try_run. Startup and display
-        // errors still return, so keep the cleanup below for those paths.
-        rune::fast_exit(update::cleanup);
+    match compositor::windows_gpu() {
+        Ok(gpu) => window = window.with_gpu(gpu),
+        Err(error) => {
+            isocast_diagnostics::diagnostic!(
+                "warn";
+                "could not prepare shared Windows GPU, letting Rune choose one: {error:#}"
+            );
+        }
     }
+    // Normal quits bypass the return from try_run on every platform. Startup
+    // and display errors still return, so keep `_logs` and the cleanup below
+    // for those paths.
+    rune::fast_exit(on_exit);
     let result = window.try_run().map_err(anyhow::Error::msg);
+    if let Err(error) = &result {
+        isocast_diagnostics::diagnostic!("error"; "window failed: {error:#}");
+    }
     #[cfg(windows)]
     update::cleanup();
     result
+}
+
+/// `hotkeys::key` enforces `quit`, `menu`, and `confirmation` blocks itself so
+/// non-typing `cover.on` and `cover.toggle` still reach the engine.
+fn key_capture(s: &mut App, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    palette::key_first(s, event, tx.key_repeat(), tx.clock()) || hotkeys::key(s, event, tx)
+}
+
+fn on_exit() {
+    #[cfg(windows)]
+    update::cleanup();
+    isocast_diagnostics::clean_exit();
 }

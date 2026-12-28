@@ -1,17 +1,79 @@
 //! The GPU: frames shown to it without copying, and drawn with it.
 
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, mpsc};
-use std::task::{Context as TaskContext, Poll, Waker};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use parking_lot::{Condvar, Mutex};
 pub use wgpu::Texture;
 
 use crate::render::{TexelKind, Texels};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(windows)]
+fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+type RendererCache = HashMap<wgpu::TextureFormat, Arc<OnceLock<crate::render::Renderer>>>;
+
+/// Completion deadline for a single submitted GPU frame. Kept at one second
+/// to match the `iso_gpu_stall` contract until ISO callers handle `GpuStalled`.
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the completion thread keeps retrying timed-out submissions after
+/// every `Gpu` clone is dropped, so healthy slow work can still retire while
+/// a hung device cannot keep the thread alive forever.
+const DISCONNECT_DRAIN: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct PollState {
+    pending: VecDeque<wgpu::SubmissionIndex>,
+    nudge: bool,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct PollQueue {
+    state: Mutex<PollState>,
+    changed: Condvar,
+    /// Serializes `queue.submit` with `push` because `SubmissionIndex` is not `Ord`.
+    submit: Mutex<()>,
+}
+
+impl PollQueue {
+    fn push(&self, index: wgpu::SubmissionIndex) {
+        let mut state = lock(&self.state);
+        state.pending.push_back(index);
+        self.changed.notify_one();
+    }
+
+    fn nudge(&self) {
+        let mut state = lock(&self.state);
+        state.nudge = true;
+        self.changed.notify_one();
+    }
+}
+
+struct PollHandle(Arc<PollQueue>);
+
+impl Drop for PollHandle {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        state.closed = true;
+        self.0.changed.notify_all();
+    }
+}
 
 #[cfg(windows)]
 fn needs_serial_builds(adapter: wgpu::DeviceType, compiler: &wgpu::Dx12Compiler) -> bool {
@@ -49,15 +111,20 @@ fn only_non_cpu_fxc_allows_concurrent_pipeline_builds() {
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    poll: mpsc::SyncSender<()>,
+    poll: Arc<PollHandle>,
     lost: Arc<AtomicBool>,
     fault: Option<Arc<Fault>>,
-    // A successful first picture already built the BGRA pipelines. Every
-    // canvas on this device reuses those immutable objects, not its draw state.
+    // Immutable Renderer and ToYCbCr pipelines cached per device (including
+    // after device loss). Each caller gets fresh per-renderer draw state.
+    renderers: Arc<Mutex<RendererCache>>,
+    pub(crate) to_ycbcr: Arc<OnceLock<crate::ycbcr::ToYCbCr>>,
+    /// Whether `R16Unorm` and `Rg16Unorm` are usable as render attachments for
+    /// native 10-bit 4:2:0 Y'CbCr conversion.
+    ycbcr_10bit: bool,
     #[cfg(windows)]
-    pub(crate) warmed_bgra: Arc<std::sync::OnceLock<crate::render::Renderer>>,
+    warmup_done: Arc<AtomicBool>,
     #[cfg(windows)]
-    pub(crate) first_canvas: Arc<Mutex<Option<crate::record::CanvasPasses>>>,
+    pub(crate) first_canvas: Arc<crate::record::Lock<Option<crate::record::CanvasPasses>>>,
     // wgpu-hal 30 shares one IDxcCompiler3 within an instance. Serialize
     // actual builds across clones too (e.g. independent scene viewers).
     // On CPU adapters, competing compiler workers also starve WARP's queue.
@@ -81,7 +148,7 @@ type ImportDevice =
 #[test]
 fn idle_start_requires_native_evidence_not_contention_or_logical_loss() -> Result<()> {
     {
-        let _opening = GPU.lock();
+        let _opening = lock(&GPU);
         assert!(!Gpu::needs_idle_replacement(
             Gpu::cached_windows().as_ref(),
             false,
@@ -110,12 +177,12 @@ impl Gpu {
     #[cfg(windows)]
     pub fn cached_windows() -> Option<Self> {
         // An open/warm-up owns this lock. Contention is not evidence of loss.
-        GPU.try_lock()?.clone()
+        try_lock(&GPU)?.clone()
     }
 
     #[cfg(windows)]
     pub fn retire_windows_cache() {
-        let old = GPU.lock().take();
+        let old = lock(&GPU).take();
         if let Some(old) = old {
             old.lost.store(true, Ordering::Release);
         }
@@ -157,7 +224,7 @@ impl Gpu {
     ) -> isocast_surfaces::generation::Published {
         // Caller already has the D3D11 cache locked. No lazy opener can see
         // an empty cache with admission open, or a candidate that's closed.
-        let mut cache = GPU.lock();
+        let mut cache = lock(&GPU);
         permit.publish(|| {
             *cache = Some(self);
             publish_native();
@@ -167,7 +234,7 @@ impl Gpu {
     /// pin an adapter, initialize DX12, or block while the renderer warms up.
     #[cfg(windows)]
     pub fn opened_adapter() -> Option<isocast_protocol::api::WindowsAdapter> {
-        let shared = GPU.try_lock()?;
+        let shared = try_lock(&GPU)?;
         let gpu = shared
             .as_ref()
             .filter(|gpu| gpu.generation.check().is_ok() && !gpu.windows_removed())?;
@@ -231,13 +298,10 @@ impl Gpu {
         if platform.shares_gpu() || Fault::configured().is_some() {
             return Self::for_platform(platform);
         }
-        let platform = platform.clone();
-        Self::cached_in(&PREVIEW_GPU, move || {
-            Self::open(
-                move || platform.real_time_thread(),
-                false,
-                P::open_import_device,
-            )
+        // Preview submitters run at default QoS; keep the preview completion
+        // thread at the same class to avoid cross-priority lock inversion.
+        Self::cached_in(&PREVIEW_GPU, || {
+            Self::open(|| {}, false, P::open_import_device)
         })
     }
 
@@ -248,16 +312,20 @@ impl Gpu {
 
     #[cfg(not(windows))]
     fn cached_in(slot: &Mutex<Option<Gpu>>, open: impl FnOnce() -> Result<Self>) -> Result<Self> {
-        let mut shared = slot.lock();
+        let mut shared = lock(slot);
         if let Some(gpu) = &*shared
             && !gpu.is_lost()
         {
             return Ok(gpu.clone());
         }
-        *shared = None;
-        let gpu = open()?;
-        *shared = Some(gpu.clone());
-        Ok(gpu)
+        let old = shared.take();
+        let opened = open();
+        if let Ok(gpu) = &opened {
+            *shared = Some(gpu.clone());
+        }
+        drop(shared);
+        drop(old);
+        opened
     }
 
     #[cfg(windows)]
@@ -280,7 +348,7 @@ impl Gpu {
         // connection (and shader cache) per output. A lost device is not
         // reusable: its existing owners drain/fail independently, and new
         // outputs share a fresh device without restarting the process.
-        let mut shared = GPU.lock();
+        let mut shared = lock(&GPU);
         #[cfg(windows)]
         let _keep_native = if let Some(gpu) = shared.as_ref()
             && isocast_surfaces::generation::registry().managed()
@@ -302,22 +370,33 @@ impl Gpu {
             gpu.generation.check()?;
             return Ok(gpu.clone());
         }
-        *shared = None;
-        let gpu = Self::open(
+        #[cfg(windows)]
+        {
+            *shared = None;
+        }
+        #[cfg(not(windows))]
+        let old = shared.take();
+        let opened = Self::open(
             start,
             program,
             import_device,
             #[cfg(windows)]
             isocast_surfaces::generation::registry().register("DX12 renderer")?,
-        )?;
-        *shared = Some(gpu.clone());
-        Ok(gpu)
+        );
+        if let Ok(gpu) = &opened {
+            *shared = Some(gpu.clone());
+        }
+        drop(shared);
+        #[cfg(not(windows))]
+        drop(old);
+        opened
     }
 
     #[cfg(not(windows))]
     fn adapter() -> Result<wgpu::Adapter> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY,
+            flags: instance_flags(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -360,7 +439,7 @@ impl Gpu {
     fn open_device(
         import_device: ImportDevice,
         #[cfg(windows)] generation: isocast_surfaces::generation::Owner,
-    ) -> Result<(Self, mpsc::Receiver<()>)> {
+    ) -> Result<(Self, Arc<PollQueue>)> {
         #[cfg(windows)]
         let _span = isocast_diagnostics::gpu_startup_span("renderer.device");
         #[cfg(windows)]
@@ -372,8 +451,19 @@ impl Gpu {
         isocast_diagnostics::diagnostic!("info"; "graphics adapter: {} ({:?})", info.name, info.device_type);
         // 10-bit frames arrive as 16-bit planes; native Windows cameras use
         // genuine NV12 allocations with two aspect views of one texture.
+        // wgpu's guaranteed format features omit RENDER_ATTACHMENT on
+        // R16Unorm/Rg16Unorm, so also request adapter-specific format features
+        // on macOS where native 10-bit Y'CbCr render targets are used (leaving
+        // Windows/Linux BGRA-encoder devices unchanged).
+        let adapter_format_features = if cfg!(target_os = "macos") {
+            wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+        } else {
+            wgpu::Features::empty()
+        };
         let required_features = adapter.features()
-            & (wgpu::Features::TEXTURE_FORMAT_16BIT_NORM | wgpu::Features::TEXTURE_FORMAT_NV12);
+            & (wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+                | wgpu::Features::TEXTURE_FORMAT_NV12
+                | adapter_format_features);
         let desc = wgpu::DeviceDescriptor {
             label: Some("isocast"),
             required_features,
@@ -383,6 +473,22 @@ impl Gpu {
             Some(opened) => opened,
             None => block_on(adapter.request_device(&desc)).context("could not open the GPU")?,
         };
+        let ten_bit_features = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let ten_bit_usages =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let ycbcr_10bit = device.features().contains(ten_bit_features)
+            && [
+                wgpu::TextureFormat::R16Unorm,
+                wgpu::TextureFormat::Rg16Unorm,
+            ]
+            .into_iter()
+            .all(|format| {
+                adapter
+                    .get_texture_format_features(format)
+                    .allowed_usages
+                    .contains(ten_bit_usages)
+            });
         #[cfg(windows)]
         {
             let hal = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }.context("not DX12")?;
@@ -394,10 +500,16 @@ impl Gpu {
             }?;
         }
         let lost = Arc::new(AtomicBool::new(false));
+        let submissions = Arc::new(PollQueue::default());
         let failed = lost.clone();
-        device.set_device_lost_callback(move |_, _| failed.store(true, Ordering::Release));
+        let wake_on_loss = submissions.clone();
+        device.set_device_lost_callback(move |_, _| {
+            failed.store(true, Ordering::Release);
+            let _guard = lock(&wake_on_loss.state);
+            wake_on_loss.changed.notify_all();
+        });
         let fault = Fault::configured().map(Arc::new);
-        let (poll, submissions) = mpsc::sync_channel(1);
+        let poll = Arc::new(PollHandle(submissions.clone()));
         Ok((
             Self {
                 device,
@@ -407,8 +519,11 @@ impl Gpu {
                 #[cfg(windows)]
                 generation,
                 fault,
+                renderers: Arc::default(),
+                to_ycbcr: Arc::default(),
+                ycbcr_10bit,
                 #[cfg(windows)]
-                warmed_bgra: Arc::default(),
+                warmup_done: Arc::default(),
                 #[cfg(windows)]
                 first_canvas: Arc::default(),
                 #[cfg(windows)]
@@ -429,29 +544,37 @@ impl Gpu {
         self.serial_builds.is_none()
     }
 
+    pub(crate) fn renderer_slot(
+        &self,
+        format: wgpu::TextureFormat,
+    ) -> Arc<OnceLock<crate::render::Renderer>> {
+        lock(&self.renderers).entry(format).or_default().clone()
+    }
+
     #[cfg(windows)]
-    pub(crate) fn pipeline_build_guard(&self) -> Option<parking_lot::MutexGuard<'_, ()>> {
-        self.serial_builds.as_ref().map(|lock| lock.lock())
+    pub(crate) fn pipeline_build_guard(&self) -> Option<MutexGuard<'_, ()>> {
+        self.serial_builds.as_ref().map(|mutex| lock(mutex))
     }
 
     #[cfg(windows)]
     pub(crate) fn parallel_warmup(&self) -> bool {
         self.concurrent_pipeline_builds()
             && self.hardware_build_threads
-            && self.warmed_bgra.get().is_none()
+            && !self.warmup_done.load(Ordering::Acquire)
     }
 
     #[cfg(windows)]
     fn warm_windows(
-        mut candidate: (Self, mpsc::Receiver<()>),
+        mut candidate: (Self, Arc<PollQueue>),
         program: bool,
-    ) -> Result<(Self, mpsc::Receiver<()>)> {
+    ) -> Result<(Self, Arc<PollQueue>)> {
         // with_thread holds the process-wide GPU lock. No compositor, completion
         // thread or importer may retain the failed DX12 singleton across retry.
         static QUALIFIED: AtomicBool = AtomicBool::new(false);
         if QUALIFIED.load(Ordering::Relaxed) {
-            // An ordinary device recreation is not initial startup. Nothing
-            // will fill its warm-up cache, so keep the original build width.
+            // An ordinary device recreation is not initial startup; keep the
+            // original build width while `renderers` still caches each format
+            // on first build.
             candidate.0.hardware_build_threads = false;
             return Ok(candidate);
         }
@@ -540,18 +663,17 @@ impl Gpu {
         if let Some(hr) = native {
             anyhow::bail!("DX12 picture warm-up failed: HRESULT 0x{hr:08X}");
         }
-        let (renderer, passes) = draw
+        let (_renderer, passes) = draw
             .map_err(anyhow::Error::msg)?
             .context("waiting for the warm-up picture")?;
-        self.warmed_bgra
-            .get_or_init(|| renderer.with_fresh_draw_state());
+        self.warmup_done.store(true, Ordering::Release);
         *self.first_canvas.lock() = passes;
         Ok(None)
     }
 
     fn start_completion(
         &self,
-        submissions: mpsc::Receiver<()>,
+        submissions: Arc<PollQueue>,
         start: impl FnOnce() + Send + 'static,
     ) -> Result<()> {
         #[cfg(windows)]
@@ -568,29 +690,78 @@ impl Gpu {
                 let _owner = worker_owner;
                 start();
                 let polled = isocast_diagnostics::contain("GPU completion", || {
-                    while submissions.recv().is_ok() {
-                        // Coalesce notifications. One thread services
-                        // callbacks; drawing threads never wait for the
-                        // driver to finish.
-                        loop {
-                            let kind = wgpu::PollType::Wait {
-                                submission_index: None,
-                                timeout: Some(Duration::from_secs(1)),
-                            };
-                            let result = match &poll_fault {
-                                Some(fault) => fault.poll(&polling, kind),
-                                None => polling.poll(kind),
-                            };
-                            // A producer stops submitting after its fence
-                            // gets old. Keep servicing that fence even with
-                            // no more notifications, or a transient stall
-                            // freezes it. Not a lost device's: its owners
-                            // fail and recreate, and nothing will finish.
-                            if !matches!(result, Err(wgpu::PollError::Timeout))
-                                || poll_lost.load(Ordering::Acquire)
+                    // One thread services callbacks; drawing threads never wait
+                    // for the driver to finish. Wait on the oldest pending
+                    // SubmissionIndex so a finished frame is not held behind a
+                    // slower newer submission; nudges run a non-blocking poll
+                    // for `map_async` and deferred resource destruction.
+                    let mut closed_at: Option<Instant> = None;
+                    loop {
+                        let (kind, snapshot_len) = {
+                            let mut state = lock(&submissions.state);
+                            while state.pending.is_empty()
+                                && !state.nudge
+                                && !state.closed
+                                && !poll_lost.load(Ordering::Acquire)
                             {
+                                state = submissions
+                                    .changed
+                                    .wait(state)
+                                    .unwrap_or_else(|e| e.into_inner());
+                            }
+                            if poll_lost.load(Ordering::Acquire) {
                                 break;
                             }
+                            if state.closed {
+                                closed_at.get_or_insert_with(Instant::now);
+                            }
+                            if std::mem::take(&mut state.nudge) {
+                                (wgpu::PollType::Poll, 0)
+                            } else if let Some(index) = state.pending.front().cloned() {
+                                (
+                                    wgpu::PollType::Wait {
+                                        submission_index: Some(index),
+                                        timeout: Some(COMPLETION_TIMEOUT),
+                                    },
+                                    state.pending.len(),
+                                )
+                            } else {
+                                break;
+                            }
+                        };
+                        let result = match &poll_fault {
+                            Some(fault) => fault.poll(&polling, kind),
+                            None => polling.poll(kind),
+                        };
+                        if poll_lost.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let mut state = lock(&submissions.state);
+                        if state.closed {
+                            closed_at.get_or_insert_with(Instant::now);
+                        }
+                        match (snapshot_len > 0, result) {
+                            (true, Ok(wgpu::PollStatus::QueueEmpty)) => {
+                                // Every submission queued before `poll` began
+                                // is done; concurrent newer pushes remain.
+                                let done = snapshot_len.min(state.pending.len());
+                                state.pending.drain(..done);
+                            }
+                            (true, Ok(_) | Err(wgpu::PollError::WrongSubmissionIndex(..))) => {
+                                state.pending.pop_front();
+                            }
+                            (is_wait, Err(wgpu::PollError::Timeout)) => {
+                                // Keep servicing the oldest fence (or re-arm a
+                                // fault-stalled nudge) across transient stalls.
+                                if !is_wait {
+                                    state.nudge = true;
+                                }
+                                if closed_at.is_some_and(|since| since.elapsed() >= DISCONNECT_DRAIN)
+                                {
+                                    break;
+                                }
+                            }
+                            (false, Ok(_) | Err(wgpu::PollError::WrongSubmissionIndex(..))) => {}
                         }
                     }
                 });
@@ -604,20 +775,73 @@ impl Gpu {
                     poll_lost.store(true, Ordering::Release);
                     isocast_diagnostics::diagnostic!("error"; "{message}; the shared GPU is marked lost");
                 }
+                // Windows keeps a lost singleton in `GPU` so `with_thread` and
+                // `needs_idle_replacement` can inspect `native_removed()`.
+                #[cfg(not(windows))]
+                if poll_lost.load(Ordering::Acquire) {
+                    clear_lost_singletons(&poll_lost);
+                }
             })
             .context("could not start GPU completion thread")?;
         isocast_diagnostics::diagnostic!("debug"; "opened shared GPU");
         Ok(())
     }
 
-    /// Wake the completion thread to poll again: a `map_async` asked for
-    /// after its last poll began fires only on the next one.
+    /// Wake the completion thread to run a non-blocking poll: a `map_async`
+    /// asked for after its last poll began, or dropped textures waiting for
+    /// deferred destruction, are serviced on the next one.
     pub(crate) fn nudge(&self) {
-        let _ = self.poll.try_send(());
+        self.poll.0.nudge();
+    }
+
+    /// Flush queued writes (such as idle scene-content uploads) with an empty
+    /// submission and let the completion thread retire it without blocking or
+    /// polling on the caller's thread.
+    pub(crate) fn flush(&self) {
+        if self.is_lost() {
+            return;
+        }
+        let _serial = lock(&self.poll.0.submit);
+        let index = self.queue.submit(std::iter::empty::<wgpu::CommandBuffer>());
+        self.poll.0.push(index);
+    }
+
+    /// Poll the device while containing a panic from a lost HAL device, so
+    /// callers get an error instead of unwinding a worker or API connection.
+    pub(crate) fn poll_checked(&self, kind: wgpu::PollType) -> Result<wgpu::PollStatus> {
+        if self.is_lost() {
+            return Err(GpuLost.into());
+        }
+        match isocast_diagnostics::contain("GPU poll", || self.device.poll(kind)) {
+            Ok(Ok(status)) => {
+                if self.is_lost() {
+                    return Err(GpuLost.into());
+                }
+                Ok(status)
+            }
+            Ok(Err(err)) => {
+                if self.is_lost() {
+                    return Err(GpuLost.into());
+                }
+                Err(err.into())
+            }
+            Err(message) => {
+                self.lost.store(true, Ordering::Release);
+                self.nudge();
+                isocast_diagnostics::diagnostic!("error"; "{message}; the GPU is marked lost");
+                Err(anyhow::Error::from(GpuLost).context(message))
+            }
+        }
     }
 
     pub(crate) fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
+    }
+
+    /// Whether this device can render into `R16Unorm` and `Rg16Unorm` planes
+    /// for native 10-bit 4:2:0 Y'CbCr output.
+    pub fn supports_ycbcr_10bit(&self) -> bool {
+        self.ycbcr_10bit
     }
 
     /// Maximum 2D texture width or height supported by this GPU device.
@@ -752,10 +976,7 @@ impl Gpu {
         if let Some(fault) = &self.fault {
             fault.arm(&self.lost);
         }
-        let done = Completion(Arc::new(Completed {
-            lost: self.lost.clone(),
-            ..Completed::default()
-        }));
+        let done = Completion(Arc::new(Completed::new(self.lost.clone())));
         let callback = done.clone();
         #[cfg(windows)]
         let submission_owner = self.generation.child("DX12 pending submission");
@@ -764,7 +985,7 @@ impl Gpu {
             #[cfg(windows)]
             let _owner = submission_owner;
             let finish = move || match previous {
-                Some(previous) => previous.then(move |_| callback.finish()),
+                Some(previous) => previous.after(move || callback.finish()),
                 None => callback.finish(),
             };
             match fault {
@@ -772,11 +993,76 @@ impl Gpu {
                 None => finish(),
             }
         });
-        self.queue.submit([commands]);
-        let _ = self.poll.try_send(());
+        {
+            let _serial = lock(&self.poll.0.submit);
+            let index = self.queue.submit([commands]);
+            let _ = done.0.submitted.set(Instant::now());
+            self.poll.0.push(index);
+        }
         done
     }
 }
+
+#[cfg(not(windows))]
+fn instance_flags() -> wgpu::InstanceFlags {
+    // No indirect draws or dispatches are issued here; dropping
+    // VALIDATION_INDIRECT_CALL avoids compiling two unused compute pipelines
+    // per device in release builds. Keep HAL labels in developer mode for
+    // command-buffer failure diagnostics, and let WGPU_* env vars override.
+    let base = if cfg!(debug_assertions) {
+        wgpu::InstanceFlags::from_build_config()
+    } else if isocast_diagnostics::developer() {
+        wgpu::InstanceFlags::empty()
+    } else {
+        wgpu::InstanceFlags::DISCARD_HAL_LABELS
+    };
+    base.with_env()
+}
+
+#[cfg(not(windows))]
+fn clear_lost_singletons(lost: &Arc<AtomicBool>) {
+    for slot in [&GPU, &PREVIEW_GPU] {
+        let old = {
+            let mut shared = lock(slot);
+            if shared
+                .as_ref()
+                .is_some_and(|gpu| Arc::ptr_eq(&gpu.lost, lost))
+            {
+                shared.take()
+            } else {
+                None
+            }
+        };
+        drop(old);
+    }
+}
+
+/// A submitted GPU frame exceeded the one-second completion deadline. Returned inside
+/// `anyhow::Error` so callers can distinguish a stall from [`GpuLost`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuStalled {
+    pub elapsed: Duration,
+}
+
+impl std::fmt::Display for GpuStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the GPU did not finish drawing a frame within one second")
+    }
+}
+
+impl std::error::Error for GpuStalled {}
+
+/// The GPU device was lost and the output must be recreated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuLost;
+
+impl std::fmt::Display for GpuLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the GPU device was lost; recreate this output")
+    }
+}
+
+impl std::error::Error for GpuLost {}
 
 /// Developer-only recovery exercise, without wedging/resetting the machine's
 /// GPU: `ISOCAST_GPU_FAULT=stall:AFTER_SECONDS:DURATION_SECONDS` withholds
@@ -844,7 +1130,7 @@ impl Fault {
         if fired >= limit {
             return;
         }
-        let mut state = self.state.lock();
+        let mut state = lock(&self.state);
         let began = *state.began.get_or_insert_with(Instant::now);
         if state.fired || (fired == 0 && began.elapsed() < self.after) {
             return;
@@ -870,7 +1156,7 @@ impl Fault {
     }
 
     fn complete(&self, complete: Box<dyn FnOnce() + Send>) {
-        let mut state = self.state.lock();
+        let mut state = lock(&self.state);
         if state.until.is_some() {
             state.held.push(complete);
         } else {
@@ -885,7 +1171,7 @@ impl Fault {
         kind: wgpu::PollType,
     ) -> Result<wgpu::PollStatus, wgpu::PollError> {
         let (remaining, held) = {
-            let mut state = self.state.lock();
+            let mut state = lock(&self.state);
             if std::mem::take(&mut state.panic) {
                 drop(state);
                 panic!("injected GPU completion poll panic");
@@ -923,37 +1209,64 @@ type OnComplete = Box<dyn FnOnce(Duration) + Send>;
 #[derive(Clone, Default)]
 pub(crate) struct Completion(Arc<Completed>);
 
+#[derive(Default)]
+struct CompletedState {
+    finished: Option<Duration>,
+    callbacks: Vec<OnComplete>,
+    after: Vec<Box<dyn FnOnce() + Send>>,
+}
+
 struct Completed {
-    state: Mutex<(Option<Duration>, Vec<OnComplete>)>,
+    state: Mutex<CompletedState>,
     changed: Condvar,
-    submitted: Instant,
+    /// Fallback timestamp if `on_submitted_work_done` fires before
+    /// `queue.submit` returns and sets `submitted`.
+    created: Instant,
+    submitted: OnceLock<Instant>,
+    done: AtomicBool,
     cancelled: AtomicBool,
     lost: Arc<AtomicBool>,
 }
 
-impl Default for Completed {
-    fn default() -> Self {
+impl Completed {
+    fn new(lost: Arc<AtomicBool>) -> Self {
         Self {
-            state: Mutex::new((None, Vec::new())),
+            state: Mutex::default(),
             changed: Condvar::new(),
-            submitted: Instant::now(),
+            created: Instant::now(),
+            submitted: OnceLock::new(),
+            done: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
-            lost: Arc::new(AtomicBool::new(false)),
+            lost,
         }
     }
 }
 
+impl Default for Completed {
+    fn default() -> Self {
+        Self::new(Arc::new(AtomicBool::new(false)))
+    }
+}
+
 impl Completion {
+    fn submitted_at(&self) -> Instant {
+        self.0.submitted.get().copied().unwrap_or(self.0.created)
+    }
+
     fn finish(&self) {
-        let elapsed = self.0.submitted.elapsed();
-        loop {
+        let elapsed = self.submitted_at().elapsed();
+        let after = loop {
             let callbacks = {
-                let mut state = self.0.state.lock();
-                if state.1.is_empty() {
-                    state.0 = Some(elapsed);
-                    break;
+                let mut state = lock(&self.0.state);
+                if state.finished.is_some() {
+                    return;
                 }
-                std::mem::take(&mut state.1)
+                if state.callbacks.is_empty() {
+                    state.finished = Some(elapsed);
+                    self.0.done.store(true, Ordering::Release);
+                    break std::mem::take(&mut state.after);
+                }
+                std::mem::take(&mut state.callbacks)
             };
             for callback in callbacks {
                 if !self.0.cancelled.load(Ordering::Acquire) && !self.0.lost.load(Ordering::Acquire)
@@ -961,47 +1274,100 @@ impl Completion {
                     callback(elapsed);
                 }
             }
-        }
+        };
         self.0.changed.notify_all();
+        for callback in after {
+            callback();
+        }
     }
 
     pub(crate) fn then(&self, callback: impl FnOnce(Duration) + Send + 'static) {
-        let mut state = self.0.state.lock();
-        if let Some(elapsed) = state.0 {
+        let mut state = lock(&self.0.state);
+        if let Some(elapsed) = state.finished {
             drop(state);
             if !self.0.cancelled.load(Ordering::Acquire) && !self.0.lost.load(Ordering::Acquire) {
                 callback(elapsed);
             }
         } else {
-            state.1.push(Box::new(callback));
+            state.callbacks.push(Box::new(callback));
+        }
+    }
+
+    /// Run `callback` after this submission is marked finished and its
+    /// [`Self::then`] callbacks have completed, even on cancel or device loss.
+    /// Used for ordering chains and waking waiters, never publishing pixels.
+    pub(crate) fn after(&self, callback: impl FnOnce() + Send + 'static) {
+        if self.0.done.load(Ordering::Acquire) {
+            callback();
+            return;
+        }
+        let mut state = lock(&self.0.state);
+        if state.finished.is_some() {
+            drop(state);
+            callback();
+        } else {
+            state.after.push(Box::new(callback));
         }
     }
 
     pub(crate) fn ready(&self) -> Result<bool> {
-        anyhow::ensure!(
-            !self.0.lost.load(Ordering::Acquire),
-            "the GPU device was lost; recreate this output"
-        );
-        if self.0.state.lock().0.is_some() {
+        if self.0.lost.load(Ordering::Acquire) {
+            return Err(GpuLost.into());
+        }
+        if self.0.done.load(Ordering::Acquire) {
             return Ok(true);
         }
-        anyhow::ensure!(
-            self.0.submitted.elapsed() < Duration::from_secs(1),
-            "the GPU did not finish drawing a frame within one second"
-        );
+        let elapsed = self.submitted_at().elapsed();
+        if elapsed >= COMPLETION_TIMEOUT {
+            if self.0.lost.load(Ordering::Acquire) {
+                return Err(GpuLost.into());
+            }
+            if self.0.done.load(Ordering::Acquire) {
+                return Ok(true);
+            }
+            return Err(GpuStalled { elapsed }.into());
+        }
         Ok(false)
     }
 
     /// Only for final draining or a private output worker, never the compositor.
     pub(crate) fn wait(&self) -> Result<()> {
-        self.ready()?;
-        let mut state = self.0.state.lock();
-        self.0.changed.wait_while_for(
-            &mut state,
-            |state| state.0.is_none(),
-            Duration::from_secs(1).saturating_sub(self.0.submitted.elapsed()),
-        );
-        anyhow::ensure!(state.0.is_some(), "the GPU did not finish drawing a frame");
+        if self.ready()? {
+            return Ok(());
+        }
+        let deadline = self.submitted_at() + COMPLETION_TIMEOUT;
+        let mut state = lock(&self.0.state);
+        while state.finished.is_none() {
+            if self.0.lost.load(Ordering::Acquire) {
+                return Err(GpuLost.into());
+            }
+            if self.0.cancelled.load(Ordering::Acquire) {
+                anyhow::bail!("the GPU submission was cancelled");
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            // Bound each slice so a device-lost callback (which does not track
+            // individual `Completion` condvars) is noticed without waiting 1 s.
+            let (next, _) = self
+                .0
+                .changed
+                .wait_timeout(state, remaining.min(Duration::from_millis(50)))
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+        }
+        let finished = state.finished.is_some();
+        drop(state);
+        if self.0.lost.load(Ordering::Acquire) {
+            return Err(GpuLost.into());
+        }
+        if !finished {
+            return Err(GpuStalled {
+                elapsed: self.submitted_at().elapsed(),
+            }
+            .into());
+        }
         Ok(())
     }
 }
@@ -1015,10 +1381,20 @@ pub(crate) struct InFlight(Vec<Completion>);
 
 impl InFlight {
     pub(crate) fn available(&mut self) -> Result<bool> {
-        for done in &self.0 {
-            done.ready()?;
+        let mut error = None;
+        self.0.retain(|done| match done.ready() {
+            Ok(true) => false,
+            Ok(false) => true,
+            Err(err) => {
+                if error.is_none() {
+                    error = Some(err);
+                }
+                true
+            }
+        });
+        if let Some(err) = error {
+            return Err(err);
         }
-        self.0.retain(|done| !done.ready().unwrap_or(false));
         Ok(self.0.len() < MAX_FRAMES_IN_FLIGHT)
     }
 
@@ -1044,6 +1420,10 @@ impl Drop for InFlight {
     fn drop(&mut self) {
         for done in &self.0 {
             done.0.cancelled.store(true, Ordering::Release);
+            if !done.0.done.load(Ordering::Acquire) {
+                let _state = lock(&done.0.state);
+                done.0.changed.notify_all();
+            }
         }
     }
 }
@@ -1071,6 +1451,16 @@ impl<F: Clone + Send + 'static> PendingFrame<F> {
         Self { frame, done: None }
     }
 
+    pub(crate) fn map<U: Clone + Send + 'static>(self, f: impl FnOnce(F) -> U) -> PendingFrame<U> {
+        // `PendingFrame::new` already registered a completion hold on the
+        // original `F`, so dropping part of `F` here never returns a buffer to
+        // its pool before the GPU finishes writing it.
+        PendingFrame {
+            frame: f(self.frame),
+            done: self.done,
+        }
+    }
+
     pub(crate) fn into_completed(self) -> Result<F> {
         if let Some(done) = self.done {
             done.wait()?;
@@ -1087,16 +1477,29 @@ impl<F: Clone + Send + 'static> PendingFrame<F> {
     }
 }
 
+struct ThreadWaker(std::thread::Thread);
+
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
 /// Run a wgpu future to completion; on native back ends they are ready at
-/// once.
+/// once, and otherwise the thread parks instead of calling `yield_now`.
 pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = pin!(future);
-    let mut context = TaskContext::from_waker(Waker::noop());
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut context = TaskContext::from_waker(&waker);
     loop {
         if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
             return output;
         }
-        std::thread::yield_now();
+        std::thread::park();
     }
 }
 
@@ -1192,9 +1595,10 @@ pub trait FrameImporter: Send {
         Ok(None)
     }
 
-    /// Show an 8-bit 4:2:0 Y'CbCr frame (from a Y'CbCr frame pool) to the
-    /// GPU as textures it can draw into: its luma plane (`R8Unorm`) and its
-    /// half-size plane of interleaved Cb and Cr (`Rg8Unorm`).
+    /// Show a 4:2:0 Y'CbCr frame (from a Y'CbCr frame pool) to the GPU as
+    /// textures it can draw into: its luma plane (`R8Unorm`, or `R16Unorm` for
+    /// 10-bit) and its half-size plane of interleaved Cb and Cr (`Rg8Unorm`,
+    /// or `Rg16Unorm` for 10-bit).
     fn ycbcr_target(&mut self, frame: &Self::Frame) -> Result<(wgpu::Texture, wgpu::Texture)>;
 
     /// [`FrameImporter::import`], but with textures kept for the frame's
@@ -1259,5 +1663,258 @@ mod limit_tests {
         let third = Gpu::cached_in(&slot, open_fresh).expect("replacement GPU");
         assert!(!Arc::ptr_eq(&first.lost, &third.lost));
         assert!(!third.is_lost());
+    }
+
+    #[test]
+    fn chained_completion_releases_holds_on_cancel_and_loss() {
+        for lose in [false, true] {
+            let lost = Arc::new(AtomicBool::new(false));
+            let done1 = Completion(Arc::new(Completed::new(lost.clone())));
+            let done2 = Completion(Arc::new(Completed::new(lost.clone())));
+            let ran = Arc::new(AtomicBool::new(false));
+            let held = Arc::new(());
+            let weak = Arc::downgrade(&held);
+            let ran_cb = ran.clone();
+            done2.then(move |_| {
+                drop(held);
+                ran_cb.store(true, Ordering::SeqCst);
+            });
+            let chained = done2.clone();
+            done1.after(move || chained.finish());
+            if lose {
+                lost.store(true, Ordering::Release);
+            } else {
+                done1.0.cancelled.store(true, Ordering::Release);
+                done2.0.cancelled.store(true, Ordering::Release);
+            }
+            done1.finish();
+            assert!(!ran.load(Ordering::SeqCst), "user callback must not run");
+            assert!(weak.upgrade().is_none(), "held payload must be dropped");
+            let started = Instant::now();
+            let waited = done2.wait();
+            assert!(started.elapsed() < Duration::from_millis(250));
+            if lose {
+                assert!(waited.unwrap_err().is::<GpuLost>());
+            } else {
+                assert!(waited.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn completion_reports_typed_stall_and_loss_and_prunes_in_flight() {
+        let lost = Arc::new(AtomicBool::new(false));
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(2))
+            .expect("monotonic clock past 2 s");
+        let mut stale_inner = Completed::new(lost.clone());
+        stale_inner.created = past;
+        let stale = Completion(Arc::new(stale_inner));
+        let err = stale.ready().unwrap_err();
+        assert!(err.is::<GpuStalled>());
+        assert!(err.to_string().contains("within one second"));
+        // A post-submit stamp overrides the pre-submit creation time.
+        let _ = stale.0.submitted.set(Instant::now());
+        assert!(!stale.ready().unwrap());
+
+        let finished = Completion(Arc::new(Completed::new(lost.clone())));
+        finished.finish();
+        let mut in_flight = InFlight(vec![finished, stale.clone()]);
+        assert!(in_flight.available().unwrap());
+        assert_eq!(in_flight.0.len(), 1);
+
+        lost.store(true, Ordering::Release);
+        assert!(in_flight.available().unwrap_err().is::<GpuLost>());
+        assert!(stale.wait().unwrap_err().is::<GpuLost>());
+    }
+
+    #[test]
+    fn block_on_wakes_and_poll_handle_marks_closed() {
+        let ready = Arc::new(AtomicBool::new(false));
+        let spawned = Arc::new(AtomicBool::new(false));
+        let value = block_on(std::future::poll_fn(|cx| {
+            if ready.load(Ordering::Acquire) {
+                return Poll::Ready(42);
+            }
+            if !spawned.swap(true, Ordering::AcqRel) {
+                let ready = ready.clone();
+                let waker = cx.waker().clone();
+                std::thread::spawn(move || {
+                    ready.store(true, Ordering::Release);
+                    waker.wake();
+                });
+            }
+            Poll::Pending
+        }));
+        assert_eq!(value, 42);
+
+        let queue = Arc::new(PollQueue::default());
+        let handle = Arc::new(PollHandle(queue.clone()));
+        let clone = handle.clone();
+        queue.nudge();
+        assert!(lock(&queue.state).nudge);
+        drop(handle);
+        assert!(!lock(&queue.state).closed);
+        drop(clone);
+        assert!(lock(&queue.state).closed);
+    }
+
+    #[test]
+    fn to_ycbcr_10bit_matches_bt709_video_range_codes() {
+        // Every 10-bit code round-trips cleanly through f32 and 16-bit UNORM.
+        for code in 0u16..1024 {
+            let unorm = (f32::from(code) * 64.0) / 65535.0;
+            assert_eq!((unorm * 65535.0).round() as u16, code << 6, "code {code}");
+        }
+
+        let gpu = Gpu::new().expect("test GPU");
+        #[cfg(target_os = "macos")]
+        assert!(
+            gpu.supports_ycbcr_10bit(),
+            "Metal GPU must support R16Unorm/Rg16Unorm render targets"
+        );
+        if !gpu.supports_ycbcr_10bit() {
+            return;
+        }
+
+        let make_tex = |width, height, format, usage| {
+            gpu.create_texture_checked(&wgpu::TextureDescriptor {
+                label: Some("ycbcr10 test"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+            .unwrap()
+        };
+        let src = make_tex(
+            2,
+            2,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let luma = make_tex(
+            2,
+            2,
+            wgpu::TextureFormat::R16Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let chroma = make_tex(
+            1,
+            1,
+            wgpu::TextureFormat::Rg16Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let src_view = src.create_view(&Default::default());
+        let luma_view = luma.create_view(&Default::default());
+        let chroma_view = chroma.create_view(&Default::default());
+        let to_ycbcr = crate::ycbcr::ToYCbCr::new(&gpu);
+        let bound = to_ycbcr.bind(&gpu, &src);
+
+        let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let make_buf = |rows: u32| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ycbcr10 readback"),
+                size: u64::from(row) * u64::from(rows),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        };
+        let luma_buf = make_buf(2);
+        let chroma_buf = make_buf(1);
+
+        let cases = [
+            ("black", wgpu::Color::BLACK, (64u16, 512u16, 512u16)),
+            ("white", wgpu::Color::WHITE, (940, 512, 512)),
+            ("red", wgpu::Color::RED, (250, 409, 960)),
+            ("green", wgpu::Color::GREEN, (691, 167, 105)),
+            ("blue", wgpu::Color::BLUE, (127, 960, 471)),
+        ];
+        for (name, color, (want_y, want_cb, want_cr)) in cases {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &src_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
+            to_ycbcr.encode_10bit(&gpu, &mut encoder, &bound, &luma_view, &chroma_view);
+            encoder.copy_texture_to_buffer(
+                luma.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &luma_buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: Some(2),
+                    },
+                },
+                luma.size(),
+            );
+            encoder.copy_texture_to_buffer(
+                chroma.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &chroma_buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: Some(1),
+                    },
+                },
+                chroma.size(),
+            );
+            let submission = gpu.queue.submit([encoder.finish()]);
+            let (tx_y, rx_y) = std::sync::mpsc::channel();
+            let (tx_c, rx_c) = std::sync::mpsc::channel();
+            luma_buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx_y.send(r);
+            });
+            chroma_buf
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |r| {
+                    let _ = tx_c.send(r);
+                });
+            gpu.poll_checked(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(Duration::from_secs(5)),
+            })
+            .unwrap();
+            rx_y.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            rx_c.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+
+            let y_slice = luma_buf.slice(..);
+            let y_map = y_slice.get_mapped_range().unwrap();
+            for py in 0..2usize {
+                for px in 0..2usize {
+                    let at = py * row as usize + px * 2;
+                    let got = u16::from_le_bytes([y_map[at], y_map[at + 1]]);
+                    assert_eq!(got, want_y << 6, "{name} luma ({px}, {py})");
+                }
+            }
+            let c_slice = chroma_buf.slice(..);
+            let c_map = c_slice.get_mapped_range().unwrap();
+            let got_cb = u16::from_le_bytes([c_map[0], c_map[1]]);
+            let got_cr = u16::from_le_bytes([c_map[2], c_map[3]]);
+            assert_eq!(got_cb, want_cb << 6, "{name} Cb");
+            assert_eq!(got_cr, want_cr << 6, "{name} Cr");
+            drop((y_map, c_map));
+            luma_buf.unmap();
+            chroma_buf.unmap();
+        }
     }
 }

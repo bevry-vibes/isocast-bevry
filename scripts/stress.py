@@ -238,8 +238,9 @@ class Ctx:
             if m:
                 rows.append(m)
             time.sleep(0.3)
-        return {k: statistics.median(r[k] for r in rows if r.get(k) is not None)
-                for k in ("footprint_mb", "threads", "fds")} if rows else None
+        return {k: (statistics.median(vals) if vals else None)
+                for k in ("footprint_mb", "threads", "fds")
+                for vals in ([r[k] for r in rows if r.get(k) is not None],)} if rows else None
 
     def start_baseline(self, cfg):
         """Apply the scenario's setup, bring the engine up, settle, measure."""
@@ -280,7 +281,7 @@ class Ctx:
             return loss
         info = e2e.check_file(path, entry["duration_seconds"], entry["fps"],
                               (entry["width"], entry["height"]), audio=bool(entry.get("audio")),
-                              dropped=loss["dropped"], repeated=loss["repeated"] or 0)
+                              dropped=loss["dropped"] - loss["head"], repeated=loss["repeated"] or 0)
         require(info["frames"] == entry["frames"],
                 f"{path.name}: {info['frames']} decoded, manifest says {entry['frames']}")
         return loss
@@ -371,11 +372,13 @@ class Ctx:
     def result(self):
         growth = None
         if self.baseline and self.end:
-            growth = {k: round(self.end[k] - self.baseline[k], 1) for k in self.baseline}
+            growth = {k: round(self.end[k] - self.baseline[k], 1) for k in self.baseline
+                      if self.baseline.get(k) is not None and self.end.get(k) is not None}
         peak = None
         if self.samples:
-            peak = {k: max(s[k] for s in self.samples if s.get(k) is not None)
-                    for k in ("footprint_mb", "threads", "fds")}
+            peak = {k: (max(vals) if vals else None)
+                    for k in ("footprint_mb", "threads", "fds")
+                    for vals in ([s[k] for s in self.samples if s.get(k) is not None],)}
         return {"latency": {m: lat_summary(v) for m, v in sorted(self.lat.items())},
                 "errors": dict(self.errors), "numbers": self.numbers, "notes": self.notes,
                 "outputs": self.outputs, "baseline": self.baseline, "end": self.end, "peak": peak,
@@ -1112,6 +1115,10 @@ def scenario_replay(c):
     final = c.call("replay_stop")
     c.numbers.update(saves=len(saves), save_refusals=errors, replay_memory_mb=round(status.get("memory_bytes", 0) / 2**20, 1),
                      replay_dropped=status.get("dropped_frames"), final_saves=final.get("saves"))
+    if not saves:
+        c.problem(f"replay_save returned 0 saves ({errors} refusals)")
+    if status.get("dropped_frames") and p["strict"]:
+        c.problem(f"replay buffer dropped {status['dropped_frames']} frames")
     if final.get("saves") != len(saves):
         c.problem(f"replay_stop says {final.get('saves')} saves, {len(saves)} returned a file")
     paths = [s["path"] for s in saves]
@@ -1214,6 +1221,7 @@ PAGE = """<!doctype html><html><body style="margin:0;background:#18304f;overflow
 LOREM = ("Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore "
          "et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut "
          "aliquip ex ea commodo consequat. Ünïcødé ✓ 漢字 العربية ")
+MAX_TEXT_CHARS = 16_384  # matches isocast_protocol::MAX_TEXT_CHARS
 
 
 def scenario_text_web(c):
@@ -1224,7 +1232,9 @@ def scenario_text_web(c):
     page.write_text(PAGE)
     browsers = [{"id": f"web{i}", "kind": "browser", "file": str(page), "width": 1280, "height": 720, "fps": 30}
                 for i in range(p["browsers"])]
-    texts = [{"id": f"long{i}", "kind": "text", "text": (LOREM * (12 if i else 120)).strip(), "size": 24 if i else 12,
+    long_repeats = MAX_TEXT_CHARS // len(LOREM)
+    texts = [{"id": f"long{i}", "kind": "text", "text": (LOREM * (12 if i else long_repeats)).strip(),
+              "size": 24 if i else 12,
               "wrap_width": 1800, "color": "#ffffff", "background": "#000000"} for i in range(4)]
     cfg["sources"] = [*browsers, *texts, {"id": "bars", "kind": "test_pattern", "width": W, "height": H, "fps": F},
                       {"id": "tone", "kind": "tone"}]
@@ -1349,9 +1359,24 @@ def scenario_disk(c):
         c.audit(folders=[mount / "recordings"], early_stop_ok=True)
     finally:
         try:
-            c.e.stop()
+            if c.e.process is not None:
+                c.shutdown_checked = True
+                if c.e.process.poll() is not None:
+                    c.problem(f"isocastd exited with {c.e.process.returncode} before disk detach")
+                else:
+                    try:
+                        c.e.rpc("shutdown", timeout=15)
+                        code = c.e.process.wait(timeout=60)
+                        if code:
+                            c.problem(f"isocastd exited with {code} at shutdown")
+                    except (OSError, ValueError, Failure, subprocess.TimeoutExpired) as exc:
+                        c.problem(f"isocastd did not shut down cleanly: {exc!r}")
+            c.e.stop(check=False)
         finally:
-            e2e.command(["hdiutil", "detach", "-force", str(mount)], check=False, timeout=60)
+            filler.unlink(missing_ok=True)
+            detached = e2e.command(["hdiutil", "detach", "-force", str(mount)], check=False, timeout=60)
+            if detached.returncode == 0:
+                (c.root / "mount.txt").unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- workers
@@ -1382,7 +1407,7 @@ def worker(args):
     finally:
         if engine:
             alive = engine.process.poll() is None
-            if not alive and args.worker != "disk":
+            if not alive and not getattr(ctx, "shutdown_checked", False):
                 extra["crash"] = f"isocastd exited with {engine.process.returncode}"
             elif alive:
                 try:
@@ -1392,7 +1417,7 @@ def worker(args):
                         extra["crash"] = f"isocastd exited with {code} at shutdown"
                 except (OSError, ValueError, Failure, subprocess.TimeoutExpired) as exc:
                     extra["crash"] = f"isocastd did not shut down cleanly: {exc!r}"
-            engine.close()
+            engine.close(check=False)
         if ctx:
             ctx.stop_sampling.set()
             extra.update(ctx.result())
@@ -1449,9 +1474,9 @@ def run_case(args, root, name):
     for log_name in ("daemon.log", "worker.log", "failure.txt"):
         if (case / log_name).exists():
             shutil.copy2(case / log_name, args.out / f"{name}-{log_name}")
-    for logs in (case / "logs",):
+    for logs in (case / "logs", case / "d.logs"):
         if logs.is_dir():
-            shutil.copytree(logs, args.out / f"{name}-logs", dirs_exist_ok=True)
+            shutil.copytree(logs, args.out / f"{name}-{logs.name}", dirs_exist_ok=True)
     keep = args.keep or (args.keep_failures and result["status"] == "FAIL")
     result["artifacts"] = str(case) if keep else None
     print(f"{result['status']:4} {name}: {result['reason']} ({result.get('seconds', 0):.0f} s)", flush=True)
@@ -1566,6 +1591,8 @@ def main():
             try:
                 caps = e2e.capabilities()
             except subprocess.TimeoutExpired as exc:
+                if PROFILES[args.profile]["strict"]:
+                    raise
                 # A wedged VideoToolbox (seen in the shared VM) hangs its probe.
                 caps = {"system": e2e.platform.platform(), "machine": e2e.platform.machine(),
                         "hevc": False, "h264": False, "probe_error": str(exc)[:300]}

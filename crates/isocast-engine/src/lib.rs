@@ -113,6 +113,9 @@ pub enum FrameUse {
     /// Protected compositors must keep reading even when an ISO's file queue
     /// has filled its separate recording reserve on the same source pool.
     Composition = 3,
+    /// Live stream and replay taps keep a bounded reserve separate from
+    /// disposable auxiliary monitors and from file recording.
+    Streaming = 4,
 }
 
 /// One deadline for this open. A cold renderer isn't ready until a picture
@@ -242,13 +245,20 @@ pub trait Platform: Clone + Send + Sync + 'static {
     }
 
     /// Use the platform deadline timer from the first media tick, without
-    /// waiting for evidence of stretched ordinary sleeps. Windows has a
-    /// cheap high-resolution waitable timer; other platforms keep the
-    /// existing adaptive policy unless they opt in. Opted-in video workers
-    /// also discard ticks whose next deadline has already passed, rather
-    /// than rendering a burst of obsolete pictures to catch up. File start
-    /// offsets and drop counters expose gaps; timestamps are not rebased.
+    /// waiting for evidence of stretched ordinary sleeps. Windows and macOS
+    /// opt in for tight deadline pacing; other platforms keep the existing
+    /// adaptive policy unless they opt in.
     fn prefers_deadline_timer(&self) -> bool {
+        false
+    }
+
+    /// Discard video ticks whose next deadline has already passed, rather
+    /// than rendering a burst of obsolete pictures to catch up (instead of
+    /// waiting until `tick + 3 * frame`). File start offsets and drop
+    /// counters expose gaps; timestamps are not rebased. Kept separate from
+    /// [`Self::prefers_deadline_timer`] so a platform can use its deadline
+    /// timer without tightening its catch-up window.
+    fn tight_obsolete_deadline(&self) -> bool {
         false
     }
 
@@ -450,6 +460,20 @@ pub trait Platform: Clone + Send + Sync + 'static {
     /// what encoders take as is, at under half the size of BGRA.
     fn ycbcr_frame_pool(&self, width: u32, height: u32) -> anyhow::Result<Self::FramePool>;
 
+    /// A pool of 10-bit 4:2:0 Y'CbCr frames (video range, Rec. 709, samples in
+    /// the high 10 bits of 16-bit little-endian planes, such as `x420` / P010)
+    /// the GPU can convert pictures into ([`gpu::FrameImporter::ycbcr_target`]
+    /// returning `R16Unorm` and `Rg16Unorm`). Returns `Ok(None)` when the
+    /// platform does not supply one, so callers fall back to 8-bit
+    /// [`Platform::ycbcr_frame_pool`].
+    fn ycbcr_frame_pool_10bit(
+        &self,
+        _width: u32,
+        _height: u32,
+    ) -> anyhow::Result<Option<Self::FramePool>> {
+        Ok(None)
+    }
+
     /// What the program and ISO stages hand H.264 and HEVC encoders:
     /// Y'CbCr from [`Platform::ycbcr_frame_pool`] (converted on the GPU),
     /// or BGRA from [`Platform::frame_pool`] for backends that accept RGB
@@ -477,6 +501,14 @@ pub trait Platform: Clone + Send + Sync + 'static {
     /// its programs too, bounded by `PROGRAM_WARM_TIMEOUT` (record/mod.rs),
     /// then starts anyway and counts the skipped head as dropped (#150).
     fn recording_needs_program_frame(&self) -> bool {
+        false
+    }
+
+    /// Whether starting a recording should pre-warm shared live H.264
+    /// encoders (stream and replay) before opening recording writers.
+    /// VideoToolbox places hardware sessions on their first picture (#68);
+    /// backends with fixed session limits (such as NVENC) leave this false.
+    fn prewarms_live_encoders(&self) -> bool {
         false
     }
 
@@ -859,7 +891,8 @@ pub trait Platform: Clone + Send + Sync + 'static {
 pub enum EncoderFrameFormat {
     /// 8-bit BGRA, as drawn: conversion belongs to the encoder backend.
     Bgra,
-    /// 8-bit 4:2:0 Y'CbCr, converted by the engine.
+    /// 4:2:0 Y'CbCr (8-bit, or 10-bit when supported for 10-bit encoders),
+    /// converted by the engine.
     Ycbcr,
 }
 
@@ -1350,6 +1383,12 @@ pub trait FileWriter: Send {
     /// callback), so the file's frame count stays what is in the file.
     fn lost_frames(&mut self) -> u64 {
         0
+    }
+
+    /// Whether this file is approaching its container sample or index budget
+    /// and should be split into a new take soon.
+    fn needs_split(&self) -> bool {
+        false
     }
 }
 

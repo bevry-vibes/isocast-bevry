@@ -11,8 +11,8 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Instant;
 
+use crate::record::Lock as Mutex;
 use isocast_protocol::FaceModel;
-use parking_lot::Mutex;
 use serde_json::json;
 use tract_onnx::prelude::*;
 

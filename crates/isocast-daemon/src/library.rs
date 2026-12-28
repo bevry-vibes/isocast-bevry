@@ -67,39 +67,39 @@ impl Document {
     /// with a neutral other half (a starter profile, or an empty collection
     /// on the largest canvas), keeping the problems in its own fields.
     fn problems(&self) -> Vec<Issue> {
-        let (setup, version) = match self {
-            Self::Collection(collection) => (
-                Setup::from_parts(collection.clone(), Profile::starter("")),
-                collection.version,
-            ),
-            Self::Profile(profile) => (
-                Setup::from_parts(Collection::blank("", 8192, 8192), profile.clone()),
-                profile.version,
-            ),
-        };
-        let mut problems: Vec<Issue> = setup
-            .validate_loaded()
-            .into_iter()
-            .filter(|issue| library::part_of(&issue.path) == Some(self.kind()))
-            .collect();
-        if version != SETUP_VERSION {
-            problems.insert(
-                0,
-                Issue {
-                    path: "version".into(),
-                    message: format!("unsupported version {version}; expected {SETUP_VERSION}"),
-                },
-            );
+        match self {
+            Self::Collection(collection) => {
+                let setup = Setup::from_parts(collection.clone(), Profile::starter(""));
+                let mut problems: Vec<Issue> = setup
+                    .validate_loaded()
+                    .into_iter()
+                    .filter(|issue| library::part_of(&issue.path) == Some(LibraryKind::Collection))
+                    .collect();
+                if collection.version != SETUP_VERSION {
+                    problems.insert(
+                        0,
+                        Issue {
+                            path: "version".into(),
+                            message: format!(
+                                "unsupported version {}; expected {SETUP_VERSION}",
+                                collection.version
+                            ),
+                        },
+                    );
+                }
+                problems
+            }
+            Self::Profile(profile) => {
+                let mut problems = profile.validate();
+                if let Some(message) = relative_folder(&profile.recording.folder) {
+                    problems.push(Issue {
+                        path: "recording.folder".into(),
+                        message,
+                    });
+                }
+                problems
+            }
         }
-        if let Self::Profile(profile) = self
-            && let Some(message) = relative_folder(&profile.recording.folder)
-        {
-            problems.push(Issue {
-                path: "recording.folder".into(),
-                message,
-            });
-        }
-        problems
     }
 }
 
@@ -355,26 +355,36 @@ impl Daemon {
                         .1
                         .map(|p| p.name)
                         .unwrap_or_default();
+                    let live_canvases: Vec<Option<String>> =
+                        setup.canvases.iter().map(|c| c.id.clone()).collect();
                     Some((
                         setup.vertical.is_none(),
+                        live_canvases,
                         setup.clone().into_parts(&profile_name),
                     ))
                 }
                 _ => None,
             }
         };
-        if let Some((parked, (collection, mut profile))) = live {
+        if let Some((parked, live_canvases, (collection, mut profile))) = live {
             return Ok(match kind {
                 LibraryKind::Collection => Document::Collection(collection),
                 LibraryKind::Profile => {
-                    // The live setup has no vertical canvas (its collection
-                    // has none), but the saved profile keeps its vertical
-                    // frame rate, recording and stream for one that does
-                    // (`store::write` parks them): show them as saved.
-                    if parked && profile.vertical.is_none() {
-                        profile.vertical = store::read_profile(&path)
-                            .ok()
-                            .and_then(|saved| saved.vertical);
+                    // The saved profile keeps vertical and extra-canvas outputs
+                    // absent from the live collection (`store::write` parks
+                    // them): restore both so switching back does not wipe them.
+                    if let Ok(saved) = store::read_profile(&path) {
+                        if parked && profile.vertical.is_none() {
+                            profile.vertical = saved.vertical;
+                        }
+                        for canvas in saved.canvases {
+                            if canvas.id.is_some()
+                                && !profile.canvases.iter().any(|p| p.id == canvas.id)
+                                && !live_canvases.contains(&canvas.id)
+                            {
+                                profile.canvases.push(canvas);
+                            }
+                        }
                     }
                     Document::Profile(profile)
                 }
@@ -734,9 +744,19 @@ impl Daemon {
             unreachable!()
         };
         let names = (collection.name.clone(), profile.name.clone());
+        let profile_for_keys = (!crate::callers::is_local_unrestricted()).then(|| profile.clone());
+        let profile_problems = profile.validate();
         let mut setup = Setup::from_parts(collection, profile);
         isocast_engine::layout::migrate_subtitle_items(&mut setup);
         let mut problems = setup.validate_loaded();
+        for issue in profile_problems {
+            if !problems
+                .iter()
+                .any(|p| p.path == issue.path && p.message == issue.message)
+            {
+                problems.push(issue);
+            }
+        }
         if let Some(message) = relative_folder(&setup.recording.folder) {
             problems.push(Issue {
                 path: "recording.folder".into(),
@@ -755,7 +775,7 @@ impl Daemon {
         // folders against the current roots. Outside the lock (it may look
         // a browser source's host up); the switch then happens only if the
         // live setup is still the one checked.
-        let checked = if crate::callers::current().is_local() {
+        let checked = if crate::callers::is_local_unrestricted() {
             None
         } else {
             let (revision, old) = {
@@ -766,9 +786,6 @@ impl Daemon {
             crate::roots::normalize_browser_urls(&mut setup);
             Some(revision)
         };
-        let same = current
-            .as_ref()
-            .is_some_and(|c| c.collection == collection_id && c.profile == profile_id);
         let mut state = self.state.lock();
         if checked.is_some_and(|revision| revision != state.revision) {
             return Err(wrong_state(format!(
@@ -777,10 +794,15 @@ impl Daemon {
                 state.revision
             )));
         }
+        let same = state
+            .file
+            .current()
+            .is_some_and(|c| c.collection == collection_id && c.profile == profile_id);
         let collection_changed = state
             .file
             .current()
             .is_none_or(|c| c.collection != collection_id);
+        let profile_changed = state.file.current().is_none_or(|c| c.profile != profile_id);
         if same && state.setup.is_some() {
             drop(state);
             let mut change = self.change(vec![
@@ -829,7 +851,26 @@ impl Daemon {
         // A network caller switching to a profile that streams elsewhere
         // clears those keys before anything else changes (decisions 13,
         // 26); refused, engine untouched, if it can't.
-        let cleared = self.clear_moved_keys(state.setup.as_ref(), Some(&setup))?;
+        if crate::PluginCaller::current().is_some() {
+            let folder_of = |s: &Setup| crate::expand_home(&s.recording.folder);
+            let mut roots = self.remembered_recording_folders();
+            roots.extend(state.setup.as_ref().map(folder_of));
+            let new_folder = folder_of(&setup);
+            if state.setup.as_ref().map(folder_of).as_ref() != Some(&new_folder) {
+                crate::plugin_folder_refusal("recording.folder", &new_folder, &roots)?;
+            }
+            crate::plugin_hotkeys_refusal(
+                "hotkeys",
+                &setup.hotkeys,
+                state.setup.as_ref().map(|s| &s.hotkeys),
+                &roots,
+            )?;
+        }
+        let cleared = if let Some(profile) = profile_for_keys.as_ref().filter(|_| profile_changed) {
+            self.clear_moved_profile_keys(state.setup.as_ref(), profile)?
+        } else {
+            self.clear_moved_keys(state.setup.as_ref(), Some(&setup))?
+        };
         // The live engine runs the new pair from its next frame: sources
         // open and close as for any change.
         if let Some(engine) = &state.engine {
@@ -838,7 +879,10 @@ impl Daemon {
                 .map_err(|message| wrong_state(crate::callers::with_cleared(message, &cleared)))?;
         }
         notes.extend(cleared.iter().cloned());
-        self.note_local_recording_folder(&setup.recording.folder);
+        let note_folder = (crate::callers::is_local_unrestricted()
+            && state.setup.as_ref().map(|s| s.recording.folder.as_str())
+                != Some(setup.recording.folder.as_str()))
+        .then(|| setup.recording.folder.clone());
         self.cover.follow(&setup);
         state.setup = Some(setup);
         state.hotkey_holds.clear();
@@ -869,6 +913,9 @@ impl Daemon {
             crate::sync_canvases(&mut state, &vertical_before, collection_changed);
         self.show_log.record_setup(&state, self.cover.on());
         drop(state);
+        if let Some(folder) = note_folder {
+            self.note_local_recording_folder(&folder);
+        }
         {
             let _files = self.saved.lock();
             if let Some((file, view)) = leaving
@@ -984,15 +1031,15 @@ impl Daemon {
     /// their own, before writing anything), and switch to them if asked.
     fn add_documents(
         &self,
-        documents: Vec<Document>,
+        mut documents: Vec<Document>,
         switch: bool,
         unsupported: Vec<obs::Unsupported>,
         mut notes: Vec<String>,
     ) -> Result<LibraryChange, RpcError> {
-        // A network caller's documents are checked as the setups they
-        // make (decision 25): stored documents are trusted after this, so
-        // switching to them later needs no check.
-        if !crate::callers::current().is_local() {
+        // A restricted caller's documents are checked as the setups they make
+        // (decision 25) and browser URLs are saved in the normalized form
+        // checked; `library_switch` also re-checks against current roots.
+        if !crate::callers::is_local_unrestricted() {
             let live = self.state.read().setup.clone();
             let (live_collection, live_profile) = match live.clone() {
                 Some(live) => {
@@ -1001,7 +1048,7 @@ impl Daemon {
                 }
                 None => (Collection::blank("", 8192, 8192), Profile::starter("")),
             };
-            for document in &documents {
+            for document in &mut documents {
                 // The live setup with this document's half replaced, so
                 // only what the document brings is judged.
                 let setup = match document {
@@ -1013,6 +1060,9 @@ impl Daemon {
                     }
                 };
                 self.check_setup(&setup, live.as_ref())?;
+                if let Document::Collection(collection) = document {
+                    crate::roots::normalize_source_browser_urls(&mut collection.sources);
+                }
             }
         }
         for document in &documents {
@@ -1036,6 +1086,18 @@ impl Daemon {
                     &roots,
                 )?;
                 crate::plugin_hotkeys_refusal("profile.hotkeys", &profile.hotkeys, None, &roots)?;
+            }
+        }
+        // Refuse staging a profile whose active or parked stream destinations
+        // would inherit a stored key or ISOCAST_STREAM_KEY (and refuse any
+        // plugin stream server/service edit), before writing anything to disk
+        // and without clearing live keys.
+        if !crate::callers::is_local_unrestricted() {
+            let state = self.state.read();
+            for document in &documents {
+                if let Document::Profile(profile) = document {
+                    self.refuse_moved_profile_keys(state.setup.as_ref(), profile)?;
+                }
             }
         }
         let (root, _) = self.library_view();
@@ -1110,16 +1172,16 @@ impl Daemon {
         let mut notes = Vec::new();
         let mut iso = None;
         let mut hotkeys = None;
-        // A stream key OBS keeps in plain text, moved only when asked.
+        // A stream key OBS keeps in plain text, copied only when asked.
         let mut stream_key = None;
-        // Moving a stored secret into a destination is the machine's own
-        // decision (decision 26): never for a network caller.
-        if params.stream_key && !crate::callers::current().is_local() {
+        // Copying a stored secret into a destination is the machine owner's
+        // own decision (decision 26): never for a plugin, MCP or network caller.
+        if params.stream_key && !crate::callers::is_local_unrestricted() {
             return Err(RpcError {
                 code: RpcError::NOT_PERMITTED,
                 message: format!(
-                    "stream_key: moving OBS's stream key into Isocast is done on {} itself; \
-                     import without it, then set the key there",
+                    "stream_key: copying OBS's stream key into Isocast is done directly on {} \
+                     (in Isocast or with `isocast`); import without it, then set the key there",
                     crate::callers::machine_name()
                 ),
             });
@@ -1183,18 +1245,26 @@ impl Daemon {
                 .map_err(|message| invalid(format!("profile: {message}")))?;
             let mut part = imported.profile;
             if params.stream_key {
-                match (&part.stream, obs::plain_stream_key(&imported.path)) {
-                    (Some(stream), Some(key)) => stream_key = Some((stream.clone(), key)),
-                    (None, _) => notes.push(
+                match &part.stream {
+                    None => notes.push(
                         "stream_key: the OBS profile has no stream Isocast can use, so its key \
                          stayed behind"
                             .into(),
                     ),
-                    (Some(_), None) => notes.push(format!(
-                        "stream_key: OBS keeps no stream key in this profile's service.json \
-                         (or keeps it in the {}), so set it with `isocast stream key set`",
-                        isocast_protocol::platform_text::CREDENTIAL_STORE
-                    )),
+                    Some(_) if !imported.stream_from_service_json => notes.push(
+                        "stream_key: the imported stream did not come from OBS's service.json, \
+                         so service.json's key was not copied; set the key with `isocast stream \
+                         key set`"
+                            .into(),
+                    ),
+                    Some(stream) => match obs::plain_stream_key(&imported.path) {
+                        Some(key) => stream_key = Some((stream.clone(), key)),
+                        None => notes.push(format!(
+                            "stream_key: OBS keeps no stream key in this profile's service.json \
+                             (or keeps it in the {}), so set it with `isocast stream key set`",
+                            isocast_protocol::platform_text::CREDENTIAL_STORE
+                        )),
+                    },
                 }
             }
             if let Some(name) = &params.name {
@@ -1215,9 +1285,28 @@ impl Daemon {
         }
         let mut change = self.add_documents(documents, params.switch, unsupported, notes)?;
         if let Some((stream, key)) = stream_key {
-            let server = (stream.service == isocast_protocol::stream::StreamService::Custom)
-                .then(|| stream.server.clone())
-                .flatten();
+            // Do not overwrite an existing shared stream key when importing a
+            // profile without switching to it.
+            let account = stream.key_account();
+            if !params.switch
+                && (crate::has_secret(crate::key_service(), &account).unwrap_or(true)
+                    || (crate::key_service() != crate::LEGACY_KEY_SERVICE
+                        && crate::has_secret(crate::LEGACY_KEY_SERVICE, &account).unwrap_or(true)))
+            {
+                change.notes.push(format!(
+                    "imported without switching; a stream key is already stored (or couldn't be \
+                     checked) for account {account:?}, so OBS's key stayed in OBS (run `isocast \
+                     stream key set` to replace it)"
+                ));
+                return Ok(change);
+            }
+            // Always pass the imported profile's own server (or the preset's
+            // default) so host-scoped preset keys match `account` and never
+            // fall back to an overridden server on the live setup.
+            let server = stream
+                .server
+                .clone()
+                .or_else(|| stream.service.default_server().map(str::to_string));
             let params = isocast_protocol::api::StreamKeyParams {
                 key,
                 target: isocast_protocol::api::StreamKeyTarget {
@@ -1235,7 +1324,7 @@ impl Daemon {
                         .notes
                         .retain(|n| !n.contains("its stream key stays in OBS"));
                     change.notes.push(format!(
-                        "moved the stream key from OBS's service.json to the {} (account \
+                        "copied the stream key from OBS's service.json to the {} (account \
                      {:?}); OBS's copy is untouched",
                         isocast_protocol::platform_text::CREDENTIAL_STORE,
                         stored.account

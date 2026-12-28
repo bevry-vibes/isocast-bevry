@@ -39,8 +39,8 @@ impl Default for State {
             original: Vec::new(),
             translated: Vec::new(),
             dub: Vec::new(),
-            subtitle_stats: Value::Null,
-            dubbing_stats: Value::Null,
+            subtitle_stats: json!({}),
+            dubbing_stats: json!({}),
             auto_scroll: [true; PANE_COUNT],
             pending: false,
             next: 0.0,
@@ -79,13 +79,13 @@ impl State {
         self.original.clear();
         self.translated.clear();
         self.dub.clear();
-        self.subtitle_stats = Value::Null;
-        self.dubbing_stats = Value::Null;
+        self.subtitle_stats = json!({});
+        self.dubbing_stats = json!({});
         self.pending = false;
         self.request = self.request.wrapping_add(1);
     }
 
-    fn apply(&mut self, values: &BTreeMap<String, Value>) {
+    fn apply(&mut self, values: &BTreeMap<String, Value>) -> bool {
         let lines = |key: &str| -> Vec<Value> {
             values
                 .get(key)
@@ -93,17 +93,28 @@ impl State {
                 .cloned()
                 .unwrap_or_default()
         };
-        self.original = lines("speech.dock.original");
-        self.translated = lines("speech.dock.translated");
-        self.dub = lines("speech.dock.dub");
-        self.subtitle_stats = values
+        let original = lines("speech.dock.original");
+        let translated = lines("speech.dock.translated");
+        let dub = lines("speech.dock.dub");
+        let subtitle_stats = values
             .get("speech.dock.stats")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        self.dubbing_stats = values
+        let dubbing_stats = values
             .get("speech.dock.dubbing")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        let changed = original != self.original
+            || translated != self.translated
+            || dub != self.dub
+            || subtitle_stats != self.subtitle_stats
+            || dubbing_stats != self.dubbing_stats;
+        self.original = original;
+        self.translated = translated;
+        self.dub = dub;
+        self.subtitle_stats = subtitle_stats;
+        self.dubbing_stats = dubbing_stats;
+        changed
     }
 }
 
@@ -136,8 +147,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             s.dubbing.pending = false;
             if let Ok(value) = result
                 && let Ok(values) = serde_json::from_value::<DataValues>(value)
+                && s.dubbing.apply(&values.values)
             {
-                s.dubbing.apply(&values.values);
                 s.dubbing.dirty = true;
             }
         });

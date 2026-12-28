@@ -126,7 +126,13 @@ impl Daemon {
                 severity: ProblemSeverity::Warning,
                 location: "cover".into(),
                 what: "the program is covered: viewers don't see the scene on air".into(),
-                fix: "when the person says it is safe, call `cover` with {\"on\": false}".into(),
+                fix: if caller_is_mcp() {
+                    "when the person says it is safe, ask them to turn Cover off in Isocast or \
+                     with `isocast cover off`"
+                        .into()
+                } else {
+                    "when the person says it is safe, call `cover` with {\"on\": false}".into()
+                },
             });
         }
         sort_problems(&mut overview.problems);
@@ -613,7 +619,7 @@ impl Daemon {
         let old = state.setup.clone();
         let revision = state.revision;
         let change = resolve_checked_change(&params, old.as_ref())?;
-        let is_local = crate::callers::current().is_local();
+        let is_local = crate::callers::is_local_unrestricted();
         let planned = if is_local {
             let mut check_shader =
                 |field: &str, path: &str| self.check_shader_file(field, path, old.as_ref());
@@ -697,8 +703,27 @@ impl Daemon {
         if scenes.is_empty() {
             return None;
         }
+        let mut pictures = pictures;
+        if pictures
+            && let Some(scope) = crate::PluginCaller::scope()
+            && scope.method_refusal("snapshot").is_some()
+        {
+            pictures = false;
+            notes.push("contact sheet omitted: the plugin isn't granted `snapshot`".into());
+        }
+        let cover_gen = self.cover.gate.times();
+        if pictures && self.cover.on() {
+            pictures = false;
+            notes.push("contact sheet omitted while Cover is on".into());
+        }
         let control = self.state.read().control();
         let drawn = self.draw_scenes(new, &scenes, on_air, control.as_deref(), pictures);
+        if pictures && (self.cover.on() || self.cover.gate.times() != cover_gen) {
+            notes.push(
+                "contact sheet omitted because Cover changed while rendering pictures".into(),
+            );
+            return None;
+        }
         let moved_to = self.state.read().revision;
         if moved_to > revision {
             let who = self
@@ -826,7 +851,11 @@ impl Daemon {
                         label.push_str(&format!(", {}", pictured.0));
                     }
                     if is_on_air(pictured) {
-                        label.push_str("  [ON AIR]");
+                        label.push_str(if self.cover.on() {
+                            "  [COVERED]"
+                        } else {
+                            "  [ON AIR]"
+                        });
                     }
                     tiles.push((label, is_on_air(pictured), png));
                 }

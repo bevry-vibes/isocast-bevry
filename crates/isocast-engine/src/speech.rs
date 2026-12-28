@@ -19,7 +19,9 @@ use isocast_speech::{
     Transcript, TranscriptSegment, VadConfig, VadEvent, WhisperAsr, clean_transcript,
     whisper_available,
 };
-use parking_lot::{Condvar, Mutex};
+use std::sync::Condvar;
+
+use crate::record::Lock as Mutex;
 use serde_json::{Value, json};
 
 use crate::data::DataStore;
@@ -96,11 +98,11 @@ impl CueStore {
                     if wait.is_zero() && store.stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    let mut guard = store.state.lock();
+                    let guard = store.state.lock();
                     if !store.stop.load(Ordering::SeqCst) {
-                        store
+                        let _ = store
                             .wake
-                            .wait_for(&mut guard, wait.max(Duration::from_millis(1)));
+                            .wait_timeout(guard, wait.max(Duration::from_millis(1)));
                     }
                 }
             })
@@ -1517,7 +1519,11 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
                             if done.load(Ordering::SeqCst) {
                                 return;
                             }
-                            queue.1.wait_for(&mut jobs, Duration::from_millis(50));
+                            jobs = queue
+                                .1
+                                .wait_timeout(jobs, Duration::from_millis(50))
+                                .unwrap_or_else(|err| err.into_inner())
+                                .0;
                         }
                     };
                     if job.state == SubtitleCueState::Partial
