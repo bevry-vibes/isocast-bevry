@@ -14,6 +14,10 @@ Fork-only feature internals, tuning, and UI for fork features are part of their 
 
 The fork is prototype-only for its own use: there are no backwards-compatibility paths for older fork configs. Fork-only schema aliases, legacy filters, migrations, and retired multi-track dub paths were removed on 2026-12-29.
 
+## Upstream licence grant
+
+If [anomalyco/isocast](https://github.com/anomalyco/isocast) chooses to upstream any changes from this fork, the fork-authored code included in those upstreamed changes may be released under upstream's existing licences, MIT OR Apache-2.0. RPL-1.5 applies to this fork's own distribution; it does not apply to code upstreamed into `anomalyco/isocast` under this grant.
+
 ## New features to upstream
 
 | Area | Upstream vs fork | Upstream readiness |

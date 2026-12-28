@@ -507,4 +507,4 @@ are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 
 ## Fork license
 
-The upstream Isocast code is licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). New work in this fork, including the Speaker Stage effects, fork documentation, samples, and test tooling, is licensed under the [Reciprocal Public License 1.5](LICENSE.md).
+The upstream Isocast code is licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). New work in this fork, including the Speaker Stage effects, fork documentation, samples, and test tooling, is licensed under the [Reciprocal Public License 1.5](LICENSE.md). If [anomalyco/isocast](https://github.com/anomalyco/isocast) chooses to upstream fork changes, the fork-authored code included in those upstreamed changes may be released under upstream's existing licences, MIT OR Apache-2.0.

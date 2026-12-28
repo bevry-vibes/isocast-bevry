@@ -112,6 +112,7 @@ The fork therefore adds small engine modules, one feature per slice:
 
 - Inherited upstream Isocast code keeps MIT OR Apache-2.0.
 - New fork code, docs, and automation are RPL-1.5.
+- If `anomalyco` chooses to upstream fork changes, the fork-authored code included in those upstreamed changes may be released under upstream's existing licences, MIT OR Apache-2.0; RPL-1.5 applies only to the fork's own distribution.
 - Model choices must be open-weight and commercially usable. Current shortlist:
   - face crop: YuNet (MIT) or MediaPipe Face Detector (Apache-2.0);
   - matte: MediaPipe SelfieSegmenter, PP-HumanSeg, or MODNet (all Apache-2.0); RVM is GPL-3.0-only and stays optional outside the core;
