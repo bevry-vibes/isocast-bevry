@@ -1,19 +1,16 @@
 //! Native dub audio buses: scheduled synthesized speech per dubbing
-//! pipeline, mixed into the program and exposed as separate recording tracks.
+//! pipeline, rendered into each Audio Subtitles & Dubbing source feed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::record::Lock as Mutex;
 use isocast_protocol::{DubbingTts, Setup, SourceKind};
 
-/// One block of stereo PCM per native dub track, keyed by track index.
-pub(crate) type DubMix = BTreeMap<usize, Arc<[f32]>>;
-
 /// One dubbing pipeline's output track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DubTrackSpec {
-    /// Track number in program recordings (1 is the first dub track).
+    /// Stable track number for diagnostics and manifests.
     pub index: usize,
     /// Stable route/manifest id, such as dub:mic:dub.
     pub id: String,
@@ -24,11 +21,6 @@ pub struct DubTrackSpec {
     pub target_language: String,
     pub tts_engine: DubbingTts,
     pub voice: String,
-    /// Legacy flag kept for internal track routing tests. Speech sources are
-    /// already their own Audio Mixer source, so no new setup requests extra
-    /// native dub recording tracks.
-    pub separate_track: bool,
-    pub replace_original: bool,
 }
 
 pub fn dub_track_id(source: &str, pipeline: &str) -> String {
@@ -54,8 +46,6 @@ pub fn dubbing_tracks(setup: &Setup) -> Vec<DubTrackSpec> {
             target_language: settings.target_language.code().to_string(),
             tts_engine: settings.tts_engine,
             voice: settings.voice.clone(),
-            separate_track: false,
-            replace_original: settings.replace_original,
         });
     }
     out
@@ -153,16 +143,6 @@ impl DubBus {
         self.state.lock().tracks.clone()
     }
 
-    /// Whether any active dubbing pipeline replaces the original dialogue of
-    /// source id.
-    pub fn replace_original(&self, source: &str) -> bool {
-        self.state
-            .lock()
-            .tracks
-            .iter()
-            .any(|track| track.source == source && track.replace_original)
-    }
-
     /// Schedule mono 48 kHz speech for track id at session sample start.
     /// Clips are queued sequentially so a later utterance never cuts off an
     /// earlier one on the same track.
@@ -182,27 +162,8 @@ impl DubBus {
         start
     }
 
-    /// Produce one block of stereo dub audio per track, keyed by track
-    /// number, for separate recording and streaming tracks.
-    pub fn process(&self, at: i64, count: usize) -> DubMix {
-        let mut out = BTreeMap::new();
-        let mut state = self.state.lock();
-        if state.tracks.is_empty() {
-            return out;
-        }
-        let tracks = state.tracks.clone();
-        for track in tracks {
-            let buffer = match state.queues.get_mut(&track.id) {
-                Some(queue) => render_queue(queue, at, count),
-                None => vec![0.0f32; count * 2],
-            };
-            out.insert(track.index, Arc::from(buffer));
-        }
-        out
-    }
-
-    /// Render one track's stereo block for the Audio Subtitles & Dubbing
-    /// source audio feed. Non-destructive: the mixer also reads the track.
+    /// Render one track's stereo block for its Audio Subtitles & Dubbing
+    /// source audio feed.
     pub fn render(&self, track_id: &str, at: i64, count: usize) -> Arc<[f32]> {
         let mut state = self.state.lock();
         if !state.tracks.iter().any(|track| track.id == track_id) {
@@ -233,56 +194,33 @@ mod tests {
             target_language: "en".into(),
             tts_engine: DubbingTts::Arbo,
             voice: "nina".into(),
-            separate_track: true,
-            replace_original: false,
         }
     }
 
     #[test]
-    fn scheduled_speech_mixes_into_source_feed_and_separate_track() {
+    fn scheduled_speech_renders_into_source_feed_and_paces_clips() {
         let bus = DubBus::new();
         bus.sync_tracks(vec![track()]);
-        bus.schedule("dub:mic:dub", 480, vec![0.25; 240]);
-        let feed = bus.render("dub:mic:dub", 480, 480);
-        assert_eq!(feed[0], 0.25);
-        assert_eq!(feed[2], 0.25);
-        assert_eq!(feed[480], 0.0);
-        let out = bus.process(480, 480);
-        let sep = out.get(&1).expect("separate track");
-        assert_eq!(sep[0], 0.25);
-        assert_eq!(sep[2], 0.25);
-        assert_eq!(sep[480], 0.0);
-        // Next block is silence and no stale samples return.
-        let feed = bus.render("dub:mic:dub", 960, 480);
-        assert!(feed.iter().all(|s| *s == 0.0));
-        let out = bus.process(960, 480);
-        assert!(out[&1].iter().all(|s| *s == 0.0));
-    }
-
-    #[test]
-    fn schedule_paces_clips_and_replace_original_is_reported() {
-        let bus = DubBus::new();
-        let mut spec = track();
-        spec.replace_original = true;
-        bus.sync_tracks(vec![spec]);
-        assert!(bus.replace_original("mic"));
-        assert!(!bus.replace_original("other"));
         assert_eq!(bus.schedule("dub:mic:dub", 0, vec![0.5; 480]), 0);
         assert_eq!(bus.schedule("dub:mic:dub", 0, vec![0.25; 480]), 480);
-        let first = bus.process(0, 480);
-        assert_eq!(first[&1][0], 0.5);
-        let second = bus.process(480, 480);
-        assert_eq!(second[&1][0], 0.25);
+        let first = bus.render("dub:mic:dub", 0, 480);
+        assert_eq!(first[0], 0.5);
+        assert_eq!(first[2], 0.5);
+        let second = bus.render("dub:mic:dub", 480, 480);
+        assert_eq!(second[0], 0.25);
+        assert_eq!(second[2], 0.25);
+        let silence = bus.render("dub:mic:dub", 960, 480);
+        assert!(silence.iter().all(|s| *s == 0.0));
     }
 
     #[test]
-    fn speech_source_tracks_never_request_extra_separate_dub_tracks() {
+    fn speech_sources_define_dub_tracks() {
         let setup = Setup::from_toml(include_str!(
             "../../../examples/speaker-stage/shared-mic.toml"
         ))
         .unwrap();
         let tracks = dubbing_tracks(&setup);
-        assert!(!tracks.is_empty());
-        assert!(tracks.iter().all(|track| !track.separate_track));
+        assert_eq!(tracks.len(), 2);
+        assert!(tracks.iter().all(|track| track.id.starts_with("dub:")));
     }
 }

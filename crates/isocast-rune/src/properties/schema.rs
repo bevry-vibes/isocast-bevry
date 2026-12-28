@@ -67,12 +67,9 @@ fn word(w: &str) -> &str {
 /// other filters fall back to humanized kind ids.
 pub fn filter_label(kind: &str) -> String {
     match kind {
-        "background_processing" | "background_removal" | "matte" => "Background Processing".into(),
+        "background_processing" => "Background Processing".into(),
         "face_crop" => "Face Crop".into(),
-        "face_avatar" | "face_avatar_fallback" => "Face Avatar Fallback".into(),
-        "circle_spectrum" => "Circle & Spectrum".into(),
         "floating_face" => "Face Video".into(),
-        "spectrum" => "Spectrum (legacy)".into(),
         _ => humanize(kind),
     }
 }

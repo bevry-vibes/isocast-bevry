@@ -747,7 +747,6 @@ impl Daemon {
         let profile_for_keys = (!crate::callers::is_local_unrestricted()).then(|| profile.clone());
         let profile_problems = profile.validate();
         let mut setup = Setup::from_parts(collection, profile);
-        isocast_engine::layout::migrate_subtitle_items(&mut setup);
         let mut problems = setup.validate_loaded();
         for issue in profile_problems {
             if !problems

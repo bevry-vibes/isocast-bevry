@@ -32,9 +32,11 @@ fn arbo_tts_synthesizes_recognizable_indonesian_when_configured() {
     assert!(audio.samples.iter().all(|s| s.is_finite()));
     let peak = audio.samples.iter().fold(0.0f32, |a, b| a.max(b.abs()));
     assert!((peak - 0.85).abs() < 0.05, "peak {peak}");
-    if let Ok(model) = env::var("ISOCAST_WHISPER_MODEL") {
+    let whisper_spec = ModelRegistry::spec("whisper-small").unwrap();
+    let whisper_path = registry.path(whisper_spec);
+    if whisper_path.is_file() {
         let pcm = resample(&audio.samples, 48_000, 16_000);
-        let asr = WhisperAsr::new(model, 4, false);
+        let asr = WhisperAsr::new(whisper_path, 4, false);
         let transcript = asr.transcribe(&pcm, "id", false).expect("whisper");
         let text = transcript.text().to_lowercase();
         eprintln!("transcript: {text}");

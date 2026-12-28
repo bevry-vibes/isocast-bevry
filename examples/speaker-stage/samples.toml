@@ -13,9 +13,8 @@ files = ["../../samples/speaker-sample-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "background-removal", kind = "background_removal", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
+  { id = "background-removal", kind = "background_processing", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
   { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
 ]
 
 [[sources]]
@@ -25,9 +24,8 @@ files = ["../../samples/genesis-reading-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "background-removal", kind = "background_removal", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
+  { id = "background-removal", kind = "background_processing", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
   { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
 ]
 
 [[sources]]

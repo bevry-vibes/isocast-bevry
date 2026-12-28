@@ -707,11 +707,6 @@ pub struct Dubbing {
     /// `omar` for ArboTTS.
     #[serde(default = "dubbing_voice")]
     pub voice: String,
-    /// Legacy: replace (mute) the original dialogue in the program mix while
-    /// the dub plays. Retained background audio is a future stretch goal.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(skip)]
-    pub replace_original: bool,
     /// Identify speakers on a shared microphone with ECAPA embeddings and
     /// route dubs by speaker slot.
     #[serde(default)]
@@ -919,7 +914,6 @@ impl Default for Dubbing {
             target_language: dubbing_target_language(),
             tts_engine: DubbingTts::Arbo,
             voice: dubbing_voice(),
-            replace_original: false,
             diarize: false,
             speaker_count: 0,
             diarizer_threshold: default_diarizer_threshold(),

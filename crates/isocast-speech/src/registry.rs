@@ -47,20 +47,6 @@ pub struct ModelSpec {
     pub size: Option<u64>,
 }
 
-impl ModelSpec {
-    /// The environment variable that overrides this model's cache directory
-    /// or file, kept compatible with the retired sidecar.
-    fn env_dir(&self) -> Option<(&'static str, bool)> {
-        match self.id {
-            "whisper-small-en" | "whisper-small" => Some(("ISOCAST_WHISPER_MODEL", false)),
-            "arbotts-nina" | "arbotts-omar" => Some(("ISOCAST_ARBOTTS_DIR", true)),
-            "modnet-photographic" => Some(("ISOCAST_MODNET_MODEL", false)),
-            "ecapa-voxceleb" => Some(("ISOCAST_ECAPA_MODEL", false)),
-            _ => None,
-        }
-    }
-}
-
 /// The models the native speech subsystem knows about.
 pub const MODELS: &[ModelSpec] = &[
     ModelSpec {
@@ -245,15 +231,8 @@ impl ModelRegistry {
         MODELS
     }
 
-    /// The expected path of a model, honouring legacy override variables.
+    /// The expected path of a model in the cache.
     pub fn path(&self, spec: &ModelSpec) -> PathBuf {
-        if let Some((env, dir)) = spec.env_dir()
-            && let Ok(value) = std::env::var(env)
-            && !value.is_empty()
-        {
-            let path = PathBuf::from(value);
-            return if dir { path.join(spec.filename) } else { path };
-        }
         self.root.join(spec.subdir).join(spec.filename)
     }
 

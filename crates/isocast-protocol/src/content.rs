@@ -26,7 +26,7 @@ pub struct Content {
     pub unknown: fields::UnknownFields,
 }
 
-fields::keep_unknown_fields!(Content, kind, ContentKind, |_, _| {});
+fields::keep_unknown_fields!(Content, kind, ContentKind);
 
 /// The fields every content has, besides its kind's.
 const CONTENT_FIELDS: &[&str] = &["kind"];

@@ -338,88 +338,6 @@ fn luma_key(in: Varyings) -> @location(0) vec4<f32> {
     return raw * (below_max * above_min);
 }
 
-// v0: bars, inner radius, bar length, bar width; v1: rotation turns, glow,
-// unused, unused; v2: inner colour; v3: tip colour; v4.x: opacity.
-@fragment
-fn spectrum(in: Varyings) -> @location(0) vec4<f32> {
-    let p = params.v;
-    let aspect = max(p[5].x, 0.001);
-    let scale = vec2<f32>(max(aspect, 1.0), max(1.0 / aspect, 1.0));
-    let point = (in.uv - vec2<f32>(0.5)) * 2.0 * scale;
-    let radius = length(point);
-    let bars = max(p[0].x, 1.0);
-    let inner = clamp(p[0].y, 0.05, 0.95);
-    let length_max = p[0].z * (1.0 - inner);
-    let width = clamp(p[0].w, 0.05, 1.0);
-    let turns = fract(atan2(point.y, point.x) * 0.15915494 + p[1].x + 0.5);
-    let slot = turns * bars;
-    let bar_index = i32(floor(slot)) % i32(bars);
-    let q = audio_spectrum.bands[bar_index >> 2];
-    let lane = bar_index & 3;
-    var level = q.x;
-    if (lane == 1) { level = q.y; }
-    if (lane == 2) { level = q.z; }
-    if (lane == 3) { level = q.w; }
-    let frac = fract(slot) - 0.5;
-    let aa = max(fwidth(radius), 0.002);
-    let aa_angle = max(fwidth(frac), 0.002);
-    let outer = inner + length_max * level;
-    let radial = smoothstep(inner - aa, inner + aa, radius)
-        * (1.0 - smoothstep(outer - aa, outer + aa, radius));
-    let angular = 1.0 - smoothstep(width * 0.5 - aa_angle, width * 0.5 + aa_angle, abs(frac));
-    let ring = 1.0 - smoothstep(0.0, aa * 1.5, abs(radius - inner));
-    let t = clamp((radius - inner) / max(length_max, 1e-4), 0.0, 1.0);
-    let tint = mix(p[2], p[3], t);
-    let alpha = clamp(radial * angular + ring * p[1].y, 0.0, 1.0) * p[4].x;
-    // Overlay the bars on the input picture: a transparent input (a colour
-    // source like the ring bubble) yields only the bars, while a camera or
-    // face-cropped circle keeps its picture underneath.
-    let base = textureSampleLevel(input, smp, in.uv, 0.0);
-    return vec4<f32>(tint.rgb * alpha, alpha) + base * (1.0 - alpha);
-}
-
-// Circle & Spectrum: pixel-space aspect-correct circle crop plus optional
-// radial audio spectrum bars. v0: bars, radius, bar length, bar width;
-// v1: rotation turns, glow, spectrum on, unused; v2: low colour;
-// v3: high colour; v4.x: opacity.
-@fragment
-fn circle_spectrum(in: Varyings) -> @location(0) vec4<f32> {
-    let p = params.v;
-    let size = vec2<f32>(textureDimensions(input));
-    let half = max(min(size.x, size.y) * 0.5, 1.0);
-    let px = (in.uv - vec2<f32>(0.5)) * size / half;
-    let radius = length(px);
-    let circle = clamp(p[0].y, 0.05, 0.95);
-    let aa = max(fwidth(radius), 0.002);
-    let mask = 1.0 - smoothstep(circle - aa, circle + aa, radius);
-    let base = textureSampleLevel(input, smp, in.uv, 0.0);
-    let inside = base * mask;
-    let bars = max(p[0].x, 1.0);
-    let length_max = p[0].z * (1.0 - circle);
-    let width = clamp(p[0].w, 0.05, 1.0);
-    let turns = fract(atan2(px.y, px.x) * 0.15915494 + p[1].x + 0.5);
-    let slot = turns * bars;
-    let bar_index = i32(floor(slot)) % i32(bars);
-    let q = audio_spectrum.bands[bar_index >> 2];
-    let lane = bar_index & 3;
-    var level = q.x;
-    if (lane == 1) { level = q.y; }
-    if (lane == 2) { level = q.z; }
-    if (lane == 3) { level = q.w; }
-    let frac = fract(slot) - 0.5;
-    let aa_angle = max(fwidth(frac), 0.002);
-    let outer = circle + length_max * level;
-    let radial = smoothstep(circle - aa, circle + aa, radius)
-        * (1.0 - smoothstep(outer - aa, outer + aa, radius));
-    let angular = 1.0 - smoothstep(width * 0.5 - aa_angle, width * 0.5 + aa_angle, abs(frac));
-    let ring = 1.0 - smoothstep(0.0, aa * 1.5, abs(radius - circle));
-    let t = clamp((radius - circle) / max(length_max, 1e-4), 0.0, 1.0);
-    let tint = mix(p[2], p[3], t);
-    let alpha = select(0.0, clamp(radial * angular + ring * p[1].y, 0.0, 1.0) * p[4].x, p[1].z > 0.5);
-    let bars_px = vec4<f32>(tint.rgb * alpha, alpha);
-    return bars_px + inside * (1.0 - alpha);
-}
-
 // Face Video: square output combining face crop, avatar fallback/use,
 // circle crop, optional circle border and radial audio spectrum in the
 // same bounds. crop_rect.rect is the normalized square crop in the input
@@ -509,19 +427,6 @@ fn floating_face(in: Varyings) -> @location(0) vec4<f32> {
     let alpha = select(0.0, clamp(radial * angular + ring * p[1].y, 0.0, 1.0) * p[7].x, p[1].z > 0.5);
     let bars_px = vec4<f32>(tint.rgb * alpha, alpha);
     return bars_px + out * (1.0 - alpha);
-}
-
-// Face Avatar Fallback: pass the face-cropped picture while the chain's
-// trickled face flag is on; otherwise show the preset avatar image (binding
-// 4) fitted with the cover scale in v2.xy.
-@fragment
-fn face_avatar(in: Varyings) -> @location(0) vec4<f32> {
-    if (crop_rect.face.x > 0.5) {
-        return textureSampleLevel(input, smp, in.uv, 0.0);
-    }
-    let uv = (in.uv - vec2<f32>(0.5)) * params.v[2].xy + vec2<f32>(0.5);
-    let c = textureSampleLevel(mask, smp, uv, 0.0);
-    return premultiplied(c);
 }
 
 // Background Processing: keep the person sharp using the live mask in
@@ -630,18 +535,12 @@ const PASSES: &[&str] = &[
     "shape_mask",
     "gradient_mask",
     "source_mask",
-    "spectrum",
-    "circle_spectrum",
     "floating_face",
     "face_crop",
-    "face_avatar",
     "matte",
     "blur_h",
     "matte_blur_v",
 ];
-
-/// Face tracker ownership and face-state providers across a filter chain.
-type FaceChainPlan = (Vec<(usize, bool)>, HashMap<usize, Option<usize>>);
 
 /// The filter passes for targets of one format, and each source's
 /// canvases.
@@ -769,7 +668,6 @@ struct TrackerSpec {
     face_fraction: f32,
     deadband: f32,
     mode: FaceCropMode,
-    avatar: bool,
     square: bool,
     reference: Option<String>,
     face_model: FaceModel,
@@ -798,8 +696,6 @@ struct TrackerEntry {
     force_target: bool,
     /// The crop shown this frame, eased toward `target`.
     current: [f32; 4],
-    /// This tracker belongs to a Face Avatar Fallback filter.
-    avatar: bool,
     /// Crop target uses square physical crop (Floating Face).
     square: bool,
     /// Optional reference photo path for "Which face?" selection.
@@ -877,7 +773,7 @@ struct Pass {
     base: usize,
     /// Custom WGSL shader pass (Shader ABI 1), when `kind` is `FilterKind::Shader`.
     shader: Option<ShaderPass>,
-    /// Audio source whose bands this pass reads, for `FilterKind::Spectrum`.
+    /// Audio source whose bands this pass reads.
     spectrum: Option<String>,
     /// Live normalized crop rectangle for `FilterKind::FaceCrop`.
     live_rect: [f32; 4],
@@ -907,7 +803,6 @@ impl File {
     fn of(filter: &Filter) -> Option<Self> {
         match &filter.kind {
             FilterKind::ImageMask(mask) => Some(Self::Image(mask.path.clone())),
-            FilterKind::FaceAvatar(avatar) => Some(Self::Image(avatar.path.clone())),
             FilterKind::FloatingFace(face) if !face.avatar.trim().is_empty() => {
                 Some(Self::Image(face.avatar.clone()))
             }
@@ -1728,35 +1623,19 @@ impl Filters {
         face_grace_active(entry.last_face, now, entry.fallback_hold_ms)
     }
 
-    /// Which enabled filters own a detector and which provider each Face
-    /// Avatar Fallback reads.
-    fn face_chain_plan(filters: &[Filter]) -> FaceChainPlan {
-        let mut trackers = Vec::new();
-        let mut providers = HashMap::new();
-        let mut provider = None;
-        for (index, filter) in filters.iter().enumerate().filter(|(_, f)| f.enabled) {
-            match &filter.kind {
-                FilterKind::FaceCrop(_) => {
-                    provider = Some(index);
-                    trackers.push((index, false));
-                }
-                FilterKind::FloatingFace(settings) if settings.face_detection => {
-                    provider = Some(index);
-                    trackers.push((index, false));
-                }
-                FilterKind::FaceAvatar(_) => {
-                    if let Some(existing) = provider {
-                        providers.insert(index, Some(existing));
-                    } else {
-                        provider = Some(index);
-                        trackers.push((index, true));
-                        providers.insert(index, Some(index));
-                    }
-                }
-                _ => {}
-            }
-        }
-        (trackers, providers)
+    /// Indices of the enabled filters that own a face tracker.
+    #[cfg(test)]
+    fn face_chain_plan(filters: &[Filter]) -> Vec<usize> {
+        filters
+            .iter()
+            .enumerate()
+            .filter(|(_, filter)| filter.enabled)
+            .filter_map(|(index, filter)| match &filter.kind {
+                FilterKind::FaceCrop(_) => Some(index),
+                FilterKind::FloatingFace(settings) if settings.face_detection => Some(index),
+                _ => None,
+            })
+            .collect()
     }
 
     fn prepare_face_trackers(
@@ -1767,11 +1646,6 @@ impl Filters {
         frame: &GpuFrame,
         filters: &[Filter],
     ) {
-        // Face Crop always owns a YuNet tracker. Face Avatar Fallback reuses
-        // an earlier Face Crop/Fall/Fallback provider in the ordered chain;
-        // without a provider it runs its own detector and exposes face-found
-        // for later filters.
-        let (plan, _) = Self::face_chain_plan(filters);
         let mut active = Vec::new();
         for (index, filter) in filters
             .iter()
@@ -1790,24 +1664,6 @@ impl Filters {
                         face_fraction: settings.effective_face_fraction(),
                         deadband: settings.deadband,
                         mode: settings.mode,
-                        avatar: false,
-                        square: false,
-                        reference: None,
-                        face_model: FaceModel::Builtin,
-                    });
-                }
-                FilterKind::FaceAvatar(settings) if plan.contains(&(index, true)) => {
-                    active.push(TrackerSpec {
-                        index,
-                        threshold: settings.threshold,
-                        detect_fps: settings.detect_fps.max(1),
-                        smoothing: 0.12,
-                        hold_ms: settings.hold_ms,
-                        fallback_hold_ms: settings.hold_ms,
-                        face_fraction: 0.62,
-                        deadband: 0.03,
-                        mode: FaceCropMode::default(),
-                        avatar: true,
                         square: false,
                         reference: None,
                         face_model: FaceModel::Builtin,
@@ -1824,7 +1680,6 @@ impl Filters {
                         face_fraction: settings.face_fraction,
                         deadband: settings.deadband,
                         mode: settings.mode,
-                        avatar: false,
                         square: true,
                         reference: settings.face_lookup.then(|| settings.avatar.clone()),
                         face_model: settings.face_model,
@@ -1837,7 +1692,6 @@ impl Filters {
             source.as_str() != id
                 || active.iter().any(|spec| {
                     spec.index == *index
-                        && entry.avatar == spec.avatar
                         && entry.square == spec.square
                         && entry.reference == spec.reference
                         && entry.face_model == spec.face_model
@@ -1873,7 +1727,6 @@ impl Filters {
                 locked: false,
                 force_target: false,
                 current: [0.0, 0.0, 1.0, 1.0],
-                avatar: spec.avatar,
                 square: spec.square,
                 reference: spec.reference.clone(),
                 face_model: spec.face_model,
@@ -2265,9 +2118,8 @@ impl Filters {
         let data = self.data.clone();
         // The canvas a run of masks started from (for `combine`).
         let mut run: Option<usize> = None;
-        // Face-found producer for the ordered enabled filter chain, consumed
-        // and passed on by later Face Avatar Fallback and other filters.
-        let (_, face_plan) = Self::face_chain_plan(filters);
+        // Face-found producer for the ordered enabled filter chain, passed
+        // on by later filters.
         let mut face_provider: Option<usize> = None;
         let unique_key = |passes: &[(String, Pass)], filter: &Filter, raw_idx: usize| {
             let base = filter.key();
@@ -2376,11 +2228,6 @@ impl Filters {
                     pass.face = None;
                     keep_face_provider = false;
                 }
-                FilterKind::FaceAvatar(_) => {
-                    // Reuse the earlier Face Crop/Fallback provider, or this
-                    // filter's own tracker when none came before it.
-                    face_provider = face_plan.get(&index).copied().flatten();
-                }
                 _ => {}
             }
             if keep_face_provider {
@@ -2415,7 +2262,7 @@ impl Filters {
                 match self.asset(gpu, file) {
                     // A missing avatar still lets the face picture render;
                     // other image passes are skipped so size stays unchanged.
-                    None if matches!(pass.entry, "floating_face" | "face_avatar") => {
+                    None if pass.entry == "floating_face" => {
                         pass.file = None;
                     }
                     None => continue,
@@ -2988,11 +2835,8 @@ pub(crate) fn moving(filters: &[Filter]) -> bool {
                 FilterKind::Scroll(_)
                 | FilterKind::RenderDelay(_)
                 | FilterKind::Shader(_)
-                | FilterKind::Spectrum(_)
-                | FilterKind::CircleSpectrum(_)
                 | FilterKind::FloatingFace(_)
                 | FilterKind::FaceCrop(_)
-                | FilterKind::FaceAvatar(_)
                 | FilterKind::BackgroundProcessing(_) => true,
                 FilterKind::ShapeMask(mask) => !mask.animations.is_empty(),
                 FilterKind::GradientMask(mask) => !mask.animations.is_empty(),
@@ -3240,66 +3084,6 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 matte: None,
             });
         }
-        FilterKind::Spectrum(settings) => {
-            let mut params = [[0.0; 4]; PARAMS];
-            params[0] = [
-                settings.bars as f32,
-                settings.inner_radius,
-                settings.bar_length,
-                settings.bar_width,
-            ];
-            params[1] = [settings.rotation / 360.0, settings.glow, 0.0, 0.0];
-            params[2] = settings.color_low.rgba().unwrap_or([0.43, 0.77, 1.0, 1.0]);
-            params[3] = settings.color_high.rgba().unwrap_or([0.70, 0.53, 1.0, 1.0]);
-            params[4][0] = settings.opacity;
-            params[5][0] = size.0 as f32 / size.1.max(1) as f32;
-            return Some(Pass {
-                entry: "spectrum",
-                params,
-                size,
-                file: None,
-                delay: None,
-                mask: None,
-                base: 0,
-                shader: None,
-                spectrum: Some(settings.audio_source.clone()),
-                live_rect: [0.0, 0.0, 1.0, 1.0],
-                face: None,
-                matte: None,
-            });
-        }
-        FilterKind::CircleSpectrum(settings) => {
-            let mut params = [[0.0; 4]; PARAMS];
-            params[0] = [
-                settings.bars as f32,
-                settings.radius,
-                settings.bar_length,
-                settings.bar_width,
-            ];
-            params[1] = [
-                settings.rotation / 360.0,
-                settings.glow,
-                if settings.spectrum { 1.0 } else { 0.0 },
-                0.0,
-            ];
-            params[2] = settings.color_low.rgba().unwrap_or([0.43, 0.77, 1.0, 1.0]);
-            params[3] = settings.color_high.rgba().unwrap_or([0.70, 0.53, 1.0, 1.0]);
-            params[4][0] = settings.opacity;
-            return Some(Pass {
-                entry: "circle_spectrum",
-                params,
-                size,
-                file: None,
-                delay: None,
-                mask: None,
-                base: 0,
-                shader: None,
-                spectrum: Some(settings.audio_source.clone()),
-                live_rect: [0.0, 0.0, 1.0, 1.0],
-                face: None,
-                matte: None,
-            });
-        }
         FilterKind::FloatingFace(settings) => {
             let side = size.0.min(size.1).max(1);
             let mut params = [[0.0; 4]; PARAMS];
@@ -3337,22 +3121,6 @@ fn pass(kind: &FilterKind, size: (u32, u32), clock: &Clock) -> Option<Pass> {
                 base: 0,
                 shader: None,
                 spectrum: Some(settings.audio_source.clone()),
-                live_rect: [0.0, 0.0, 1.0, 1.0],
-                face: None,
-                matte: None,
-            });
-        }
-        FilterKind::FaceAvatar(settings) => {
-            return Some(Pass {
-                entry: "face_avatar",
-                params: [[0.0; 4]; PARAMS],
-                size,
-                file: Some(File::Image(settings.path.clone())),
-                delay: None,
-                mask: None,
-                base: 0,
-                shader: None,
-                spectrum: None,
                 live_rect: [0.0, 0.0, 1.0, 1.0],
                 face: None,
                 matte: None,
@@ -4029,15 +3797,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spectrum_keeps_a_circular_shape_on_wide_and_tall_pictures() {
-        let kind = FilterKind::Spectrum(isocast_protocol::SpectrumFilter::default());
-        let wide = pass(&kind, (1920, 1080), &Clock::ZERO).unwrap();
-        assert!((wide.params[5][0] - 1920.0 / 1080.0).abs() < 1e-6);
-        let tall = pass(&kind, (1080, 1920), &Clock::ZERO).unwrap();
-        assert!((tall.params[5][0] - 1080.0 / 1920.0).abs() < 1e-6);
-    }
-
-    #[test]
     fn focus_color_correction_applies_only_while_another_speaker_is_active() {
         let filter: Filter = serde_json::from_value(serde_json::json!({
             "kind": "color_correction",
@@ -4540,43 +4299,12 @@ items = []
         assert_eq!(enabled_source_filters(source).len(), 1);
         assert_eq!(output_size(&filters, (1280, 720)), (720, 720));
         // Face detection off: no tracker, and the pass knows it.
-        let (trackers, _) = Filters::face_chain_plan(&filters);
-        assert!(trackers.is_empty());
+        assert!(Filters::face_chain_plan(&filters).is_empty());
         let settings = match &filters[0].kind {
             FilterKind::FloatingFace(settings) => settings,
             _ => unreachable!(),
         };
         assert!(!settings.face_detection);
-    }
-
-    #[test]
-    fn face_avatar_fallback_trickles_face_state_along_filter_chain() {
-        let filter = |kind: &str| -> Filter {
-            let value = if kind == "face_avatar" {
-                serde_json::json!({ "kind": kind, "path": "avatar.jpeg" })
-            } else {
-                serde_json::json!({ "kind": kind })
-            };
-            serde_json::from_value(value).unwrap()
-        };
-        let crop = filter("face_crop");
-        let avatar = filter("face_avatar");
-        let circle = filter("circle_spectrum");
-
-        let (trackers, providers) =
-            Filters::face_chain_plan(&[crop.clone(), avatar.clone(), circle.clone()]);
-        assert_eq!(trackers, vec![(0, false)]);
-        assert_eq!(providers.get(&1), Some(&Some(0)));
-
-        let (trackers, providers) = Filters::face_chain_plan(&[avatar.clone(), circle]);
-        assert_eq!(trackers, vec![(0, true)]);
-        assert_eq!(providers.get(&0), Some(&Some(0)));
-
-        let mut disabled = crop;
-        disabled.enabled = false;
-        let (trackers, providers) = Filters::face_chain_plan(&[disabled, avatar]);
-        assert_eq!(trackers, vec![(1, true)]);
-        assert_eq!(providers.get(&1), Some(&Some(1)));
     }
 
     #[test]

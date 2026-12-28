@@ -986,7 +986,6 @@ mod tests {
             kind: Kind::Video { keyframe },
             data: vec![1; len],
             vod: Default::default(),
-            dubs: Vec::new(),
             config,
         }
     }
@@ -998,7 +997,6 @@ mod tests {
             kind: Kind::Audio,
             data: vec![2; len],
             vod: Default::default(),
-            dubs: Vec::new(),
             config: None,
         }
     }

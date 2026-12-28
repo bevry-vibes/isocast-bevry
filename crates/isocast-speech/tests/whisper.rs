@@ -1,8 +1,7 @@
-use std::env;
 use std::fs;
 use std::path::Path;
 
-use isocast_speech::{WhisperAsr, resample, whisper_available};
+use isocast_speech::{ModelRegistry, WhisperAsr, resample, whisper_available};
 
 #[allow(clippy::chunks_exact_to_as_chunks)]
 fn read_wav_pcm16_mono(path: &Path) -> (u32, Vec<f32>) {
@@ -42,10 +41,13 @@ fn transcribes_the_shared_mic_sample_when_a_model_is_configured() {
         eprintln!("skip: whisper.cpp is not linked");
         return;
     }
-    let Ok(model) = env::var("ISOCAST_WHISPER_MODEL") else {
-        eprintln!("skip: ISOCAST_WHISPER_MODEL is not set");
+    let registry = ModelRegistry::default();
+    let spec = ModelRegistry::spec("whisper-small").unwrap();
+    let model = registry.path(spec);
+    if !model.is_file() {
+        eprintln!("skip: whisper-small is not cached");
         return;
-    };
+    }
     let sample =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/shared-mic-conversation.wav");
     let (rate, mono) = read_wav_pcm16_mono(&sample);

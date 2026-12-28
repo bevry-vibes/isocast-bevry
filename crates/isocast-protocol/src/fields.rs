@@ -145,7 +145,7 @@ pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
 /// field, in the kind's fields too (the kind enum `$kinds` has `NAMES` and
 /// `locate`; see [`crate::located`]).
 macro_rules! keep_unknown_fields {
-    ($type:ident, $kind:ident, $kinds:ident, $cleanup:expr) => {
+    ($type:ident, $kind:ident, $kinds:ident) => {
         impl serde::Serialize for $type {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 $type::serialize(self, serializer)
@@ -165,8 +165,6 @@ macro_rules! keep_unknown_fields {
                             $crate::located::kinded(err, value, $kinds::NAMES, $kinds::locate)
                         })?;
                     $crate::fields::keep_unknown(&mut read.unknown, read.$kind.fields());
-                    let cleanup: fn(&mut $crate::fields::UnknownFields, &$kinds) = $cleanup;
-                    cleanup(&mut read.unknown, &read.$kind);
                     Ok(read)
                 }
                 let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;

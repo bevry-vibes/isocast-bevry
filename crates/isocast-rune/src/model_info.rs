@@ -51,7 +51,7 @@ pub fn summary(field: &str, value: &str) -> Option<String> {
             "Maker: MODNet (Zhang et al.) · License: Apache-2.0 · Runs locally and offline through the ONNX Runtime helper with tract fallback · Realtime portrait matting; GPU load and performance unmeasured."
         }
         ("backend", "pphumanseg") => {
-            "Maker: PaddleSeg PP-HumanSeg · License: Apache-2.0 · Runs locally and offline in-process via tract · Bundled legacy fallback matte; performance unmeasured."
+            "Maker: PaddleSeg PP-HumanSeg · License: Apache-2.0 · Runs locally and offline in-process via tract · Bundled alternative matte backend; performance unmeasured."
         }
         _ => return None,
     };

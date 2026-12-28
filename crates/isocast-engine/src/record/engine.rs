@@ -209,8 +209,6 @@ struct Route<F> {
     /// A file writer: raw ISO on a source, program recording on a mix.
     /// Neither a mixer input nor a live tap, even with a sync channel.
     recording_audio: bool,
-    /// For a separate dub track route, which DubBus track feeds it.
-    dub_index: Option<usize>,
 }
 
 impl<F> Default for Routes<F> {
@@ -312,15 +310,7 @@ impl<F: Clone> Routes<F> {
         missed: Option<Arc<AtomicU64>>,
         recording_audio: bool,
     ) -> u64 {
-        self.add_audio_route(
-            output,
-            track,
-            from,
-            filter,
-            (missed, None),
-            recording_audio,
-            None,
-        )
+        self.add_audio_route(output, track, from, filter, (missed, None), recording_audio)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -332,7 +322,6 @@ impl<F: Clone> Routes<F> {
         filter: Option<AudioStage>,
         (missed, gap): (Option<Arc<AtomicU64>>, Option<source::GapCallback>),
         recording_audio: bool,
-        dub_index: Option<usize>,
     ) -> u64 {
         let key = self.next.fetch_add(1, Ordering::Relaxed);
         self.list.lock().push(Route {
@@ -344,7 +333,6 @@ impl<F: Clone> Routes<F> {
             missed,
             gap,
             recording_audio,
-            dub_index,
         });
         self.mix_wakers.notify();
         key
@@ -387,27 +375,6 @@ impl<F: Clone> Routes<F> {
             filter,
             (plan.audio_timing[track].sparse.then_some(missed), Some(gap)),
             true,
-            None,
-        )
-    }
-
-    /// Add a recording route for a separate native dub track.
-    pub(super) fn add_file_dub_audio(
-        &self,
-        output: super::tap::Sender<F>,
-        track: usize,
-        dub_index: usize,
-        from: Time,
-        missed: Arc<AtomicU64>,
-    ) -> u64 {
-        self.add_audio_route(
-            output.into(),
-            track,
-            from,
-            None,
-            (Some(missed), None),
-            true,
-            Some(dub_index),
         )
     }
 
@@ -455,7 +422,6 @@ impl<F: Clone> Routes<F> {
             None,
             (None, gap),
             false,
-            None,
         )
     }
 
@@ -520,26 +486,8 @@ impl<F: Clone> Routes<F> {
         cover: u64,
         mic_cut: Option<i64>,
     ) -> bool {
-        self.audio_with_dubs(samples, vod, None, pts, recording, cover, mic_cut)
-    }
-
-    /// As [`Routes::audio_to`], attaching separate dub PCM for live outputs.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn audio_with_dubs(
-        &self,
-        samples: &Arc<[f32]>,
-        vod: Option<&Arc<[f32]>>,
-        dubs: Option<&Arc<crate::dub::DubMix>>,
-        pts: Time,
-        recording: Option<bool>,
-        cover: u64,
-        mic_cut: Option<i64>,
-    ) -> bool {
         let mut live = false;
         for route in self.list.lock().iter_mut() {
-            if route.dub_index.is_some() {
-                continue;
-            }
             live |= !route.recording_audio;
             if recording.is_some_and(|recording| recording != route.recording_audio) {
                 continue;
@@ -558,11 +506,6 @@ impl<F: Clone> Routes<F> {
                     } else {
                         vod.cloned()
                     },
-                    dubs: if route.recording_audio {
-                        None
-                    } else {
-                        dubs.cloned()
-                    },
                     pts,
                 },
                 Some(stage) => {
@@ -574,7 +517,6 @@ impl<F: Clone> Routes<F> {
                         track: route.track,
                         samples: filtered.into(),
                         vod: None,
-                        dubs: None,
                         pts: Time::from_nanos(pts.as_nanos() - delay),
                     }
                 }
@@ -586,47 +528,6 @@ impl<F: Clone> Routes<F> {
             }
         }
         live
-    }
-
-    /// Deliver one block of separate dub track audio to dub recording routes.
-    pub(crate) fn audio_dubs(
-        &self,
-        dubs: &crate::dub::DubMix,
-        pts: Time,
-        recording: Option<bool>,
-        cover: u64,
-    ) {
-        if dubs.is_empty() {
-            return;
-        }
-        for route in self.list.lock().iter() {
-            let Some(dub_index) = route.dub_index else {
-                continue;
-            };
-            if recording.is_some_and(|recording| recording != route.recording_audio) {
-                continue;
-            }
-            let Some(samples) = dubs.get(&dub_index) else {
-                continue;
-            };
-            if pts + AUDIO_LEAD < route.from {
-                continue;
-            }
-            let packet = Packet::Audio {
-                cover,
-                mic_cut: None,
-                track: route.track,
-                samples: samples.clone(),
-                vod: None,
-                dubs: None,
-                pts,
-            };
-            if let (Err(TrySendError::Full(_)), Some(missed)) =
-                (route.output.try_send(packet), &route.missed)
-            {
-                missed.fetch_add(1, Ordering::Relaxed);
-            }
-        }
     }
 }
 
@@ -4621,7 +4522,6 @@ fn ensure_mixer<P: Platform>(
             program.clone(),
         );
         mixer.set_filters(inner.control.audio_filters.clone());
-        mixer.set_dubs(inner.dub.clone());
         if canvas.is_main() {
             mixer.set_spectrum(inner.spectrum.clone());
         }
@@ -7574,7 +7474,6 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
     // Route the sources to the files.
     let mut receivers = Vec::new();
     let mut routes = Unroute(Vec::new());
-    let dub_tracks = crate::dub::dubbing_tracks(setup);
     for plan in plans {
         let (tx, rx) = super::tap::recording(plan.audio.len());
         let missed_audio = Arc::new(AtomicU64::new(0));
@@ -7597,24 +7496,6 @@ fn record<P: Platform>(engine: &Engine<P>, options: &RecordOptions) -> Result<Re
             });
         }
         for (track, id) in plan.audio.iter().enumerate() {
-            if id.starts_with("dub:") {
-                let Some(spec) = dub_tracks.iter().find(|spec| spec.id == *id) else {
-                    continue;
-                };
-                if !spec.separate_track {
-                    continue;
-                }
-                let target = program_output(plan).program_audio.routes.clone();
-                let key = target.add_file_dub_audio(
-                    tx.clone(),
-                    track,
-                    spec.index,
-                    epoch,
-                    missed_audio.clone(),
-                );
-                routes.0.push((target, key));
-                continue;
-            }
             let reader = if id == PROGRAM {
                 Some(&program_output(plan).program_audio.routes)
             } else {
@@ -9299,36 +9180,6 @@ mod tests {
                 samples[0]
             );
         }
-    }
-
-    #[test]
-    fn live_taps_receive_separate_dub_pcm_but_recording_routes_do_not() {
-        let routes: Routes<u32> = Routes::default();
-        let at = Time::from_nanos(0);
-        let (live_tx, live_rx) = sync_channel(2);
-        routes.add_counted(live_tx.into(), 0, at, None, None, false);
-        let (rec_tx, rec_rx) = sync_channel(2);
-        routes.add_counted(rec_tx.into(), 0, at, None, None, true);
-        let samples: Arc<[f32]> = vec![0.25; 960].into();
-        let mut dubs = crate::dub::DubMix::new();
-        dubs.insert(1, Arc::from(vec![0.5; 960]));
-        let dubs = Arc::new(dubs);
-        routes.audio_with_dubs(&samples, None, Some(&dubs), at, None, 0, None);
-        let Packet::Audio {
-            dubs: live_dubs, ..
-        } = live_rx.try_recv().unwrap()
-        else {
-            panic!("expected live audio")
-        };
-        assert_eq!(live_dubs.unwrap().get(&1).unwrap()[0], 0.5);
-        let Packet::Audio {
-            dubs: recording_dubs,
-            ..
-        } = rec_rx.try_recv().unwrap()
-        else {
-            panic!("expected recording audio")
-        };
-        assert!(recording_dubs.is_none());
     }
 
     #[test]

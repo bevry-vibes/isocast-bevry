@@ -1849,7 +1849,7 @@
         "type": "object"
       },
       "BackgroundProcessingFilter": {
-        "description": "Background Processing: native person matting backed by MODNet (default)\nor PP-HumanSeg, with a mode for removing or blurring the background.\nOlder setups using `kind = \"background_removal\"` or `kind = \"matte\"`\nstill load.",
+        "description": "Background Processing: native person matting backed by MODNet (default)\nor PP-HumanSeg, with a mode for removing or blurring the background.",
         "properties": {
           "backend": {
             "allOf": [
@@ -1904,7 +1904,7 @@
         "type": "object"
       },
       "BackgroundProcessingFilterResult": {
-        "description": "Background Processing: native person matting backed by MODNet (default)\nor PP-HumanSeg, with a mode for removing or blurring the background.\nOlder setups using `kind = \"background_removal\"` or `kind = \"matte\"`\nstill load.",
+        "description": "Background Processing: native person matting backed by MODNet (default)\nor PP-HumanSeg, with a mode for removing or blurring the background.",
         "properties": {
           "backend": {
             "allOf": [
@@ -1987,7 +1987,7 @@
         "oneOf": [
           {
             "const": "pphumanseg",
-            "description": "PP-HumanSeg via tract, bundled and cross-platform legacy fallback.",
+            "description": "PP-HumanSeg via tract, bundled and cross-platform alternative backend.",
             "type": "string"
           },
           {
@@ -3969,173 +3969,6 @@
           "contrast",
           "brightness",
           "gamma"
-        ],
-        "type": "object"
-      },
-      "CircleSpectrumFilter": {
-        "description": "Circle & Spectrum: crops the source picture to an aspect-correct circle\nand optionally draws the live circular audio spectrum around it.",
-        "properties": {
-          "audio_source": {
-            "default": "program",
-            "description": "Source id whose audio drives the bars, or \"program\" for the program mix.",
-            "type": "string"
-          },
-          "bar_length": {
-            "default": 0.42,
-            "description": "Length of the longest bar as a fraction of the space outside the circle, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "bar_width": {
-            "default": 0.58,
-            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "bars": {
-            "default": 48,
-            "description": "Number of radial bars, 8 to 128.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "color_high": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Color"
-              }
-            ],
-            "default": "#b388ff",
-            "description": "Colour at the bar tips."
-          },
-          "color_low": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Color"
-              }
-            ],
-            "default": "#6cc5ff",
-            "description": "Colour near the inner ring."
-          },
-          "glow": {
-            "default": 0.5,
-            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "opacity": {
-            "default": 1.0,
-            "description": "Overall opacity, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "radius": {
-            "default": 0.74,
-            "description": "Circle radius and inner edge of the bars, as a fraction of half the smaller side, 0.05 to 0.95.",
-            "format": "float",
-            "type": "number"
-          },
-          "rotation": {
-            "default": 0.0,
-            "description": "Rotation of the first bar in degrees clockwise.",
-            "format": "float",
-            "type": "number"
-          },
-          "spectrum": {
-            "default": true,
-            "description": "Draw the spectrum bars and ring glow around the circle. Set false for only the circular picture crop.",
-            "type": "boolean"
-          }
-        },
-        "type": "object"
-      },
-      "CircleSpectrumFilterResult": {
-        "description": "Circle & Spectrum: crops the source picture to an aspect-correct circle\nand optionally draws the live circular audio spectrum around it.",
-        "properties": {
-          "audio_source": {
-            "default": "program",
-            "description": "Source id whose audio drives the bars, or \"program\" for the program mix.",
-            "type": "string"
-          },
-          "bar_length": {
-            "default": 0.42,
-            "description": "Length of the longest bar as a fraction of the space outside the circle, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "bar_width": {
-            "default": 0.58,
-            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "bars": {
-            "default": 48,
-            "description": "Number of radial bars, 8 to 128.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "color_high": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Color"
-              }
-            ],
-            "default": "#b388ff",
-            "description": "Colour at the bar tips."
-          },
-          "color_low": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Color"
-              }
-            ],
-            "default": "#6cc5ff",
-            "description": "Colour near the inner ring."
-          },
-          "glow": {
-            "default": 0.5,
-            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "opacity": {
-            "default": 1.0,
-            "description": "Overall opacity, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "radius": {
-            "default": 0.74,
-            "description": "Circle radius and inner edge of the bars, as a fraction of half the smaller side, 0.05 to 0.95.",
-            "format": "float",
-            "type": "number"
-          },
-          "rotation": {
-            "default": 0.0,
-            "description": "Rotation of the first bar in degrees clockwise.",
-            "format": "float",
-            "type": "number"
-          },
-          "spectrum": {
-            "default": true,
-            "description": "Draw the spectrum bars and ring glow around the circle. Set false for only the circular picture crop.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "audio_source",
-          "radius",
-          "spectrum",
-          "bars",
-          "bar_length",
-          "bar_width",
-          "rotation",
-          "glow",
-          "color_low",
-          "color_high",
-          "opacity"
         ],
         "type": "object"
       },
@@ -9124,75 +8957,6 @@
         ],
         "type": "object"
       },
-      "FaceAvatarFilter": {
-        "description": "Face Avatar Fallback: shows a preset avatar image while no face is found\nin the source, and the live cropped picture whenever YuNet sees a face.",
-        "properties": {
-          "detect_fps": {
-            "default": 8,
-            "description": "Detections per second, 1 to 30.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "hold_ms": {
-            "default": 500,
-            "description": "Time to keep the face before switching to the avatar, in milliseconds, 0 to 5000.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "path": {
-            "description": "Avatar image path (absolute, `~/...`, or relative to the setup file) shown while no face is found.",
-            "type": "string"
-          },
-          "threshold": {
-            "default": 0.6,
-            "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
-            "format": "float",
-            "type": "number"
-          }
-        },
-        "required": [
-          "path"
-        ],
-        "type": "object"
-      },
-      "FaceAvatarFilterResult": {
-        "description": "Face Avatar Fallback: shows a preset avatar image while no face is found\nin the source, and the live cropped picture whenever YuNet sees a face.",
-        "properties": {
-          "detect_fps": {
-            "default": 8,
-            "description": "Detections per second, 1 to 30.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "hold_ms": {
-            "default": 500,
-            "description": "Time to keep the face before switching to the avatar, in milliseconds, 0 to 5000.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "path": {
-            "description": "Avatar image path (absolute, `~/...`, or relative to the setup file) shown while no face is found.",
-            "type": "string"
-          },
-          "threshold": {
-            "default": 0.6,
-            "description": "Minimum YuNet confidence score, 0.1 to 0.95.",
-            "format": "float",
-            "type": "number"
-          }
-        },
-        "required": [
-          "path",
-          "threshold",
-          "detect_fps",
-          "hold_ms"
-        ],
-        "type": "object"
-      },
       "FaceCropFilter": {
         "description": "A native face-following crop driven by the YuNet detector.",
         "properties": {
@@ -9229,7 +8993,7 @@
               }
             ],
             "default": "sitting",
-            "description": "How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found. Older setups using `follow` load as `sitting`."
+            "description": "How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found."
           },
           "smoothing": {
             "default": 0.12,
@@ -9291,7 +9055,7 @@
               }
             ],
             "default": "sitting",
-            "description": "How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found. Older setups using `follow` load as `sitting`."
+            "description": "How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found."
           },
           "smoothing": {
             "default": 0.12,
@@ -9332,7 +9096,7 @@
         "oneOf": [
           {
             "const": "sitting",
-            "description": "Very relaxed follow for a seated speaker: small movements are corrected over seconds, and larger movements are still caught smoothly. Older `follow` setups load as `sitting`.",
+            "description": "Very relaxed follow for a seated speaker: small movements are corrected over seconds, and larger movements are still caught smoothly.",
             "type": "string"
           },
           {
@@ -9950,64 +9714,13 @@
           {
             "allOf": [
               {
-                "$ref": "#/components/schemas/FaceAvatarFilter"
-              }
-            ],
-            "properties": {
-              "kind": {
-                "const": "face_avatar",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
                 "$ref": "#/components/schemas/FloatingFaceFilter"
               }
             ],
+            "description": "Internal Face Video render pass; setups use a Face Video source.",
             "properties": {
               "kind": {
                 "const": "floating_face",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SpectrumFilter"
-              }
-            ],
-            "description": "Legacy standalone radial spectrum. Use `circle_spectrum` for the\ncombined circular crop and spectrum, or the Audio Spectrum source.",
-            "properties": {
-              "kind": {
-                "const": "spectrum",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/CircleSpectrumFilter"
-              }
-            ],
-            "properties": {
-              "kind": {
-                "const": "circle_spectrum",
                 "type": "string"
               }
             },
@@ -10327,64 +10040,13 @@
           {
             "allOf": [
               {
-                "$ref": "#/components/schemas/FaceAvatarFilterResult"
-              }
-            ],
-            "properties": {
-              "kind": {
-                "const": "face_avatar",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
                 "$ref": "#/components/schemas/FloatingFaceFilterResult"
               }
             ],
+            "description": "Internal Face Video render pass; setups use a Face Video source.",
             "properties": {
               "kind": {
                 "const": "floating_face",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SpectrumFilterResult"
-              }
-            ],
-            "description": "Legacy standalone radial spectrum. Use `circle_spectrum` for the\ncombined circular crop and spectrum, or the Audio Spectrum source.",
-            "properties": {
-              "kind": {
-                "const": "spectrum",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/CircleSpectrumFilterResult"
-              }
-            ],
-            "properties": {
-              "kind": {
-                "const": "circle_spectrum",
                 "type": "string"
               }
             },
@@ -25971,162 +25633,6 @@
         ],
         "type": "object"
       },
-      "SpectrumFilter": {
-        "description": "A live circular audio spectrum drawn from the mixer's FFT bands,\noverlaid on the source's picture. On a transparent colour source only\nthe bars show; on a camera or face crop the picture stays beneath them.",
-        "properties": {
-          "audio_source": {
-            "default": "program",
-            "description": "Source id whose audio drives the bars, or \"program\" for the program mix.",
-            "type": "string"
-          },
-          "bar_length": {
-            "default": 0.42,
-            "description": "Length of the longest bar as a fraction of the space outside the hole, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "bar_width": {
-            "default": 0.58,
-            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "bars": {
-            "default": 48,
-            "description": "Number of radial bars, 8 to 128.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "color_high": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Color"
-              }
-            ],
-            "default": "#b388ff",
-            "description": "Colour at the bar tips."
-          },
-          "color_low": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Color"
-              }
-            ],
-            "default": "#6cc5ff",
-            "description": "Colour near the inner hole."
-          },
-          "glow": {
-            "default": 0.5,
-            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "inner_radius": {
-            "default": 0.55,
-            "description": "Radius of the transparent centre hole, as a fraction of half the smaller side, 0.05 to 0.95.",
-            "format": "float",
-            "type": "number"
-          },
-          "opacity": {
-            "default": 1.0,
-            "description": "Overall opacity, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "rotation": {
-            "default": 0.0,
-            "description": "Rotation of the first bar in degrees clockwise.",
-            "format": "float",
-            "type": "number"
-          }
-        },
-        "type": "object"
-      },
-      "SpectrumFilterResult": {
-        "description": "A live circular audio spectrum drawn from the mixer's FFT bands,\noverlaid on the source's picture. On a transparent colour source only\nthe bars show; on a camera or face crop the picture stays beneath them.",
-        "properties": {
-          "audio_source": {
-            "default": "program",
-            "description": "Source id whose audio drives the bars, or \"program\" for the program mix.",
-            "type": "string"
-          },
-          "bar_length": {
-            "default": 0.42,
-            "description": "Length of the longest bar as a fraction of the space outside the hole, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "bar_width": {
-            "default": 0.58,
-            "description": "Angular width of each bar as a fraction of its slot, 0.05 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "bars": {
-            "default": 48,
-            "description": "Number of radial bars, 8 to 128.",
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "color_high": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Color"
-              }
-            ],
-            "default": "#b388ff",
-            "description": "Colour at the bar tips."
-          },
-          "color_low": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Color"
-              }
-            ],
-            "default": "#6cc5ff",
-            "description": "Colour near the inner hole."
-          },
-          "glow": {
-            "default": 0.5,
-            "description": "Brightness of the inner ring glow, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "inner_radius": {
-            "default": 0.55,
-            "description": "Radius of the transparent centre hole, as a fraction of half the smaller side, 0.05 to 0.95.",
-            "format": "float",
-            "type": "number"
-          },
-          "opacity": {
-            "default": 1.0,
-            "description": "Overall opacity, 0.0 to 1.0.",
-            "format": "float",
-            "type": "number"
-          },
-          "rotation": {
-            "default": 0.0,
-            "description": "Rotation of the first bar in degrees clockwise.",
-            "format": "float",
-            "type": "number"
-          }
-        },
-        "required": [
-          "audio_source",
-          "bars",
-          "inner_radius",
-          "bar_length",
-          "bar_width",
-          "rotation",
-          "glow",
-          "color_low",
-          "color_high",
-          "opacity"
-        ],
-        "type": "object"
-      },
       "SpeechDiarization": {
         "description": "Result of `speech_diarize`.",
         "properties": {
@@ -28853,7 +28359,7 @@
           },
           "max_font_size": {
             "default": 72.0,
-            "description": "Largest font size in pixels. The text shrinks as needed to fit the\nbox on one line; older setups using `size` load here.",
+            "description": "Largest font size in pixels. The text shrinks as needed to fit the\nbox on one line.",
             "format": "float",
             "type": "number"
           },
@@ -28980,7 +28486,7 @@
           },
           "max_font_size": {
             "default": 72.0,
-            "description": "Largest font size in pixels. The text shrinks as needed to fit the\nbox on one line; older setups using `size` load here.",
+            "description": "Largest font size in pixels. The text shrinks as needed to fit the\nbox on one line.",
             "format": "float",
             "type": "number"
           },

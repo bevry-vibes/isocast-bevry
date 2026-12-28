@@ -3477,12 +3477,11 @@ impl Daemon {
         }
         let path = state.file.info().path;
         match loaded {
-            Some(mut setup) => {
+            Some(setup) => {
                 isocast_diagnostics::diagnostic!(
                     "isocastd: loaded the setup from {}",
                     path.display()
                 );
-                isocast_engine::layout::migrate_subtitle_items(&mut setup);
                 let view = state
                     .file
                     .current()
@@ -7894,9 +7893,6 @@ fn plan_with_identities(
                 changes = diff(&current, &to_json(&setup)?);
             } else if new_items {
                 isocast_engine::layout::default_new_text_fits(&mut setup);
-                changes = diff(&current, &to_json(&setup)?);
-            }
-            if isocast_engine::layout::migrate_subtitle_items(&mut setup) {
                 changes = diff(&current, &to_json(&setup)?);
             }
             if remember_device_identities_with(

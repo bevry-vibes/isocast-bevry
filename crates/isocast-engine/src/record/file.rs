@@ -3317,7 +3317,6 @@ mod tests {
             track: 0,
             samples: vec![0.5; 480].into(),
             vod: None,
-            dubs: None,
             pts: sec(2) - Duration::from_millis(10),
         })
         .unwrap();
@@ -3481,7 +3480,6 @@ mod tests {
                 track: 0,
                 samples: vec![val; 480].into(),
                 vod: None,
-                dubs: None,
                 pts,
             })
             .unwrap();

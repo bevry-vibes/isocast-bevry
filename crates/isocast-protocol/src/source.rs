@@ -868,8 +868,8 @@ pub struct CaptionStyle {
     #[serde(default = "font")]
     pub font: String,
     /// Largest font size in pixels. The text shrinks as needed to fit the
-    /// box on one line; older setups using `size` load here.
-    #[serde(default = "text_size", alias = "size")]
+    /// box on one line.
+    #[serde(default = "text_size")]
     pub max_font_size: f32,
     /// 100 (thin) to 900 (black); 400 is regular, 700 bold.
     #[serde(default = "regular")]
@@ -1085,7 +1085,7 @@ impl Default for SpeechSource {
 }
 
 /// Caption output settings of an Audio Subtitles & Dubbing source.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SubtitlesOptions {
     /// Language the captions are translated into: `id` (default), `en`, or
     /// `none` to show only the original-language captions without a
@@ -1104,33 +1104,6 @@ pub struct SubtitlesOptions {
     /// recording file.
     #[serde(default)]
     pub embed_file: bool,
-}
-
-impl<'de> Deserialize<'de> for SubtitlesOptions {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Raw {
-            #[serde(default = "speech_subtitles_target")]
-            target_language: crate::SubtitlesTargetLanguage,
-            #[serde(default)]
-            embed_stream_container: bool,
-            #[serde(default)]
-            embed_record_container: bool,
-            #[serde(default)]
-            embed_file: bool,
-            /// Older setups had one switch for both stream and recording.
-            #[serde(default)]
-            embed_container: Option<bool>,
-        }
-        let raw = Raw::deserialize(deserializer)?;
-        let legacy = raw.embed_container.unwrap_or(false);
-        Ok(Self {
-            target_language: raw.target_language,
-            embed_stream_container: raw.embed_stream_container || legacy,
-            embed_record_container: raw.embed_record_container || legacy,
-            embed_file: raw.embed_file,
-        })
-    }
 }
 
 fn speech_subtitles_target() -> crate::SubtitlesTargetLanguage {
@@ -1163,11 +1136,6 @@ pub struct DubbingOptions {
     /// `omar` for ArboTTS.
     #[serde(default = "speech_dubbing_voice")]
     pub voice: String,
-    /// Legacy: replace (mute) the original dialogue in the program mix while
-    /// the dub plays. Retained background audio is a future stretch goal.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(skip)]
-    pub replace_original: bool,
     /// When diarizing, only synthesize this speaker slot (1-based); absent
     /// synthesizes every speaker on this dub track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1188,7 +1156,6 @@ impl Default for DubbingOptions {
             target_language: speech_dubbing_target(),
             tts_engine: crate::DubbingTts::Arbo,
             voice: speech_dubbing_voice(),
-            replace_original: false,
             speaker: None,
         }
     }
@@ -1229,7 +1196,6 @@ impl SpeechSource {
             target_language: output.target_language,
             tts_engine: output.tts_engine,
             voice: output.voice.clone(),
-            replace_original: output.replace_original,
             diarize: self.diarize,
             speaker_count: self.speaker_count,
             diarizer_threshold: self.diarizer_threshold,

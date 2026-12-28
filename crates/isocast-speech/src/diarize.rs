@@ -141,9 +141,7 @@ pub struct MissingEmbedder;
 
 impl SpeakerEmbedder for MissingEmbedder {
     fn embed(&mut self, _pcm_16k: &[f32]) -> Result<Vec<f32>> {
-        bail!(
-            "ECAPA ONNX model is not configured; set ISOCAST_ECAPA_MODEL to an exported ECAPA ONNX file"
-        )
+        bail!("ECAPA ONNX model is not configured; add ecapa-voxceleb to the Isocast model cache")
     }
 }
 

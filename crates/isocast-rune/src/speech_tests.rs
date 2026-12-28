@@ -57,16 +57,15 @@ fn with_speech(desk: &mut Desk, target: &str, embed: bool, diarize: bool) -> Val
         "diarizer_threshold": 0.45,
         "subtitles": {
             "target_language": target,
-            "embed_container": embed,
+            "embed_stream_container": embed,
+            "embed_record_container": embed,
             "embed_file": embed
         }
     });
     if diarize {
         speech["dubbing"] = json!({
             "target_language": "id",
-            "voice": "nina",
-            "separate_track": true,
-            "replace_original": false
+            "voice": "nina"
         });
     }
     desk.setup["sources"]
@@ -255,7 +254,6 @@ fn video_filter_menu_uses_streamlined_fork_names() {
     desk.hides("Circle & Spectrum");
     desk.hides("Floating Face");
     desk.hides("Face Video");
-    desk.hides("Spectrum (legacy)");
 }
 
 #[test]
@@ -406,32 +404,6 @@ fn add_source_creates_audio_spectrum_with_audio_picker_and_layers() {
     desk.shows("Add spectrum layer");
     desk.click("properties/spectra/add");
     desk.shows("Spectrum 2");
-}
-
-#[test]
-fn face_avatar_filter_exposes_its_avatar_path_and_detection_fields() {
-    let mut desk = Desk::sized((1280., 1400.));
-    desk.setup["sources"][0]["filters"] = json!([
-        {"id": "face-crop", "kind": "face_crop"},
-        {"id": "face-avatar", "kind": "face_avatar", "path": "../../samples/avatar.jpeg"},
-        {"id": "circle-spectrum", "kind": "circle_spectrum", "spectrum": false}
-    ]);
-    desk.changed("camera");
-    desk.wait(1.);
-    desk.rt.update(|s, _| crate::properties::open(s, "camera"));
-    desk.settle();
-    desk.click("properties/tab/Filters");
-    desk.shows("Face Avatar Fallback");
-    desk.shows("Circle & Spectrum");
-    desk.click("properties/filters/face-avatar");
-    desk.shows("Path");
-    desk.shows("Threshold");
-    desk.shows("Detect frame rate");
-    desk.shows("Hold (ms)");
-    desk.click("properties/filters/circle-spectrum");
-    desk.shows("Radius");
-    desk.shows("Spectrum");
-    desk.hides("Bars");
 }
 
 #[test]
@@ -848,9 +820,7 @@ fn speech_properties_offer_original_language_autodetect_generation_groups_and_mo
         "dubbing": {
             "target_language": "id",
             "tts_engine": "arbo",
-            "voice": "nina",
-            "separate_track": true,
-            "replace_original": false
+            "voice": "nina"
         }
     }));
     desk.changed("speech");

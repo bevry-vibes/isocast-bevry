@@ -77,22 +77,15 @@ pub(crate) fn aac_frame(frame: &[u8], channels: u32) -> Vec<u8> {
 }
 
 /// Enhanced RTMP v2 ExAudioTagHeader + ExAudioTagBody: Multitrack,
-/// OneTrack, SequenceStart/CodedFrames, AAC, and a non-zero track ID. The
-/// live program stays in its original implicit track 0 form. See
-/// veovera.org/docs/enhanced/enhanced-rtmp-v2.pdf, "Extended AudioTagHeader".
-pub(super) fn enhanced_aac(track_id: u8, sequence: bool, payload: &[u8]) -> Vec<u8> {
-    debug_assert_ne!(track_id, 0, "track 0 is the implicit live AAC track");
+/// OneTrack, SequenceStart/CodedFrames, AAC, track ID 1. The live AAC
+/// stays in its original implicit track 0 form. See veovera.org/docs/
+/// enhanced/enhanced-rtmp-v2.pdf, "Extended AudioTagHeader".
+pub(super) fn vod_aac(sequence: bool, payload: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(7 + payload.len());
     body.extend_from_slice(&[0x95, u8::from(!sequence)]);
-    body.extend_from_slice(b"mp4a");
-    body.push(track_id);
+    body.extend_from_slice(b"mp4a\x01");
     body.extend_from_slice(payload);
     body
-}
-
-/// Twitch's VOD archive uses Enhanced RTMP track ID 1.
-pub(super) fn vod_aac(sequence: bool, payload: &[u8]) -> Vec<u8> {
-    enhanced_aac(1, sequence, payload)
 }
 
 fn aac_flags(channels: u32) -> u8 {
@@ -110,15 +103,6 @@ pub(crate) fn audio_specific_config(sample_rate: u32, channels: u32) -> [u8; 2] 
     config.to_be_bytes()
 }
 
-/// Container/metadata language tag for the supported spoken languages.
-fn iso639_2(language: &str) -> String {
-    match language {
-        "en" | "eng" => "eng".into(),
-        "id" | "ind" => "ind".into(),
-        other => other.into(),
-    }
-}
-
 /// What `@setDataFrame onMetaData` says about the stream.
 pub(crate) struct Metadata {
     pub width: u32,
@@ -130,19 +114,8 @@ pub(crate) struct Metadata {
     pub channels: u32,
 }
 
-/// One non-default audio track advertised in audioTrackIdInfoMap.
-#[derive(Debug, Clone)]
-pub(crate) struct TrackMetadata {
-    pub id: u8,
-    /// Source language code such as en or id; written as ISO 639-2.
-    pub language: Option<String>,
-    /// Stable track id (for example dub:mic:dub) for dub tracks.
-    pub name: Option<String>,
-    pub voice: Option<String>,
-}
-
 /// The data message that describes the stream to the server.
-pub(crate) fn metadata(meta: &Metadata, tracks: &[TrackMetadata]) -> Vec<u8> {
+pub(crate) fn metadata(meta: &Metadata, vod: bool) -> Vec<u8> {
     let number = |n: u32| Amf::Number(f64::from(n));
     let mut properties = vec![
         ("duration".to_string(), Amf::Number(0.0)),
@@ -163,27 +136,14 @@ pub(crate) fn metadata(meta: &Metadata, tracks: &[TrackMetadata]) -> Vec<u8> {
             Amf::String(format!("Isocast {}", env!("CARGO_PKG_VERSION"))),
         ),
     ];
-    if !tracks.is_empty() {
-        let mut entries = Vec::new();
-        for track in tracks {
-            let mut fields = vec![
-                ("audiocodecid", number(u32::from_be_bytes(*b"mp4a"))),
-                ("audiodatarate", number(meta.audio_kbps)),
-                ("samplerate", number(meta.sample_rate)),
-                ("channels", number(meta.channels)),
-            ];
-            if let Some(language) = &track.language {
-                fields.push(("language", Amf::String(iso639_2(language))));
-            }
-            if let Some(name) = &track.name {
-                fields.push(("name", Amf::String(name.clone())));
-            }
-            if let Some(voice) = &track.voice {
-                fields.push(("voice", Amf::String(voice.clone())));
-            }
-            entries.push((track.id.to_string(), Amf::object(&fields)));
-        }
-        properties.push(("audioTrackIdInfoMap".into(), Amf::Object(entries)));
+    if vod {
+        let track = Amf::object(&[
+            ("audiocodecid", number(u32::from_be_bytes(*b"mp4a"))),
+            ("audiodatarate", number(meta.audio_kbps)),
+            ("samplerate", number(meta.sample_rate)),
+            ("channels", number(meta.channels)),
+        ]);
+        properties.push(("audioTrackIdInfoMap".into(), Amf::object(&[("1", track)])));
     }
     super::amf::encode(&[
         Amf::string("@setDataFrame"),
@@ -237,7 +197,6 @@ mod tests {
         assert_eq!(aac_frame(&[4, 5], 2), [0xaf, 1, 4, 5]);
         assert_eq!(vod_aac(true, &[0x11, 0x90]), b"\x95\x00mp4a\x01\x11\x90");
         assert_eq!(vod_aac(false, &[4, 5]), b"\x95\x01mp4a\x01\x04\x05");
-        assert_eq!(enhanced_aac(2, false, &[6, 7]), b"\x95\x01mp4a\x02\x06\x07");
         let meta = Metadata {
             width: 640,
             height: 360,
@@ -247,35 +206,17 @@ mod tests {
             sample_rate: 48000,
             channels: 2,
         };
-        let tracks = [
-            TrackMetadata {
-                id: 1,
-                language: None,
-                name: None,
-                voice: None,
-            },
-            TrackMetadata {
-                id: 3,
-                language: Some("id".into()),
-                name: Some("dub:mic:dub-a".into()),
-                voice: Some("omar".into()),
-            },
-        ];
-        let mut both = super::super::amf::decode(&metadata(&meta, &tracks)).unwrap();
+        let mut both = super::super::amf::decode(&metadata(&meta, true)).unwrap();
         let Amf::EcmaArray(fields) = &mut both[2] else {
             panic!()
         };
-        let (name, map) = fields.pop().unwrap();
+        let (name, tracks) = fields.pop().unwrap();
         assert_eq!(name, "audioTrackIdInfoMap");
         assert_eq!(
-            map.get("1").unwrap().get("channels"),
+            tracks.get("1").unwrap().get("channels"),
             Some(&Amf::Number(2.))
         );
-        let dub = map.get("3").unwrap();
-        assert_eq!(dub.get("language"), Some(&Amf::String("ind".into())));
-        assert_eq!(dub.get("name"), Some(&Amf::String("dub:mic:dub-a".into())));
-        assert_eq!(dub.get("voice"), Some(&Amf::String("omar".into())));
-        assert_eq!(super::super::amf::encode(&both), metadata(&meta, &[]));
+        assert_eq!(super::super::amf::encode(&both), metadata(&meta, false));
     }
 
     #[test]

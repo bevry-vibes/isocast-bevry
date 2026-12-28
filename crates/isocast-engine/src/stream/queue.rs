@@ -62,9 +62,6 @@ pub(crate) struct Media {
     pub data: Vec<u8>,
     /// Raw AAC for Twitch track 1, paired with the live frame.
     pub vod: VodAudio,
-    /// Raw AAC frames for separate native dub tracks, keyed by DubBus
-    /// track index and paired with the live frame.
-    pub dubs: Vec<(usize, Arc<[u8]>)>,
     /// For a keyframe, the AVC decoder configuration record it needs.
     pub config: Option<Arc<Vec<u8>>>,
 }
@@ -324,7 +321,6 @@ mod tests {
             kind: Kind::Video { keyframe },
             data: Vec::new(),
             vod: VodAudio::NotReady,
-            dubs: Vec::new(),
             config: None,
         }
     }

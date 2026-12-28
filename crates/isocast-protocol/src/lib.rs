@@ -959,17 +959,7 @@ pub struct Source {
     pub unknown: fields::UnknownFields,
 }
 
-fn clean_source_aliases(unknown: &mut fields::UnknownFields, kind: &SourceKind) {
-    // CaptionStyle reads legacy `size` as max_font_size and ignores the
-    // removed single-line interfering `line_height` / `wrap_width`.
-    if matches!(kind, SourceKind::Subtitles(_)) {
-        for legacy in ["size", "line_height", "wrap_width"] {
-            unknown.remove(legacy);
-        }
-    }
-}
-
-fields::keep_unknown_fields!(Source, kind, SourceKind, clean_source_aliases);
+fields::keep_unknown_fields!(Source, kind, SourceKind);
 
 /// The fields every source has, besides its kind's.
 const SOURCE_FIELDS: &[&str] = &[
@@ -2494,12 +2484,6 @@ impl Setup {
                     }
                     FilterKind::ApplyLut(lut) => {
                         f(format!("{at}.filters[{i}].path"), &mut lut.path)
-                    }
-                    FilterKind::FaceAvatar(avatar) => {
-                        f(format!("{at}.filters[{i}].path"), &mut avatar.path)
-                    }
-                    FilterKind::FloatingFace(face) => {
-                        f(format!("{at}.filters[{i}].avatar"), &mut face.avatar)
                     }
                     FilterKind::Shader(shader) => {
                         f(format!("{at}.filters[{i}].file"), &mut shader.file)
@@ -4414,6 +4398,12 @@ impl Issues {
             }
             if scene && let Some(reason) = filter.kind.scene_problem() {
                 self.add(format!("{path}.kind"), reason);
+            }
+            if matches!(filter.kind, FilterKind::FloatingFace(_)) {
+                self.add(
+                    format!("{path}.kind"),
+                    "standalone floating_face filters were removed; add a Face Video source instead",
+                );
             }
             let prev = prev_filters
                 .iter()

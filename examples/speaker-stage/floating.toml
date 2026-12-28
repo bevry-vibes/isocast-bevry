@@ -93,7 +93,8 @@ source_language = "en"
 
 [sources.subtitles]
 target_language = "id"
-embed_container = true
+embed_stream_container = true
+embed_record_container = true
 embed_file = true
 
 [sources.dubbing]
@@ -117,7 +118,7 @@ id = "caption-en"
 kind = "subtitles"
 source = "reading-speech"
 language = "en"
-size = 32.0
+max_font_size = 32.0
 weight = 400
 align = "center"
 padding = 8
@@ -130,7 +131,7 @@ id = "caption-id"
 kind = "subtitles"
 source = "reading-speech"
 language = "id"
-size = 32.0
+max_font_size = 32.0
 weight = 400
 align = "center"
 padding = 8

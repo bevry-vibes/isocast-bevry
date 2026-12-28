@@ -52,10 +52,6 @@ pub(crate) trait Sink: Send + Sync {
     fn wants_vod(&self) -> bool {
         false
     }
-    /// This output carries separate native dub AAC tracks.
-    fn wants_dubs(&self) -> bool {
-        false
-    }
     /// `frames` program frames never reached the encoder (the tap was
     /// full, or the program missed them).
     fn missed(&self, frames: u64);
@@ -100,8 +96,6 @@ pub(crate) struct Hub {
     sink_count: AtomicU64,
     /// How many outputs want the Twitch VOD AAC track, read without `sinks`.
     vod_sinks: AtomicU32,
-    /// How many outputs carry separate native dub AAC tracks.
-    dub_sinks: AtomicU32,
     /// Changed under `sinks`, so parking and the first real join cannot race.
     tapped: AtomicBool,
     /// Acquire fresh typed routes synchronously, then hand them to the
@@ -266,7 +260,6 @@ impl Encoders {
         let (tap_tx, retapped) = sync_channel(1);
         let sink_count = u64::from(sink.keeps_encoding());
         let vod_sinks = u32::from(sink.wants_vod());
-        let dub_sinks = u32::from(sink.wants_dubs());
         let hub = Arc::new(Hub {
             spec: *spec,
             applied_kbps: AtomicU32::new(spec.video.bitrate_kbps),
@@ -277,7 +270,6 @@ impl Encoders {
             wake: Condvar::new(),
             sink_count: AtomicU64::new(sink_count),
             vod_sinks: AtomicU32::new(vod_sinks),
-            dub_sinks: AtomicU32::new(dub_sinks),
             tapped: AtomicBool::new(true),
             retap: Box::new(move || {
                 Ok(tap_tx
@@ -345,15 +337,12 @@ impl Hub {
     fn sync_counts(&self, sinks: &[(u64, Arc<dyn Sink>)]) {
         let mut live = 0u64;
         let mut vod = 0u32;
-        let mut dubs = 0u32;
         for (_, sink) in sinks {
             live += u64::from(sink.keeps_encoding());
             vod += u32::from(sink.wants_vod());
-            dubs += u32::from(sink.wants_dubs());
         }
         self.sink_count.store(live, Ordering::SeqCst);
         self.vod_sinks.store(vod, Ordering::SeqCst);
-        self.dub_sinks.store(dubs, Ordering::SeqCst);
     }
 }
 
@@ -456,7 +445,6 @@ fn encode<P: Platform>(
     let add_audio = |track: &mut Option<AudioTrack<P::AudioEncoder>>,
                      samples: &[f32],
                      vod: Option<&[f32]>,
-                     dubs: Option<&Arc<crate::dub::DubMix>>,
                      pts: Time,
                      cover: u64,
                      order: &mut Interleaver|
@@ -470,7 +458,6 @@ fn encode<P: Platform>(
         track.as_mut().expect("initialized").add(
             samples,
             vod.filter(|_| hub.vod_sinks.load(Ordering::Acquire) > 0),
-            dubs.filter(|_| hub.dub_sinks.load(Ordering::Acquire) > 0),
             pts,
             cover,
             || platform.create_audio_encoder(&spec.audio),
@@ -667,20 +654,11 @@ fn encode<P: Platform>(
                 Ok(Packet::Audio {
                     samples,
                     vod,
-                    dubs,
                     pts,
                     cover,
                     ..
                 }) if live => {
-                    add_audio(
-                        &mut track,
-                        &samples,
-                        vod.as_deref(),
-                        dubs.as_ref(),
-                        pts,
-                        cover,
-                        &mut order,
-                    )?;
+                    add_audio(&mut track, &samples, vod.as_deref(), pts, cover, &mut order)?;
                     let ready = order.release();
                     each(&|s| s.push(&ready));
                 }
@@ -771,20 +749,11 @@ fn encode<P: Platform>(
             Ok(Packet::Audio {
                 samples,
                 vod,
-                dubs,
                 pts,
                 cover,
                 ..
             }) => {
-                add_audio(
-                    &mut track,
-                    &samples,
-                    vod.as_deref(),
-                    dubs.as_ref(),
-                    pts,
-                    cover,
-                    &mut order,
-                )?;
+                add_audio(&mut track, &samples, vod.as_deref(), pts, cover, &mut order)?;
             }
             // Only ISO files get skipped ticks; the program tap never does.
             Ok(Packet::Skipped { .. } | Packet::AudioGap { .. })
@@ -871,7 +840,6 @@ fn encode<P: Platform>(
                 },
                 data: frame.data,
                 vod: VodAudio::NotReady,
-                dubs: Vec::new(),
                 config: frame.keyframe.then(|| config.clone()).flatten(),
             });
         }

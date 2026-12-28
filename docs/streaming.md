@@ -121,10 +121,9 @@ destination with exclusions reports that it gets the full live mix.
 
 Dubbing audio is delivered through the Audio Subtitles & Dubbing
 (`kind = "speech"`) source, which appears in the Audio Mixer as its own
-source and is mixed into the program stream. The old `separate_track`
-option and extra native dub AAC stream tracks were removed because the
-speech source is already the separate track; legacy `separate_track` values
-in old setups are ignored. Twitch's VOD archive track (`leave_out_of_vod`)
+source and is mixed into the program stream. No extra native dub AAC
+stream tracks are emitted because the speech source is already its own
+mixer track. Twitch's VOD archive track (`leave_out_of_vod`)
 still works as described above, and the main program mix includes dub
 speech according to each speech source's dubbing output.
 

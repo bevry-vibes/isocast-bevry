@@ -357,13 +357,7 @@ fn list_view(s: &App, list: &'static str, allowed: bool) -> El {
         let key = format!("add-{list}");
         let options = schema::kinds_of(def(list))
             .into_iter()
-            .filter(|kind| {
-                list != VIDEO
-                    || !matches!(
-                        kind.as_str(),
-                        "spectrum" | "circle_spectrum" | "face_avatar" | "floating_face"
-                    )
-            })
+            .filter(|kind| list != VIDEO || kind != "floating_face")
             .map(|kind| {
                 let label = if list == VIDEO {
                     schema::filter_label(&kind)

@@ -33,7 +33,7 @@ pub struct Filter {
     pub unknown: crate::UnknownFields,
 }
 
-crate::fields::keep_unknown_fields!(Filter, kind, FilterKind, |_, _| {});
+crate::fields::keep_unknown_fields!(Filter, kind, FilterKind);
 
 /// The fields every filter has, besides its kind's.
 pub(crate) const FILTER_FIELDS: &[&str] = &["id", "enabled", "kind"];
@@ -860,8 +860,6 @@ impl Check for RenderDelay {
 
 /// Background Processing: native person matting backed by MODNet (default)
 /// or PP-HumanSeg, with a mode for removing or blurring the background.
-/// Older setups using `kind = "background_removal"` or `kind = "matte"`
-/// still load.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BackgroundProcessingFilter {
     /// How to process the background: `remove` (default) cuts the person out over transparent alpha, `blur` keeps the full frame with a blurred background behind the sharp person.
@@ -904,7 +902,7 @@ pub enum BackgroundProcessingMode {
 /// Person segmentation backend for the native Background Processing filter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum BackgroundRemovalBackend {
-    /// PP-HumanSeg via tract, bundled and cross-platform legacy fallback.
+    /// PP-HumanSeg via tract, bundled and cross-platform alternative backend.
     #[serde(rename = "pphumanseg")]
     PpHumanSeg,
     /// MODNet photographic portrait matting via the realtime ONNX Runtime
@@ -960,7 +958,7 @@ pub struct FaceCropFilter {
     /// Shot-size preset named by the furthest body part included: `eyes`, `neck`, `shoulders`, `bust`, `hips`, `knees`, `toes`, or `custom` to use `face_fraction` directly. Default `custom` keeps existing setups unchanged.
     #[serde(default)]
     pub zoom: FaceCropZoom,
-    /// How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found. Older setups using `follow` load as `sitting`.
+    /// How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found.
     #[serde(default)]
     pub mode: FaceCropMode,
     /// Fraction of the output height the detected face box should fill when zoom is `custom`, 0.05 to 3.0. Higher values are tighter close-ups.
@@ -987,9 +985,8 @@ pub struct FaceCropFilter {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FaceCropMode {
-    /// Very relaxed follow for a seated speaker: small movements are corrected over seconds, and larger movements are still caught smoothly. Older `follow` setups load as `sitting`.
+    /// Very relaxed follow for a seated speaker: small movements are corrected over seconds, and larger movements are still caught smoothly.
     #[default]
-    #[serde(alias = "follow")]
     Sitting,
     /// Responsive follow for a standing or moving speaker: small movements ease in under a second and larger movements are tracked quickly.
     Standing,
@@ -1096,54 +1093,11 @@ impl Check for FaceCropFilter {
     }
 }
 
-/// A live circular audio spectrum drawn from the mixer's FFT bands,
-/// overlaid on the source's picture. On a transparent colour source only
-/// the bars show; on a camera or face crop the picture stays beneath them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SpectrumFilter {
-    /// Source id whose audio drives the bars, or "program" for the program mix.
-    #[serde(default = "spectrum_source")]
-    pub audio_source: String,
-    /// Number of radial bars, 8 to 128.
-    #[serde(default = "spectrum_bars")]
-    pub bars: u32,
-    /// Radius of the transparent centre hole, as a fraction of half the smaller side, 0.05 to 0.95.
-    #[serde(default = "spectrum_inner")]
-    pub inner_radius: f32,
-    /// Length of the longest bar as a fraction of the space outside the hole, 0.0 to 1.0.
-    #[serde(default = "spectrum_length")]
-    pub bar_length: f32,
-    /// Angular width of each bar as a fraction of its slot, 0.05 to 1.0.
-    #[serde(default = "spectrum_width")]
-    pub bar_width: f32,
-    /// Rotation of the first bar in degrees clockwise.
-    #[serde(default)]
-    pub rotation: f32,
-    /// Brightness of the inner ring glow, 0.0 to 1.0.
-    #[serde(default = "spectrum_glow")]
-    pub glow: f32,
-    /// Colour near the inner hole.
-    #[serde(default = "spectrum_low")]
-    pub color_low: Color,
-    /// Colour at the bar tips.
-    #[serde(default = "spectrum_high")]
-    pub color_high: Color,
-    /// Overall opacity, 0.0 to 1.0.
-    #[serde(default = "spectrum_opacity")]
-    pub opacity: f32,
-}
-
 fn spectrum_source() -> String {
     "program".into()
 }
 fn spectrum_bars() -> u32 {
     48
-}
-fn spectrum_inner() -> f32 {
-    0.55
-}
-fn spectrum_length() -> f32 {
-    0.42
 }
 fn spectrum_width() -> f32 {
     0.58
@@ -1159,173 +1113,6 @@ fn spectrum_high() -> Color {
 }
 fn spectrum_opacity() -> f32 {
     1.0
-}
-
-impl Default for SpectrumFilter {
-    fn default() -> Self {
-        Self {
-            audio_source: "program".into(),
-            bars: spectrum_bars(),
-            inner_radius: spectrum_inner(),
-            bar_length: spectrum_length(),
-            bar_width: spectrum_width(),
-            rotation: 0.0,
-            glow: spectrum_glow(),
-            color_low: spectrum_low(),
-            color_high: spectrum_high(),
-            opacity: 1.0,
-        }
-    }
-}
-
-impl Check for SpectrumFilter {
-    fn check(&self, path: &str, issues: &mut Issues) {
-        if self.audio_source.trim().is_empty() {
-            issues.add(
-                format!("{path}.audio_source"),
-                "give an audio source id, or \"program\" for the program mix",
-            );
-        }
-        within(issues, path, "bars", self.bars as f32, 8.0, 128.0);
-        within(issues, path, "inner_radius", self.inner_radius, 0.05, 0.95);
-        within(issues, path, "bar_length", self.bar_length, 0.0, 1.0);
-        within(issues, path, "bar_width", self.bar_width, 0.05, 1.0);
-        within(issues, path, "rotation", self.rotation, -3600.0, 3600.0);
-        within(issues, path, "glow", self.glow, 0.0, 1.0);
-        within(issues, path, "opacity", self.opacity, 0.0, 1.0);
-        color(issues, path, "color_low", &self.color_low);
-        color(issues, path, "color_high", &self.color_high);
-    }
-}
-
-/// Circle & Spectrum: crops the source picture to an aspect-correct circle
-/// and optionally draws the live circular audio spectrum around it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct CircleSpectrumFilter {
-    /// Source id whose audio drives the bars, or "program" for the program mix.
-    #[serde(default = "spectrum_source")]
-    pub audio_source: String,
-    /// Circle radius and inner edge of the bars, as a fraction of half the smaller side, 0.05 to 0.95.
-    #[serde(default = "circle_spectrum_radius")]
-    pub radius: f32,
-    /// Draw the spectrum bars and ring glow around the circle. Set false for only the circular picture crop.
-    #[serde(default = "yes")]
-    pub spectrum: bool,
-    /// Number of radial bars, 8 to 128.
-    #[serde(default = "spectrum_bars")]
-    pub bars: u32,
-    /// Length of the longest bar as a fraction of the space outside the circle, 0.0 to 1.0.
-    #[serde(default = "spectrum_length")]
-    pub bar_length: f32,
-    /// Angular width of each bar as a fraction of its slot, 0.05 to 1.0.
-    #[serde(default = "spectrum_width")]
-    pub bar_width: f32,
-    /// Rotation of the first bar in degrees clockwise.
-    #[serde(default)]
-    pub rotation: f32,
-    /// Brightness of the inner ring glow, 0.0 to 1.0.
-    #[serde(default = "spectrum_glow")]
-    pub glow: f32,
-    /// Colour near the inner ring.
-    #[serde(default = "spectrum_low")]
-    pub color_low: Color,
-    /// Colour at the bar tips.
-    #[serde(default = "spectrum_high")]
-    pub color_high: Color,
-    /// Overall opacity, 0.0 to 1.0.
-    #[serde(default = "spectrum_opacity")]
-    pub opacity: f32,
-}
-
-fn circle_spectrum_radius() -> f32 {
-    0.74
-}
-
-impl Default for CircleSpectrumFilter {
-    fn default() -> Self {
-        Self {
-            audio_source: spectrum_source(),
-            radius: circle_spectrum_radius(),
-            spectrum: true,
-            bars: spectrum_bars(),
-            bar_length: spectrum_length(),
-            bar_width: spectrum_width(),
-            rotation: 0.0,
-            glow: spectrum_glow(),
-            color_low: spectrum_low(),
-            color_high: spectrum_high(),
-            opacity: spectrum_opacity(),
-        }
-    }
-}
-
-impl Check for CircleSpectrumFilter {
-    fn check(&self, path: &str, issues: &mut Issues) {
-        if self.audio_source.trim().is_empty() {
-            issues.add(
-                format!("{path}.audio_source"),
-                "give an audio source id, or 'program' for the program mix",
-            );
-        }
-        within(issues, path, "radius", self.radius, 0.05, 0.95);
-        within(issues, path, "bars", self.bars as f32, 8.0, 128.0);
-        within(issues, path, "bar_length", self.bar_length, 0.0, 1.0);
-        within(issues, path, "bar_width", self.bar_width, 0.05, 1.0);
-        within(issues, path, "rotation", self.rotation, -3600.0, 3600.0);
-        within(issues, path, "glow", self.glow, 0.0, 1.0);
-        within(issues, path, "opacity", self.opacity, 0.0, 1.0);
-        color(issues, path, "color_low", &self.color_low);
-        color(issues, path, "color_high", &self.color_high);
-    }
-}
-
-/// Face Avatar Fallback: shows a preset avatar image while no face is found
-/// in the source, and the live cropped picture whenever YuNet sees a face.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct FaceAvatarFilter {
-    /// Avatar image path (absolute, `~/...`, or relative to the setup file) shown while no face is found.
-    pub path: String,
-    /// Minimum YuNet confidence score, 0.1 to 0.95.
-    #[serde(default = "face_threshold")]
-    pub threshold: f32,
-    /// Detections per second, 1 to 30.
-    #[serde(default = "face_detect_fps")]
-    pub detect_fps: u32,
-    /// Time to keep the face before switching to the avatar, in milliseconds, 0 to 5000.
-    #[serde(default = "face_hold_ms")]
-    pub hold_ms: u32,
-}
-
-impl Default for FaceAvatarFilter {
-    fn default() -> Self {
-        Self {
-            path: String::new(),
-            threshold: face_threshold(),
-            detect_fps: face_detect_fps(),
-            hold_ms: face_hold_ms(),
-        }
-    }
-}
-
-impl Check for FaceAvatarFilter {
-    fn check(&self, path: &str, issues: &mut Issues) {
-        if self.path.trim().is_empty() {
-            issues.add(
-                format!("{path}.path"),
-                "give the preset avatar image path shown when no face is found",
-            );
-        }
-        within(issues, path, "threshold", self.threshold, 0.1, 0.95);
-        within(
-            issues,
-            path,
-            "detect_fps",
-            self.detect_fps as f32,
-            1.0,
-            30.0,
-        );
-        within(issues, path, "hold_ms", self.hold_ms as f32, 0.0, 5000.0);
-    }
 }
 
 /// Which detector/descriptor model a Face Video filter or source uses
@@ -1887,32 +1674,16 @@ filter_kinds! {
     "shape_mask" => ShapeMask(ShapeMask),
     "gradient_mask" => GradientMask(GradientMask),
     "source_mask" => SourceMask(SourceMask),
-    #[serde(alias = "background_removal", alias = "matte")]
     "background_processing" => BackgroundProcessing(BackgroundProcessingFilter),
     "face_crop" => FaceCrop(FaceCropFilter),
-    #[serde(alias = "face_avatar_fallback")]
-    "face_avatar" => FaceAvatar(FaceAvatarFilter),
+    /// Internal Face Video render pass; setups use a Face Video source.
     "floating_face" => FloatingFace(FloatingFaceFilter),
-    /// Legacy standalone radial spectrum. Use `circle_spectrum` for the
-    /// combined circular crop and spectrum, or the Audio Spectrum source.
-    "spectrum" => Spectrum(SpectrumFilter),
-    "circle_spectrum" => CircleSpectrum(CircleSpectrumFilter),
     "shader" => Shader(ShaderFilter),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn spectrum_filter_defaults_audio_source_to_program() {
-        let filter: Filter =
-            serde_json::from_value(serde_json::json!({ "kind": "spectrum" })).unwrap();
-        let FilterKind::Spectrum(spectrum) = filter.kind else {
-            panic!("expected a spectrum filter");
-        };
-        assert_eq!(spectrum.audio_source, "program");
-    }
 
     #[test]
     fn color_correction_focus_fields_validate() {
@@ -1955,16 +1726,14 @@ mod tests {
     }
 
     #[test]
-    fn legacy_face_crop_follow_mode_loads_as_sitting() {
-        let filter: Filter = serde_json::from_value(serde_json::json!({
-            "kind": "face_crop",
-            "mode": "follow"
-        }))
-        .unwrap();
-        let FilterKind::FaceCrop(face) = filter.kind else {
-            panic!("expected a face crop filter");
-        };
-        assert_eq!(face.mode, FaceCropMode::Sitting);
+    fn face_crop_modes_round_trip() {
+        assert!(
+            serde_json::from_value::<Filter>(serde_json::json!({
+                "kind": "face_crop",
+                "mode": "follow"
+            }))
+            .is_err()
+        );
         for mode in [
             FaceCropMode::Sitting,
             FaceCropMode::Standing,
@@ -2020,19 +1789,20 @@ mod tests {
     }
 
     #[test]
-    fn background_removal_kind_migrates_legacy_matte() {
-        let old: Filter = serde_json::from_value(serde_json::json!({
-            "kind": "matte", "backend": "pphumanseg", "threshold": 0.6
-        }))
-        .unwrap();
-        let FilterKind::BackgroundProcessing(settings) = old.kind else {
+    fn background_processing_modes_and_defaults() {
+        for old in ["matte", "background_removal"] {
+            assert!(
+                serde_json::from_value::<Filter>(serde_json::json!({ "kind": old })).is_err(),
+                "removed alias {old}"
+            );
+        }
+        let current: Filter =
+            serde_json::from_value(serde_json::json!({ "kind": "background_processing" })).unwrap();
+        let FilterKind::BackgroundProcessing(settings) = current.kind else {
             panic!("expected background processing");
         };
-        assert_eq!(settings.backend, BackgroundRemovalBackend::PpHumanSeg);
         assert_eq!(settings.mode, BackgroundProcessingMode::Remove);
-        let current: Filter =
-            serde_json::from_value(serde_json::json!({ "kind": "background_removal" })).unwrap();
-        assert_eq!(current.kind.label(), "background_processing");
+        assert_eq!(settings.blur, 0.005);
         let blur: Filter = serde_json::from_value(
             serde_json::json!({ "kind": "background_processing", "mode": "blur" }),
         )
@@ -2041,48 +1811,6 @@ mod tests {
             panic!("expected background processing");
         };
         assert_eq!(settings.mode, BackgroundProcessingMode::Blur);
-        assert_eq!(settings.blur, 0.005);
-    }
-
-    #[test]
-    fn circle_spectrum_defaults_to_ring_and_can_disable_spectrum() {
-        let filter: Filter = serde_json::from_value(serde_json::json!({
-            "kind": "circle_spectrum", "spectrum": false, "radius": 0.5
-        }))
-        .unwrap();
-        let FilterKind::CircleSpectrum(settings) = filter.kind else {
-            panic!("expected circle_spectrum");
-        };
-        assert!(!settings.spectrum);
-        assert_eq!(settings.radius, 0.5);
-        assert_eq!(settings.audio_source, "program");
-        let mut issues = Issues::default();
-        CircleSpectrumFilter::default().check("f", &mut issues);
-        assert!(issues.0.is_empty(), "{:?}", issues.0);
-    }
-
-    #[test]
-    fn face_avatar_requires_a_path_and_valid_detection_options() {
-        let filter: Filter = serde_json::from_value(
-            serde_json::json!({ "kind": "face_avatar", "path": "avatar.jpeg" }),
-        )
-        .unwrap();
-        let FilterKind::FaceAvatar(settings) = filter.kind else {
-            panic!("expected face_avatar");
-        };
-        assert_eq!(settings.detect_fps, 8);
-        assert_eq!(settings.threshold, 0.6);
-        let mut issues = Issues::default();
-        FaceAvatarFilter::default().check("f", &mut issues);
-        assert!(issues.0.iter().any(|i| i.path == "f.path"));
-        let mut issues = Issues::default();
-        FaceAvatarFilter {
-            path: "avatar.jpeg".into(),
-            hold_ms: 1000,
-            ..Default::default()
-        }
-        .check("f", &mut issues);
-        assert!(issues.0.is_empty(), "{:?}", issues.0);
     }
 
     #[test]

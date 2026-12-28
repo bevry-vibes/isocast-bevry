@@ -894,10 +894,7 @@ Plus one of these, chosen by its tag:
 - `kind = "source_mask"`: [SourceMask](#sourcemask)
 - `kind = "background_processing"`: [BackgroundProcessingFilter](#backgroundprocessingfilter)
 - `kind = "face_crop"`: [FaceCropFilter](#facecropfilter)
-- `kind = "face_avatar"`: [FaceAvatarFilter](#faceavatarfilter)
-- `kind = "floating_face"`: [FloatingFaceFilter](#floatingfacefilter)
-- `kind = "spectrum"`: [SpectrumFilter](#spectrumfilter) Legacy standalone radial spectrum. Use `circle_spectrum` for the combined circular crop and spectrum, or the Audio Spectrum source.
-- `kind = "circle_spectrum"`: [CircleSpectrumFilter](#circlespectrumfilter)
+- `kind = "floating_face"`: [FloatingFaceFilter](#floatingfacefilter) Internal Face Video render pass; setups use a Face Video source.
 - `kind = "shader"`: [ShaderFilter](#shaderfilter)
 
 ## ColorCorrection
@@ -1222,7 +1219,7 @@ One of:
 
 ## BackgroundProcessingFilter
 
-Background Processing: native person matting backed by MODNet (default) or PP-HumanSeg, with a mode for removing or blurring the background. Older setups using `kind = "background_removal"` or `kind = "matte"` still load.
+Background Processing: native person matting backed by MODNet (default) or PP-HumanSeg, with a mode for removing or blurring the background.
 
 | Field | Type | Description |
 |---|---|---|
@@ -1240,7 +1237,7 @@ Person segmentation backend for the native Background Processing filter.
 
 One of:
 
-- `"pphumanseg"`: PP-HumanSeg via tract, bundled and cross-platform legacy fallback.
+- `"pphumanseg"`: PP-HumanSeg via tract, bundled and cross-platform alternative backend.
 - `"modnet"`: MODNet photographic portrait matting via the realtime ONNX Runtime helper, with a tract fallback (Apache-2.0).
 
 ## BackgroundProcessingMode
@@ -1262,7 +1259,7 @@ A native face-following crop driven by the YuNet detector.
 | `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
 | `face_fraction` | number | Fraction of the output height the detected face box should fill when zoom is `custom`, 0.05 to 3.0. Higher values are tighter close-ups. Default `0.6`. |
 | `hold_ms` | integer | Time to hold the last crop after the face disappears, in milliseconds, 0 to 5000. Default `500`. |
-| `mode` | [FaceCropMode](#facecropmode) | How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found. Older setups using `follow` load as `sitting`. Default `"sitting"`. |
+| `mode` | [FaceCropMode](#facecropmode) | How the crop follows the face: `sitting` (default) drifts very slowly for small seated movements, taking seconds, while still catching large moves; `standing` follows responsively; `locked` keeps the first crop once a face is found. Default `"sitting"`. |
 | `smoothing` | number | Per-frame easing toward the target crop at 30 fps, 0.01 to 1.0. Default `0.12`. |
 | `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
 | `zoom` | [FaceCropZoom](#facecropzoom) | Shot-size preset named by the furthest body part included: `eyes`, `neck`, `shoulders`, `bust`, `hips`, `knees`, `toes`, or `custom` to use `face_fraction` directly. Default `custom` keeps existing setups unchanged. Default `"custom"`. |
@@ -1273,7 +1270,7 @@ How the face crop follows the detected face.
 
 One of:
 
-- `"sitting"`: Very relaxed follow for a seated speaker: small movements are corrected over seconds, and larger movements are still caught smoothly. Older `follow` setups load as `sitting`.
+- `"sitting"`: Very relaxed follow for a seated speaker: small movements are corrected over seconds, and larger movements are still caught smoothly.
 - `"standing"`: Responsive follow for a standing or moving speaker: small movements ease in under a second and larger movements are tracked quickly.
 - `"locked"`: Keep the first crop once a face is found; the crop stays still even if the face moves or is lost.
 
@@ -1291,17 +1288,6 @@ One of:
 - `"knees"`: Mid-thigh down through the knees.
 - `"toes"`: Full body, head to toes.
 - `"custom"`: Fine-tune with the numeric Face size value (default; keeps existing setups unchanged).
-
-## FaceAvatarFilter
-
-Face Avatar Fallback: shows a preset avatar image while no face is found in the source, and the live cropped picture whenever YuNet sees a face.
-
-| Field | Type | Description |
-|---|---|---|
-| `detect_fps` | integer | Detections per second, 1 to 30. Default `8`. |
-| `hold_ms` | integer | Time to keep the face before switching to the avatar, in milliseconds, 0 to 5000. Default `500`. |
-| `path` (required) | string | Avatar image path (absolute, `~/...`, or relative to the setup file) shown while no face is found. |
-| `threshold` | number | Minimum YuNet confidence score, 0.1 to 0.95. Default `0.6`. |
 
 ## FloatingFaceFilter
 
@@ -1347,41 +1333,6 @@ One of:
 
 - `"builtin"`: Built-in YuNet detector with a lightweight appearance descriptor (default; in process).
 - `"desert_ant"`: Desert Ant Face model through the installed `desertant` CLI (128-number faceprints; requires the face model pulled).
-
-## SpectrumFilter
-
-A live circular audio spectrum drawn from the mixer's FFT bands, overlaid on the source's picture. On a transparent colour source only the bars show; on a camera or face crop the picture stays beneath them.
-
-| Field | Type | Description |
-|---|---|---|
-| `audio_source` | string | Source id whose audio drives the bars, or "program" for the program mix. Default `"program"`. |
-| `bar_length` | number | Length of the longest bar as a fraction of the space outside the hole, 0.0 to 1.0. Default `0.42`. |
-| `bar_width` | number | Angular width of each bar as a fraction of its slot, 0.05 to 1.0. Default `0.58`. |
-| `bars` | integer | Number of radial bars, 8 to 128. Default `48`. |
-| `color_high` | [Color](#color) | Colour at the bar tips. Default `"#b388ff"`. |
-| `color_low` | [Color](#color) | Colour near the inner hole. Default `"#6cc5ff"`. |
-| `glow` | number | Brightness of the inner ring glow, 0.0 to 1.0. Default `0.5`. |
-| `inner_radius` | number | Radius of the transparent centre hole, as a fraction of half the smaller side, 0.05 to 0.95. Default `0.55`. |
-| `opacity` | number | Overall opacity, 0.0 to 1.0. Default `1.0`. |
-| `rotation` | number | Rotation of the first bar in degrees clockwise. Default `0.0`. |
-
-## CircleSpectrumFilter
-
-Circle & Spectrum: crops the source picture to an aspect-correct circle and optionally draws the live circular audio spectrum around it.
-
-| Field | Type | Description |
-|---|---|---|
-| `audio_source` | string | Source id whose audio drives the bars, or "program" for the program mix. Default `"program"`. |
-| `bar_length` | number | Length of the longest bar as a fraction of the space outside the circle, 0.0 to 1.0. Default `0.42`. |
-| `bar_width` | number | Angular width of each bar as a fraction of its slot, 0.05 to 1.0. Default `0.58`. |
-| `bars` | integer | Number of radial bars, 8 to 128. Default `48`. |
-| `color_high` | [Color](#color) | Colour at the bar tips. Default `"#b388ff"`. |
-| `color_low` | [Color](#color) | Colour near the inner ring. Default `"#6cc5ff"`. |
-| `glow` | number | Brightness of the inner ring glow, 0.0 to 1.0. Default `0.5`. |
-| `opacity` | number | Overall opacity, 0.0 to 1.0. Default `1.0`. |
-| `radius` | number | Circle radius and inner edge of the bars, as a fraction of half the smaller side, 0.05 to 0.95. Default `0.74`. |
-| `rotation` | number | Rotation of the first bar in degrees clockwise. Default `0.0`. |
-| `spectrum` | boolean | Draw the spectrum bars and ring glow around the circle. Set false for only the circular picture crop. Default `true`. |
 
 ## ShaderFilter
 
@@ -1844,7 +1795,7 @@ Live caption textbox: shows one subtitle pipeline's active cue in a chosen langu
 | `height` | integer (optional) | A fixed height in pixels; defaults to 120 for a subtitle textbox. Default `120`. |
 | `italic` | boolean |  Default `false`. |
 | `language` | [SubtitlesLanguage](#subtitleslanguage) | Which caption language this textbox shows. Default `"en"`. |
-| `max_font_size` | number | Largest font size in pixels. The text shrinks as needed to fit the box on one line; older setups using `size` load here. Default `72.0`. |
+| `max_font_size` | number | Largest font size in pixels. The text shrinks as needed to fit the box on one line. Default `72.0`. |
 | `outline` | [TextOutline](#textoutline) (optional) | |
 | `padding` | integer | Space around the text, in pixels. Default `0`. |
 | `shadow` | [TextShadow](#textshadow) (optional) | |

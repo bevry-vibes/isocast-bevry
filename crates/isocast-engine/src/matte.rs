@@ -2,7 +2,7 @@
 //!
 //! The default backend is MODNet (Apache-2.0) through the in-process tract
 //! ONNX runtime (pure Rust, no Python helper). PP-HumanSeg (Apache-2.0,
-//! OpenCV Zoo) through tract remains available as a legacy backend. The
+//! OpenCV Zoo) through tract remains available as an alternative backend. The
 //! compositor sends small frames and uploads the newest soft alpha mask to
 //! a GPU texture.
 

@@ -13,9 +13,6 @@ files = ["../../samples/speaker-sample-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
-  { id = "circle-spectrum", kind = "circle_spectrum", audio_source = "speaker-a", radius = 0.74, spectrum = true, bars = 64, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#6cc5ff", color_high = "#ff8ad8", opacity = 0.95 },
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
 
@@ -26,11 +23,66 @@ files = ["../../samples/genesis-reading-720p.m4v"]
 loop = true
 restart_on_activate = false
 filters = [
-  { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
-  { id = "face-avatar", kind = "face_avatar", path = "../../samples/avatar.jpeg", threshold = 0.6, detect_fps = 8, hold_ms = 500 },
-  { id = "circle-spectrum", kind = "circle_spectrum", audio_source = "speaker-b", radius = 0.74, spectrum = true, bars = 64, bar_length = 0.7, bar_width = 0.55, glow = 0.8, color_low = "#8ef5c5", color_high = "#ffcf6c", opacity = 0.95 },
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
+
+[[sources]]
+id = "speaker-a-face"
+name = "Speaker A Face Video"
+kind = "floating_face"
+source = "speaker-a"
+avatar = "../../samples/avatar.jpeg"
+face_detection = true
+face_crop = true
+fallback_avatar = true
+mode = "sitting"
+face_fraction = 0.62
+threshold = 0.6
+detect_fps = 8
+smoothing = 0.12
+deadband = 0.03
+hold_ms = 500
+fallback_hold_ms = 3000
+circle_crop = true
+radius = 0.74
+spectrum = true
+audio_source = "speaker-a"
+bars = 64
+bar_length = 0.7
+bar_width = 0.55
+glow = 0.8
+color_low = "#6cc5ff"
+color_high = "#ff8ad8"
+opacity = 0.95
+
+[[sources]]
+id = "speaker-b-face"
+name = "Speaker B Face Video"
+kind = "floating_face"
+source = "speaker-b"
+avatar = "../../samples/avatar.jpeg"
+face_detection = true
+face_crop = true
+fallback_avatar = true
+mode = "sitting"
+face_fraction = 0.62
+threshold = 0.6
+detect_fps = 8
+smoothing = 0.12
+deadband = 0.03
+hold_ms = 500
+fallback_hold_ms = 3000
+circle_crop = true
+radius = 0.74
+spectrum = true
+audio_source = "speaker-b"
+bars = 64
+bar_length = 0.7
+bar_width = 0.55
+glow = 0.8
+color_low = "#8ef5c5"
+color_high = "#ffcf6c"
+opacity = 0.95
 
 [[sources]]
 id = "speech-a"
@@ -41,7 +93,8 @@ source_language = "en"
 
 [sources.subtitles]
 target_language = "id"
-embed_container = true
+embed_stream_container = true
+embed_record_container = true
 embed_file = true
 
 [sources.dubbing]
@@ -57,7 +110,8 @@ source_language = "en"
 
 [sources.subtitles]
 target_language = "id"
-embed_container = true
+embed_stream_container = true
+embed_record_container = true
 embed_file = true
 
 [sources.dubbing]
@@ -72,7 +126,7 @@ loop = true
 restart_on_activate = false
 audio = { muted = true }
 filters = [
-  { id = "background-removal", kind = "background_removal", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
+  { id = "background-removal", kind = "background_processing", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
   { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
@@ -85,7 +139,7 @@ loop = true
 restart_on_activate = false
 audio = { muted = true }
 filters = [
-  { id = "background-removal", kind = "background_removal", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
+  { id = "background-removal", kind = "background_processing", fps = 30, temporal = 1.0, feather = 0.06, threshold = 0.60, backend = "modnet" },
   { id = "face-crop", kind = "face_crop", face_fraction = 0.62, threshold = 0.6, detect_fps = 8, smoothing = 0.12, hold_ms = 500 },
   { id = "dim", kind = "color_correction", enabled = false, brightness = -0.18, saturation = -0.55, opacity = 0.72 },
 ]
@@ -102,7 +156,7 @@ id = "caption-a-en"
 kind = "subtitles"
 source = "speech-a"
 language = "en"
-size = 30.0
+max_font_size = 30.0
 align = "center"
 padding = 8
 background = "#000000b0"
@@ -114,7 +168,7 @@ id = "caption-a-id"
 kind = "subtitles"
 source = "speech-a"
 language = "id"
-size = 30.0
+max_font_size = 30.0
 align = "center"
 padding = 8
 background = "#000000b0"
@@ -126,7 +180,7 @@ id = "caption-b-en"
 kind = "subtitles"
 source = "speech-b"
 language = "en"
-size = 30.0
+max_font_size = 30.0
 align = "center"
 padding = 8
 background = "#000000b0"
@@ -138,7 +192,7 @@ id = "caption-b-id"
 kind = "subtitles"
 source = "speech-b"
 language = "id"
-size = 30.0
+max_font_size = 30.0
 align = "center"
 padding = 8
 background = "#000000b0"
@@ -150,8 +204,8 @@ id = "multi"
 name = "Multi Speaker Floating Stage"
 items = [
   { source = "background", rect = { x = 0, y = 0, width = 1920, height = 1080 } },
-  { id = "speaker-circle-a", source = "speaker-a", rect = { x = 180, y = 40, width = 600, height = 600 }, fit = "cover" },
-  { id = "speaker-circle-b", source = "speaker-b", rect = { x = 1140, y = 40, width = 600, height = 600 }, fit = "cover" },
+  { id = "speaker-circle-a", source = "speaker-a-face", rect = { x = 180, y = 40, width = 600, height = 600 }, fit = "cover" },
+  { id = "speaker-circle-b", source = "speaker-b-face", rect = { x = 1140, y = 40, width = 600, height = 600 }, fit = "cover" },
   { id = "caption-a-en-item", source = "caption-a-en", rect = { x = 100, y = 800, width = 800, height = 64 }, fit = "scale_down" },
   { id = "caption-a-id-item", source = "caption-a-id", rect = { x = 100, y = 876, width = 800, height = 64 }, fit = "scale_down" },
   { id = "caption-b-en-item", source = "caption-b-en", rect = { x = 1020, y = 800, width = 800, height = 64 }, fit = "scale_down" },

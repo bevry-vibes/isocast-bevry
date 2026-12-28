@@ -308,11 +308,6 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
         ),
         ("crop_pad", "left" | "top" | "right" | "bottom") => obj["area"].is_null(),
         (
-            "circle_spectrum",
-            "audio_source" | "bars" | "bar_length" | "bar_width" | "rotation" | "glow"
-            | "color_low" | "color_high" | "opacity",
-        ) => obj["spectrum"].as_bool() != Some(false),
-        (
             "floating_face",
             "face_model" | "face_lookup" | "face_crop" | "fallback_avatar" | "threshold"
             | "detect_fps" | "hold_ms",
@@ -334,7 +329,7 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
             "audio_source" | "bars" | "bar_length" | "bar_width" | "rotation" | "glow"
             | "color_low" | "color_high" | "opacity",
         ) => obj["spectrum"].as_bool() != Some(false),
-        ("background_processing" | "background_removal" | "matte", "blur") => obj["mode"] == "blur",
+        ("background_processing", "blur") => obj["mode"] == "blur",
         ("face_crop", "face_fraction") => obj["zoom"].as_str().is_none_or(|zoom| zoom == "custom"),
         (_, "animations") => false,
         _ => true,
@@ -454,7 +449,7 @@ const SUBTITLES_GROUPS: &[FieldGroup] = &[
 fn groups_for(kind: &str) -> &'static [FieldGroup] {
     match kind {
         "floating_face" => FLOATING_FACE_GROUPS,
-        "background_processing" | "background_removal" | "matte" => BACKGROUND_GROUPS,
+        "background_processing" => BACKGROUND_GROUPS,
         "face_crop" => FACE_CROP_GROUPS,
         "subtitles" => SUBTITLES_GROUPS,
         _ => &[],
@@ -722,9 +717,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
         choice(s, path, "Video source", v, options, move |s, value| {
             write_app(s, &dest, value)
         })
-    } else if matches!(kind, "circle_spectrum" | "spectrum" | "floating_face")
-        && path == "audio_source"
-    {
+    } else if kind == "floating_face" && path == "audio_source" {
         let mut options: Options = vec![(json!("program"), "Program mix".into())];
         if let Some(setup) = s.session.setup.as_deref() {
             let scene = s.session.editing_scene();
@@ -968,20 +961,10 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                         ("face_model", "builtin") => "Built-in YuNet".to_owned(),
                         ("face_model", "desert_ant") => "Desert Ant Face".to_owned(),
                         ("asr_engine", "desert_ant") => "Desert Ant Voz".to_owned(),
-                        ("mode", "remove")
-                            if matches!(
-                                kind,
-                                "background_processing" | "background_removal" | "matte"
-                            ) =>
-                        {
+                        ("mode", "remove") if kind == "background_processing" => {
                             "Background Removal".to_owned()
                         }
-                        ("mode", "blur")
-                            if matches!(
-                                kind,
-                                "background_processing" | "background_removal" | "matte"
-                            ) =>
-                        {
+                        ("mode", "blur") if kind == "background_processing" => {
                             "Background Blur".to_owned()
                         }
                         _ => schema::humanize(&text(o)),

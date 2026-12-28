@@ -708,7 +708,6 @@ fn guarded_files(setup: &Setup, home: &str) -> Vec<String> {
         match &filter.kind {
             FilterKind::ImageMask(mask) => files.push(&mask.path),
             FilterKind::ApplyLut(lut) => files.push(&lut.path),
-            FilterKind::FaceAvatar(avatar) => files.push(&avatar.path),
             FilterKind::FloatingFace(face) => files.push(&face.avatar),
             FilterKind::Shader(shader) => files.push(&shader.file),
             _ => {}

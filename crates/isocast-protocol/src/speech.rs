@@ -328,9 +328,7 @@ program = {{ enabled = false, encoder = {{ codec = "hevc" }} }}
             r##"
 source = "speech"
 language = "id"
-size = 42.0
-line_height = 1.8
-wrap_width = 480
+max_font_size = 42.0
 background = "#112233cc"
 "##
             .trim_start(),
@@ -346,9 +344,6 @@ background = "#112233cc"
         assert_eq!(text.background.unwrap().0, "#112233cc");
         let serialized = serde_json::to_value(&source).unwrap();
         assert!(serialized.get("max_font_size").is_some(), "{serialized}");
-        assert!(serialized.get("size").is_none(), "{serialized}");
-        assert!(serialized.get("line_height").is_none(), "{serialized}");
-        assert!(serialized.get("wrap_width").is_none(), "{serialized}");
         assert!(text.text.is_none());
     }
 
@@ -426,14 +421,14 @@ source_language = "id"
 
 [sources.subtitles]
 target_language = "en"
-embed_container = true
+embed_stream_container = true
+embed_record_container = true
 embed_file = true
 
 [sources.dubbing]
 target_language = "en"
 tts_engine = "say"
 voice = "Samantha"
-replace_original = true
 [recording]
 folder = "."
 program = { enabled = false, encoder = { codec = "hevc" } }
@@ -459,7 +454,6 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         assert_eq!(dubbing.target_language, SubtitlesLanguage::English);
         assert_eq!(dubbing.tts_engine, crate::DubbingTts::Say);
         assert_eq!(dubbing.voice, "Samantha");
-        assert!(dubbing.replace_original);
         let round_trip = crate::Setup::from_json(&serde_json::to_string(&setup).unwrap()).unwrap();
         assert_eq!(round_trip, setup);
 
@@ -476,7 +470,6 @@ id = "speech"
 kind = "speech"
 source = "mic"
 [sources.dubbing]
-replace_original = false
 voice = ""
 [recording]
 folder = "."
@@ -607,7 +600,6 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         assert_eq!(value["source_language"], "auto");
         assert_eq!(value["subtitles"]["embed_stream_container"], true);
         assert_eq!(value["subtitles"]["embed_record_container"], false);
-        assert!(value["subtitles"].get("embed_container").is_none());
         let round_trip: crate::SpeechSource = serde_json::from_value(value).unwrap();
         assert_eq!(&round_trip, speech);
         assert_eq!(
