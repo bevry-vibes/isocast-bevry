@@ -6,12 +6,12 @@ Please report security problems privately, not in a public issue or
 discussion. Private vulnerability reporting is turned on for this
 repository:
 
-1. Open [Report a vulnerability](https://github.com/anomalyco/isocast/security/advisories/new)
+1. Open [Report a vulnerability](https://github.com/bevry-vibes/isocast-bevry/security/advisories/new)
    (the **Security** tab → **Report a vulnerability**).
 2. Describe the problem, the version (`isocast --version`) and how to
    reproduce it.
 
-Only the maintainers see the report. We aim to reply within a week, agree
+Only the maintainers see the report. For fork-specific issues (speech models, sample tooling, fork packaging, and fork-only filters/sources), report against this repository. For inherited upstream-only issues, you can also report to [anomalyco/isocast](https://github.com/anomalyco/isocast/security/advisories/new). We aim to reply within a week, agree
 on a fix and a disclosure date with you, and credit you unless you prefer
 not to be named.
 

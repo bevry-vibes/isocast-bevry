@@ -10,3 +10,6 @@ The canonical local-tweak filename `license.md` cannot coexist with `LICENSE.md`
 - New work authored in this fork is licensed under the Reciprocal Public License 1.5 in [LICENSE.md](LICENSE.md).
 - The README states both licences so users can tell which terms cover inherited code and which cover new code.
 - If `anomalyco` chooses to upstream fork changes, the upstreamed fork code may be released under upstream's existing licences, MIT OR Apache-2.0. RPL-1.5 applies to this fork's own distribution, not to code upstreamed under this grant.
+- Cargo workspace metadata uses `(MIT OR Apache-2.0) AND RPL-1.5` for mixed crates; the fork-only `isocast-speech` crate declares `RPL-1.5` directly.
+- The `THIRD_PARTY_NOTICES` header and generator state both licences; bundled model assets keep their own licence files.
+- Test fixtures moved to the private companion repository `bevry-vibes/isocast-bevry-samples`; they retain their provenance and any third-party source terms (for example the Vatican scripture citation).

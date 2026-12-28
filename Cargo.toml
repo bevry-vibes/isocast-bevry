@@ -20,8 +20,8 @@ default-members = [
 [workspace.package]
 version = "0.0.17"
 edition = "2024"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/anomalyco/isocast"
+license = "(MIT OR Apache-2.0) AND RPL-1.5"
+repository = "https://github.com/bevry-vibes/isocast-bevry"
 
 [patch.crates-io]
 # Rune's renderer and window hooks must match its pinned source.

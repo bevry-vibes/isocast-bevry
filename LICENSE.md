@@ -10,6 +10,8 @@ and licensed under:
 
 - [Reciprocal Public License 1.5](http://spdx.org/licenses/RPL-1.5.html)
 
+**Inherited upstream code:** files inherited from [anomalyco/isocast](https://github.com/anomalyco/isocast) remain available under `LICENSE-MIT` or `LICENSE-APACHE`. Fork-authored content is licensed under RPL-1.5 unless a file or asset states otherwise. See `README.md` and `docs/fork-differences.md` for the full mapping.
+
 ## Reciprocal Public License 1.5 (RPL1.5)
 
 <pre>

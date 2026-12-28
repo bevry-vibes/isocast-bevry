@@ -6,12 +6,12 @@ When a referenced skill applies with your project's tweaks, the local `<name>.md
 this process is documented in the upstream repo's [local tweaks pattern](https://github.com/bevry-vibes/skills#local-tweaks-pattern).
 
 - https://github.com/bevry-vibes/skills/blob/main/policy.md — **applies**. Check reciprocity with `agent-detect` before agent work.
-- [license-tweaks.md](./license-tweaks.md) — **applies**, with this project's tweaks (upstream Isocast is MIT OR Apache-2.0; new work in this fork is RPL-1.5). `LICENSE.md` holds the RPL-1.5 text; `license-tweaks.md` carries the local tweak because APFS is case-insensitive by default.
+- [license-tweaks.md](./license-tweaks.md) — **applies**, with this project's tweaks (upstream Isocast is MIT OR Apache-2.0; fork-authored work is RPL-1.5). `LICENSE.md` holds the RPL-1.5 text; `license-tweaks.md` carries the local tweak because APFS is case-insensitive by default. Cargo metadata uses `(MIT OR Apache-2.0) AND RPL-1.5` for mixed crates and `RPL-1.5` for the fork-only `isocast-speech` crate.
 - https://github.com/bevry-vibes/skills/blob/main/conventions.md — **applies**. Follow Simplified Technical English, the bevry/base config files, no width wrapping, and tracked `docs/`.
 - https://github.com/bevry-vibes/skills/blob/main/secrets.md — **applies**. Keep secrets out of this repository and probe only documented locations.
 - https://github.com/bevry-vibes/skills/blob/main/author.md — **applies**. Use the system git identity, fresh `agent-detect` trailers, and unsigned agent commits.
 - https://github.com/bevry-vibes/skills/blob/main/commits.md — **applies**. Use Conventional Commits and one logical change per commit.
-- https://github.com/bevry-vibes/skills/blob/main/plans.md — **applies**. Keep plans and companions in `.plans/`.
+- https://github.com/bevry-vibes/skills/blob/main/plans.md — **applies**. Keep plans and companions in `.plans/`; maintain companions with `ai-export`.
 - https://github.com/bevry-vibes/skills/blob/main/design.md — **applies**. Keep evergreen decisions in `DESIGN.md`.
 - [automate.md](./automate.md) — **applies**, with this project's tweaks (Isocast Engine holds the macOS TCC grants; never grant terminal or harness permissions).
 - https://github.com/bevry-vibes/skills/blob/main/build.md — **does not apply**. Upstream Isocast owns the app build and release flow in `.github/CONTRIBUTING.md` and `docs/releasing.md`; this fork adds engine features and test tools.
@@ -31,7 +31,7 @@ this process is documented in the upstream repo's [local tweaks pattern](https:/
 - OBS is retired from the capture and effects path. Use Isocast-native sources, filters, canvases, recordings, and streams. A virtual-camera bridge may be tested later only if needed.
 - Only use open-source code and open-weight models. Exclude Apple Vision, NVIDIA SDKs, non-commercial weights, and gated models.
 - Never grant TCC permissions to a terminal or harness. The signed Isocast app and its Isocast Engine helper hold camera, microphone, screen recording, and system audio grants. Verify with `isocast permissions --json`.
-- The files in `samples/` are owner-provided test fixtures. The MP4 files use Git LFS. Do not edit the originals; copy them to a scratch path before transformations.
+- Test fixtures live in the private companion repository `bevry-vibes/isocast-bevry-samples`, checked out alongside this repository and symlinked locally as `samples` (ignored by Git). Do not commit sample media to this repository. Full-resolution originals stay outside Git and are reached through ignored symlinks in the samples repository. Do not edit the originals; copy them to a scratch path before transformations.
 - Measure on the target M1 Mac mini (16 GB) and mark every unmeasured performance claim. Do not invent benchmarks.
-- Keep generated model files, caches, recordings, and any artifact over 1 GB under `$ISOCAST_CACHE_DIR/`, not in the repository or home directories.
+- Keep generated model files, caches, recordings, and any artifact over 1 GB under `$ISOCAST_CACHE_DIR` (default `~/Library/Caches/isocast-bevry/` on macOS), not in the repository or home directories.
 - Use `cargo fmt --all --check`, targeted `cargo clippy`, and targeted `cargo test` before you commit.

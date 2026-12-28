@@ -38,10 +38,10 @@ Non-goals:
 | Part | Choice | Reason |
 | --- | --- | --- |
 | Base engine | Fork of `anomalyco/isocast`, initially at commit `60d13ab` (v0.0.12), merged with upstream 0.0.16 at `52be36d` (merge `84f7aa3`) | MIT OR Apache-2.0, Rust, wgpu compositor, scenes as data, ISO recording, multi-canvas, CLI, and MCP. |
-| Local fork | `bevry-vibes/isocast-bevry` | Keeps upstream reachable as `upstream`; new work stays in this fork under RPL-1.5. |
+| Local fork | `bevry-vibes/isocast-bevry` | Proper GitHub fork of `anomalyco/isocast`; upstream stays reachable as `upstream`; new work stays in this fork under RPL-1.5. |
 | App for real runs | Installed signed `Isocast (Bevry).app` (fork 0.0.16) at `~/Applications`; original `/Applications/Isocast.app` stays untouched | Isocast Engine holds the macOS TCC grants and turns the setup into captures and outputs. |
 | Permissions | Isocast Engine (`dev.isocast.isocastd`): Screen Recording, Camera, Microphone, System Audio Recording granted 2026-12-23 | Task-specific app holds the grants. No terminal or harness receives broad permissions. |
-| Test fixtures | `samples/speaker-sample-720p.m4v`, `samples/genesis-reading-720p.m4v`, `samples/avatar.jpeg` | Owner-provided real face, avatar, and English reading for repeatable tests. Committed 720p proxies keep files under GitHub's 100 MB cap; full originals stay local in ignored `samples/originals/`. |
+| Test fixtures | `samples/speaker-sample-720p.m4v`, `samples/genesis-reading-720p.m4v`, `samples/avatar.jpeg` | Owner-provided real face, avatar, and English reading for repeatable tests. They live in the private companion repository `bevry-vibes/isocast-bevry-samples`, symlinked locally as the ignored `samples` directory. Full originals stay outside Git via ignored symlinks; committed sample images have metadata stripped. |
 | Control plane | Isocast CLI, JSON-RPC, MCP, setup documents, and data store | One method table drives the app, tests, and agents. Runtime values stay out of setup history. |
 | Effect pipeline | Planned native engine modules: audio analysis bus, radial spectrum, tracked camera, matte filter, audio tap, and stream-audio source | Stock Isocast lacks these features. Process plugins cannot open cameras or inject video frames today. |
 | Native speech subsystem | isocast-speech crate inside the engine; no Python, sidecar process, or socket service | whisper.cpp, ONNX Runtime (ArboTTS, OPUS-MT, ECAPA), energy VAD, timed cues, tx3g/SRT subtitle outputs, dub buses and model registry run in-process. |
@@ -105,7 +105,7 @@ The fork therefore adds small engine modules, one feature per slice:
 - The sample files live in `samples/` with a manifest in `samples/README.md`.
 - Public forks cannot upload new Git LFS objects. The repository stores 720p H.264/AAC proxies under 100 MB each; the exact originals stay local in ignored `samples/originals/`. The avatar stays a normal Git file.
 - Copy the transcripts from `samples/genesis-1-1-to-5.txt`.
-- Do not edit originals or proxies. Keep generated media, model weights, and caches outside the repository. Put anything over 1 GB under `$ISOCAST_CACHE_DIR/`.
+- Do not edit originals or proxies. Keep generated media, model weights, and caches outside the repository. Put anything over 1 GB under `$ISOCAST_CACHE_DIR` (default `~/Library/Caches/isocast-bevry/` on macOS).
 - The previous sidecar captions baseline is kept only as historical measurement in docs/model-trials.md; the native engine now produces cues directly.
 
 ### 3.3 Licences
