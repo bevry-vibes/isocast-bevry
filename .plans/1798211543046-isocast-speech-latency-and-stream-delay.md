@@ -37,7 +37,7 @@ Make in-video subtitles (and dubbing) useful in real time, targeting less than 3
 ## References
 
 - Prompt message: `msg_2adc27377001ZbiiYReEGEtLRX`.
-- Baseline and follow-up evidence: `<SCRATCH_VOLUME>/Cache/isocast-bevry/measure-latency/`, `measure-record/`, `measure-latency-release-3.log`, `measure-record-release-1.log`; prior setup `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-followups/` and `.plans/1798205309940-isocast-dock-subtitles-dub-and-preview-followups.md`.
+- Baseline and follow-up evidence: `$ISOCAST_CACHE_DIR/measure-latency/`, `measure-record/`, `measure-latency-release-3.log`, `measure-record-release-1.log`; prior setup `$ISOCAST_CACHE_DIR/verify-followups/` and `.plans/1798205309940-isocast-dock-subtitles-dub-and-preview-followups.md`.
 - Relevant code: `crates/isocast-engine/src/speech.rs`, `crates/isocast-engine/src/subtitles.rs`, `crates/isocast-engine/src/record/engine.rs`, `crates/isocast-protocol/src/speech.rs`, `crates/isocast-speech/src/asr.rs`, `crates/isocast-speech/src/whisper_shim.c`, `crates/isocast-speech/src/vad.rs`, `crates/isocast-engine/src/dub.rs`, `crates/isocast-engine/src/stream/`, `docs/options-and-hardware.md`, `docs/streaming.md`, `docs/recording.md`, `README.md`.
 - Owner recording/stream expectations: subtitles <3 s realtime; example fallback delays 8 s subtitles and 15 s dub, livestream delayed ~20 s; confirm recording alignment.
 

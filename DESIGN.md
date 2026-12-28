@@ -105,7 +105,7 @@ The fork therefore adds small engine modules, one feature per slice:
 - The sample files live in `samples/` with a manifest in `samples/README.md`.
 - Public forks cannot upload new Git LFS objects. The repository stores 720p H.264/AAC proxies under 100 MB each; the exact originals stay local in ignored `samples/originals/`. The avatar stays a normal Git file.
 - Copy the transcripts from `samples/genesis-1-1-to-5.txt`.
-- Do not edit originals or proxies. Keep generated media, model weights, and caches outside the repository. Put anything over 1 GB under `<SCRATCH_VOLUME>/Cache/isocast-bevry/`.
+- Do not edit originals or proxies. Keep generated media, model weights, and caches outside the repository. Put anything over 1 GB under `$ISOCAST_CACHE_DIR/`.
 - The previous sidecar captions baseline is kept only as historical measurement in docs/model-trials.md; the native engine now produces cues directly.
 
 ### 3.3 Licences

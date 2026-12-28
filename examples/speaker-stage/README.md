@@ -34,8 +34,8 @@ These setups use the files in `samples/` with the native Bevry fork effects and 
 Open the fork app (`Isocast (Bevry).app`) or drive an isolated engine:
 
 ```sh
-export ISOCAST_SOCKET=<SCRATCH_VOLUME>/Cache/isocast-bevry/stage.sock
-export ISOCAST_CACHE_DIR=<SCRATCH_VOLUME>/Cache/isocast-bevry
+export ISOCAST_SOCKET=$ISOCAST_CACHE_DIR/stage.sock
+export ISOCAST_CACHE_DIR=$ISOCAST_CACHE_DIR
 cargo build -p isocast-cli -p isocast-daemon
 /Users/balupton/.cargo/target/debug/isocast apply --revision 0 examples/speaker-stage/floating.toml
 /Users/balupton/.cargo/target/debug/isocast scene floating --cut

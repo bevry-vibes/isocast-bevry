@@ -98,7 +98,7 @@ Cargo cache cleanup note from the workspace maintenance session:
 Global Cargo config now lives at ~/.cargo/config.toml with:
 
 [build]
-target-dir = "<SCRATCH_VOLUME>/Cache/cargo/target"
+target-dir = "<CACHE_VOLUME>/Cache/cargo/target"
 
 Dorothy's CARGO_TARGET_DIR=~/.cargo/target resolves to the same shared directory; the currently running cargo test is already using it.
 
@@ -119,7 +119,7 @@ No action needed outside Isocast; please remove the local target when safe.
 { "harness": "opencode", "session": "ses_d59c61f44ffeYnyB25bgn6Omz5", "message": "msg_2a9c24c99001UTBKeDIwCSEstg", "time": "2026-12-24T20:34:34.865Z" }
 ```
 
-As `<SCRATCH_VOLUME>/Projects/isocast` is not a repo and seems just temp files related to our fork, move it to `<SCRATCH_VOLUME>/Cache/isocast-bevry`
+As `<SCRATCH_VOLUME>/Projects/isocast` is not a repo and seems just temp files related to our fork, move it to `$ISOCAST_CACHE_DIR`
 
 ---
 
@@ -168,12 +168,12 @@ Completed the plan at `.plans/1798143007000-isocast-fork-refinements.md` and com
 - Clippy all-targets on protocol/engine/rune/daemon/cli: clean
 - `reference-docs.py --check`: passed
 - Live installed configuration migrated:
-  - backup: `<SCRATCH_VOLUME>/Cache/isocast-bevry/backup/live-default-20261225-before-fork-refinements.toml`
+  - backup: `$ISOCAST_CACHE_DIR/backup/live-default-20261225-before-fork-refinements.toml`
   - migrated: `~/Library/Application Support/Isocast Bevry/setup/collections/default.toml`
 - Live subtitle verification using the final installed-build binaries:
   - **Floating Video**: `caption.reading-speech.en` and `.id` populated; rendered snapshot `floating-caption.png`
   - **BG-Remove Video**: `caption.full-reading-2-speech.en` and `.id` populated; rendered snapshot `bg-remove-caption.png`
-  - Artifacts/logs: `<SCRATCH_VOLUME>/Cache/isocast-bevry/live-verify-20261225-final/` and `live-verify-20261225-final.log`
+  - Artifacts/logs: `$ISOCAST_CACHE_DIR/live-verify-20261225-final/` and `live-verify-20261225-final.log`
   - Effective live merged setup validated with no issues.
 - Installed app rebuilt/reinstalled:
   - `~/Applications/Isocast (Bevry).app`
@@ -181,4 +181,4 @@ Completed the plan at `.plans/1798143007000-isocast-fork-refinements.md` and com
   - signed `Bevry Self-Signing`, `codesign --verify --deep --strict` valid
   - no Slint symbols, `isocast_rune::` present
   - all four TCC permissions still granted read-only; isolated relaunch `APP_RUNNING`
-- `<SCRATCH_VOLUME>/Projects/isocast` moved to `<SCRATCH_VOLUME>/Cache/isocast-bevry`; stale local repo `target/` (37 GiB) removed; build scripts now prefer the configured shared cargo target.
+- `<SCRATCH_VOLUME>/Projects/isocast` moved to `$ISOCAST_CACHE_DIR`; stale local repo `target/` (37 GiB) removed; build scripts now prefer the configured shared cargo target.

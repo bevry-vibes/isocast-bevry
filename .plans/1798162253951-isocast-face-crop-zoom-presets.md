@@ -37,7 +37,7 @@ Selecting a preset configures the crop immediately. Selecting **Custom** exposes
 
 ## Evidence / state
 
-- Installed app rebuilt with `scripts/bevry-app.sh`: version `0.0.16`, build `1798163093` at `~/Applications/Isocast (Bevry).app`. The live collection loads without error; `full-reading-2` Face Crop reads back `zoom = "custom"`, `face_fraction = 0.62` unchanged, and a live BG-Remove Video program frame with captions was captured at `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-installed-floating/bg-facecrop-final.jpg`.
-- Isolated release-daemon preset renders in `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-face-zoom/` (`eyes.jpg`, `shoulders.jpg`, `hips.jpg`, `toes.jpg`) confirm Eyes zooms tightly while Shoulders/Hips/Toes widen progressively using the preset fractions.
+- Installed app rebuilt with `scripts/bevry-app.sh`: version `0.0.16`, build `1798163093` at `~/Applications/Isocast (Bevry).app`. The live collection loads without error; `full-reading-2` Face Crop reads back `zoom = "custom"`, `face_fraction = 0.62` unchanged, and a live BG-Remove Video program frame with captions was captured at `$ISOCAST_CACHE_DIR/verify-installed-floating/bg-facecrop-final.jpg`.
+- Isolated release-daemon preset renders in `$ISOCAST_CACHE_DIR/verify-face-zoom/` (`eyes.jpg`, `shoulders.jpg`, `hips.jpg`, `toes.jpg`) confirm Eyes zooms tightly while Shoulders/Hips/Toes widen progressively using the preset fractions.
 - Tests: protocol `200` passed; engine `358` passed (`3` ignored); Rune `150` passed. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --offline` and `scripts/reference-docs.py --check` are clean.
 - Companion refreshed with `ai-export companion --no-titles` from session `ses_d59c61f44ffeYnyB25bgn6Omz5`; the previous bugs-plan companion also includes its final response now.

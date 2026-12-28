@@ -8,7 +8,7 @@ Compact, then create a new plan/goal for these bugfixes/refinements:
 
 make the default background blur 0.005
 
-@Screenshot 2026-12-25 at 4.10.45 pm.png  @Screenshot 2026-12-25 at 4.20.03 pm.png @Screenshot 2026-12-25 at 4.20.05 pm.png  when looking sideways my head is no longer centered in the circle, it should be centered, such that there isn't excessive whitespace on any side - this is also evident that when looking sideways for a while, then looking straight on, event he straight on look is not centered - so in other words, a side view of the face should center in such a way that the whole head is visible and where coincidentally if I look directly at the camera then my whole head should be visible - you can use this recording `<SCRATCH_VOLUME>/Recordings/*/2026-12-25 16-24-23 floating.mov` to test it
+@Screenshot 2026-12-25 at 4.10.45 pm.png  @Screenshot 2026-12-25 at 4.20.03 pm.png @Screenshot 2026-12-25 at 4.20.05 pm.png  when looking sideways my head is no longer centered in the circle, it should be centered, such that there isn't excessive whitespace on any side - this is also evident that when looking sideways for a while, then looking straight on, event he straight on look is not centered - so in other words, a side view of the face should center in such a way that the whole head is visible and where coincidentally if I look directly at the camera then my whole head should be visible - you can use this recording `<RECORDINGS_VOLUME>/Recordings/*/2026-12-25 16-24-23 floating.mov` to test it
 
 for the subtitles settings @Screenshot 2026-12-25 at 4.18.01 pm.png  make sure the source is first, then the speaker, then the language, as they are critical, then all the styling options
 

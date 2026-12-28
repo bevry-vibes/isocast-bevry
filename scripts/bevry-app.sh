@@ -16,7 +16,7 @@ root="$PWD"
 version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)"
 support="${ISOCAST_BEVRY_SUPPORT:-$HOME/Library/Application Support/Isocast Bevry}"
 stamp="$(date +%Y%m%d-%H%M%S)"
-output="${ISOCAST_BEVRY_OUTPUT:-<SCRATCH_VOLUME>/Cache/isocast-bevry/fork-dist/$version-bevry-$stamp}"
+output="${ISOCAST_BEVRY_OUTPUT:-$ISOCAST_CACHE_DIR/fork-dist/$version-bevry-$stamp}"
 dest="${ISOCAST_BEVRY_APP:-$HOME/Applications/Isocast (Bevry).app}"
 [ ! -e "$output" ] || { echo "bevry-app: output already exists: $output" >&2; exit 1; }
 

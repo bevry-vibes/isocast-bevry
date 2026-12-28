@@ -74,7 +74,7 @@ Found and fixed the remaining signed-app blocker: hardened runtime library valid
 - Verified via the actual running installed app with no `ISOCAST_CACHE_DIR`/`ISOCAST_ONNXRUNTIME_LIB` overrides:
   - Floating Video: `caption.reading-speech.en` / `.id` populated.
   - BG-Remove Video: `caption.full-reading-2-speech.en` / `.id` populated.
-- Evidence: `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-installed-floating.log` and `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-installed-floating/floating-live.png` (live program shows both floating face/avatar circles, border and spectrum bars inside bounds).
+- Evidence: `$ISOCAST_CACHE_DIR/verify-installed-floating.log` and `$ISOCAST_CACHE_DIR/verify-installed-floating/floating-live.png` (live program shows both floating face/avatar circles, border and spectrum bars inside bounds).
 
 ### Floating Face
 - Added combined `floating_face` filter and derived `floating_face` source with shared square bounds:

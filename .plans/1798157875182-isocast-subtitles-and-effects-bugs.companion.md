@@ -115,9 +115,9 @@ Implemented and verified all requested fixes.
 ### Build, plan and companions
 - Installed rebuilt app `0.0.16` build `1798161226` at `~/Applications/Isocast (Bevry).app`; signature valid; permissions remain granted; live collection migrated and loads cleanly.
 - Evidence images:
-  - `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-installed-floating/floating-live-final.jpg`
-  - `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-installed-floating/bg-live-final.jpg`
-  - `<SCRATCH_VOLUME>/Cache/isocast-bevry/verify-blur/blur.jpg`
+  - `$ISOCAST_CACHE_DIR/verify-installed-floating/floating-live-final.jpg`
+  - `$ISOCAST_CACHE_DIR/verify-installed-floating/bg-live-final.jpg`
+  - `$ISOCAST_CACHE_DIR/verify-blur/blur.jpg`
 - Tests: protocol `199`, engine `357` passed (`3` ignored), Rune `149` passed; fmt, clippy, and reference-doc checks clean.
 - New plan and AI-export companion created at `.plans/1798157875182-isocast-subtitles-and-effects-bugs.md` (`.companion.md`). Replaced the old hand-written companion and added/fixed companions for all existing plans using `ai-export companion`.
 - Commits: `da1ed3f`, `fe647d2`, `8d89c52`, `deb9148` (clean working tree, unsigned agent commits with agent-detect co-author trailers).
