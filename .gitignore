@@ -86,5 +86,5 @@ docs/
 .temp/
 .samples-out/
 
-# Full-resolution copies of the owner samples stay local: public forks cannot upload new Git LFS objects and GitHub caps files at 100 MB.
-samples/originals/
+# Sample fixtures live in the companion isocast-bevry-samples repo, linked locally.
+/samples
