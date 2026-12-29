@@ -4,6 +4,8 @@
 
 Researched 2026-12-15. Scope: open-source code and open-weight models only. No commercial feature gates, no non-commercial weights, no proprietary SDKs. The result must appear in OBS; it does not have to be a native OBS plugin.
 
+> **2026-12-29 owner licence correction:** non-commercial and source-available licences count as open-source and are acceptable for the owner's non-commercial use. Record licences as notes, not filters; reassess any exclusion in this 2026-12-15 research that rests on licence alone. Strict OSI-only screening remains only for code shipped or redistributed in public Bevry projects.
+
 Test target seen on this machine: Mac mini (Apple M1, 8 cores, 16 GB unified memory, Metal 4), macOS 27.2.1, OBS Studio 33.0.3. No CUDA. Nothing in this report was installed or benchmarked on this machine; all performance numbers below are vendor or third-party claims unless marked measured in the earlier comparison projects.
 
 This revision also incorporates the owner's Kagi Assistant research of 2026-12-08 and 2026-12-11 ([share 0555c15f-258a-4281-980e-bfdbccafcb5a](https://assistant.kagi.com/share/0555c15f-258a-4281-980e-bfdbccafcb5a); it was not yet in `~/AI/kagi`, so it was added through `ai-export archive --kagi-share=...` and now lives at `~/AI/kagi/2026-12-08 14-14 - a834a8ec - MacOS M1 Background Removal for OBS.md`). Its claims were checked against primary sources before adoption.

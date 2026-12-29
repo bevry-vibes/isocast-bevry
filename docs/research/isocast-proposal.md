@@ -1,5 +1,7 @@
 # Proposal: re-imagining the speaker effects stack on Isocast
 
+> **2026-12-29 owner licence correction:** non-commercial and source-available licences count as open-source and are acceptable for the owner's non-commercial use. Record licences as notes, not filters; reassess any exclusion in this proposal that rests on licence alone. Strict OSI-only screening remains only for code shipped or redistributed in public Bevry projects.
+
 Researched 2026-12-22. This is an Isocast-first proposal for the same goal as [obs-findings.md](./obs-findings.md) (open-source/open-weight realtime face auto-crop, human-only background removal, a circular audio spectrum around the speaker's face or avatar, plus later-phase per-speaker effects, live captions, translated captions and dubbing). The OBS-first architecture in obs-findings.md is superseded here as the suggested build path; its model, licence and OBS-plugin evidence remains the reference for model choices and fallbacks.
 
 **Evidence snapshot.** GitHub repo [anomalyco/isocast](https://github.com/anomalyco/isocast) at `main` commit `60d13ab971f6d2580c1b4883563867b1f676170e` (2026-12-22 08:50 -0500, "Isocast 0.0.12: agents can run a show, with history and undo"). `Cargo.toml` and `changelog/0.0.12.md` say 0.0.12; the latest GitHub Release on that date is still v0.0.11 (2026-12-19). GitHub metadata on 2026-12-22: 322 stars, 13 forks, 17 open issues, Rust. The repo was cloned and read only for this proposal; nothing from Isocast was installed or run.
