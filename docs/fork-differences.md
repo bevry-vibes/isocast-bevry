@@ -2,7 +2,7 @@
 
 Status: 2026-12-29 · fork of [anomalyco/isocast](https://github.com/anomalyco/isocast) · fork repo [bevry-vibes/isocast-bevry](https://github.com/bevry-vibes/isocast-bevry)
 
-This fork syncs against upstream Isocast 0.0.17 (`7b0ca43`; merged into `main` at `a16eaba`). It keeps inherited upstream code under MIT OR Apache-2.0 and adds fork work under RPL-1.5.
+This fork syncs against upstream Isocast 0.0.18 (`06998bc`). It keeps inherited upstream code under MIT OR Apache-2.0 and adds fork work under RPL-1.5.
 
 Each table below is a direct comparison with upstream `anomalyco/isocast`:
 
