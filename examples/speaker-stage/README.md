@@ -1,6 +1,6 @@
 # Speaker Stage sample setups
 
-These setups use the files in `samples/` with the native Bevry fork effects and the native speech subsystem. No Python, `uv`, sidecar process, HTTP panel, toggle JSON, or `dub` media source is used.
+These setups use the files in `samples/` with the native Bevry fork effects and the native speech subsystem. No Python, `uv`, sidecar process, HTTP panel, toggle JSON, or `dub` media source is used. Fixture media lives in the private companion repository `bevry-vibes/isocast-bevry-samples` and is exposed locally through the ignored `samples` symlink; see [`docs/fork-differences.md`](../../docs/fork-differences.md) for the layout.
 
 ## Video filters
 
