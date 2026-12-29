@@ -92,3 +92,104 @@ These trials ran on the Framework 13 Fedora 45 machine (AMD Ryzen 5 7640U, 6 cor
 - `Trelis/barge-in-detector` and duplex models target voice-agent turn-taking, not speaker-attributed transcription or Indonesian dubbing; not trialled for this stage.
 - `NeuTTS` weights remain gated under a non-OSI licence with no Indonesian; `Voxtral-4B-TTS` remains CC-BY-NC-4.0 with no Indonesian. Both stay excluded.
 - `Chatterbox-TTS-Indonesian` and `dodo` CPU reference were not re-measured on Fedora; they were already possible on M1 and are not part of the Fedora-only implementation list.
+
+## Democratic AI update trials (2026-12-30)
+
+Checked the 29 December 2026 democratic-ai updates (main `d4d30828`; 424 records; 310 before that day's pulls, 120 records added and 6 folded or removed) plus [PHALP++](https://phalp-plus-plus.github.io) ([`VaclavKnapp/PHALP-pp`](https://github.com/VaclavKnapp/PHALP-pp), arXiv 2612.04681). Trials ran on the M1 Mac mini (16 GB), macOS 27.3.1, with models, repositories, and virtual environments under `/Volumes/Scratchpad/Projects/isocast-trials-2026-12-30` outside the repository. Fixtures: the Genesis reading audio (`genesis-en-8s.wav`, `genesis-en-20s.wav`, and `genesis-en-16k.wav` at 73.51 s), `samples/shared-mic-conversation.wav` (14.46 s), and `samples/expected/genesis-1-1-id.wav` (4.08 s Indonesian synthetic speech). None of the models is integrated; the defaults stay unchanged.
+
+### Speech recognition (English and Indonesian)
+
+#### Peel Listen 1 (BananaPeelLabs/peel-listen-1)
+
+- Licence and format: Apache-2.0, English only, 46 MB 4-bit and 71 MB 8-bit sherpa-onnx Zipformer transducer. The trial used the 71 MB version with `sherpa-onnx`, `soundfile`, `numpy`, and `huggingface_hub`.
+- Measured: warm load 1.34 s; 8 s clip 0.21 s (38× realtime), first 8 s call in a fresh process 0.54 s, 20 s 1.35 s (14.8×), 73.51 s 6.67 s (11.0×), shared-mic 14.46 s 0.55 s (26.4×); RSS 382–619 MB. The first download took 14.4 s (cold load 8.55 s).
+- Text: matches the Genesis reading on the 8 s, 20 s, and full clips, including punctuation. Shared-mic text reads "Hello everyone, welcome to the show. Thanks for having me today. Today we are testing shirt microphone captains. Each caption should match its speaker. Let us check that every voice is recognized." (small errors on "shared microphone captions").
+- Decision: strong English-only live ASR candidate with no Indonesian support; sherpa-onnx is not linked by Isocast, so it is not integrated.
+
+#### TinyASR (TelegramMessenger/TinyASR; github.com/dkaraush/tinyasr)
+
+- Licence and format: Apache-2.0 in the repository `LICENSE`, `Cargo.toml`, and HF card; the democratic-ai record dated 2026-12-29 has `license: gpl-3.0`, which is a catalogue error to correct. No dependencies; Rust library with INT4 language packs (about 37 MB per pack, 75 languages). Trial used `en-es-it-pt.tzf` and `id-ms.tzf` with the 2.2 MB Silero VAD model; an example binary was built in the scratch clone.
+- Measured: load 0.13–0.49 s. English 8 s: 0.145 s at 4 threads / beam 4 (55× realtime), 0.362 s at 1 thread (22×), 0.135 s at beam 1 (59×); 20 s 0.426 s (47×); 73.51 s 1.382 s (53×); shared-mic 14.46 s 0.195 s (74×), RSS not recorded separately (low). Indonesian 4.08 s: 0.088 s at beam 4 (46×), 0.151 s at beam 1 (27×).
+- Text: full Genesis transcript is complete and accurate with punctuation. Shared-mic has errors: "Thanks for having me today. The Dewey Arta sting shirt microphone jump the ones. Each catch-on should match its picker. Let us check that every voice is recognized." Indonesian 4.08 s output at beam 4 is "Ketika Allah menciptakan langit dan bumi," (it drops the opening "Pada mulanya,"); beam 1 gives "Pada melangah, ketika Allah menciptakan langit dan bumi."
+- Decision: very fast and tiny, and the only new open-weight ASR here with both English and Indonesian. It is a candidate for an experimental live ASR option, but it needs a new Rust runtime and better Indonesian/shared-mic accuracy checks; not integrated.
+
+#### Kirinki-Global and Kirinki-110M (FeanorLabs)
+
+- Licence and format: Kirinki-Global is Apache-2.0, 135 MB Core ML, 12 languages (no Indonesian). Kirinki-110M is CC-BY-4.0 (ASR) plus Apache-2.0 (Edit-14M, ITN), 77.5 MB Core ML, English only. Both ran through the Python Core ML SDK (`kirinki[coreml]`) on Python 3.12.
+- Measured: constructors 1.31 s (Global) and 0.21 s (110M); transcribe times exclude model load. Kirinki-Global: 8 s 0.875 s (first call, 9.6× realtime), 20 s 0.902 s (22.4×), 73.51 s 2.37 s (31.7×), shared-mic 14.46 s 0.352 s (41.8×); RSS 242 MB. Kirinki-110M: 8 s 0.09 s (95×), 20 s 0.111 s (190×), 73.51 s 0.521 s (146×), shared-mic 14.46 s 0.226 s (73×); RSS 323 MB.
+- Text: both match the Genesis reading with minor errors. Global's full clip has "So, testing means." and "we'll see what it comes up with." with a comma pause; shared-mic text matches nearly exactly. 110M has "sepparated" and "f face", and shared-mic has "Today we are at the sting sharp microphone captions. Each caption should match its speaker."
+- Decision: very fast on Apple silicon; Global is the strongest English result here and has 11 more languages, but no Indonesian; the Core ML SDK is Apple-only. Not integrated.
+
+#### Whistle (Cactus-Compute/whistle)
+
+- Licence and format: Apache-2.0, 16.9 MB, 7 languages (English, German, French, Spanish, Italian, Dutch, Polish; no Indonesian), Cactus runtime with a macOS ARM64 build and Python package.
+- Measured: import 0.19 s; warm first call 0.68 s for 8 s (including model initialisation); 20 s 0.256 s (78× realtime), 73.51 s 2.309 s (31.8×), shared-mic 14.46 s 0.310 s (46.6×); RSS 168 MB. The first-ever call took 10.39 s including engine and weight download.
+- Text: mostly accurate on Genesis ("Sir, in the beginning when God created..." is wrong); shared-mic text is poor: "Thanks for having me to day. The day we are the sting shaped microphone chaplains. Each catch and should match it, Speaker."
+- Decision: tiny and fast, no Indonesian; not integrated.
+
+#### Odesa-1 Mini (SperoAI/odesa-1-mini)
+
+- Licence and format: Apache-2.0, 2.04B parameters, 3.8 GiB BF16, English only. Trial used `transformers` 5.27.1 on MPS with `Qwen3ASRForConditionalGeneration`. Odesa-1 Fast (53 GB, Apache-2.0) was not downloaded; Odesa-1 Pro is CC-BY-NC-4.0 and excluded.
+- Measured: load 23.6–26.1 s; 8 s 14.06 s first call (0.57× realtime, MPS warm-up), 20 s 10.17 s (1.97×), 73.51 s 48.03 s (1.53×), shared-mic 14.46 s 9.05 s (1.6×). Reported host RSS 541 MB (MPS weights are not counted in `ru_maxrss`).
+- Text: accurate on all Genesis clips and shared-mic ("Thanks for having me today. Today we are testing shark microphone captains." has one error). The generic processor decode included the prompt tokens; the spoken transcript itself matches the reference.
+- Decision: good English accuracy, but a 24 s load and only about 1.5–2× realtime on M1 make it unsuitable for live captions; no Indonesian; not integrated.
+
+#### Blocked ASR records
+
+- `d-s-b/cohere-nano-redux-1.58bit` (Apache-2.0, 167 MiB ternary weights, 14 languages, no Indonesian): the HF repository contains only `README.md`, `cohere-nano-redux.bin`, and `overnight_summary.json`. The README's engine source links point to local `file:///Users/...` paths; no runtime source or binary was published in the repo or found in a GitHub repository search. Not run.
+- `ampixa/sanoasr` (Apache-2.0, 2.6 MB and 6.7 MB, English only): no published `ratna-rt` package or source was found; the repository ships `.rtw` runtime weights for the browser demo and a PyTorch icefall checkpoint pinned to icefall commit `f3353b77`. Not trialled; the card also states audiobook English only, no punctuation or capitals.
+- `dots-studio/dots.scribe-mini` (Apache-2.0, 2.35B, 4.70 GB BF16): installed `dots.scribe[mini]` from the pinned commit with `numba>=0.62` and `llvmlite>=0.45` to override an old llvmlite pin. The CPU FP32 path was stopped after 4 min at about 8.5% CPU and 83 MB RSS without completing a 5 s clip. A patched MPS BF16 run (same prompts, time markers, and grammar processors) loaded in 27.6–29.7 s: 5 s shared-mic slice 32.35 s (0.15× realtime) with 2 speakers and correct labels ("Hello everyone, welcome to the show." -> speaker_0, "Thanks for having me today." -> speaker_1); shared-mic 14.46 s 62.9 s (0.23×) with correctly alternating speaker_0/speaker_1 labels but "shared microphone captions" became "microphone jections"/"jecton"; Indonesian 4.08 s 19.92 s (0.20×) produced "Pada malangnya, ketika alaf menciptakan langit dan bumi." Host RSS 753 MB (BF16 weights partly in unified memory). Speaker-attributed ASR works, but it is 4–6× slower than realtime on M1, the card targets Mandarin and English meetings, and Indonesian is not usable. Not integrated.
+
+### Text-to-speech
+
+#### Inflect v3 Mini, Micro, and Atom (owensong)
+
+- Licence and format: Apache-2.0, English only, six voices, native 24 kHz; CPU PyTorch runtime uses 2 threads. Downloaded all three model packages (Mini 250 MB, Micro 60 MB, Atom 16 MB) and verified their manifests. Measured on the sentence "Hello everyone, welcome to the show. Thank you for joining us today."
+- Inflect Mini (34.31M parameters): load 25.83 s; synthesis 9.22 s first call and 4.18 s warm for 4.75 s of PCM16 audio (about 0.88× realtime, slightly slower than realtime); RSS 936 MB.
+- Inflect Micro (11.79M): load 9.06 s; synthesis 0.33 s first call and 0.30 s warm for 4.28 s of PCM16 audio (14× realtime); RSS 667 MB.
+- Inflect Atom (157K): CLI end-to-end 6.56–7.17 s (process start, manifest verification, frontend, and synthesis) for 5.04 s of 24 kHz float audio (120,900 frames); frontend work dominates the small synthesis core.
+- Text: Whisper `small.en` transcripts of all three outputs matched the input sentence exactly. Output quality was not listening-tested. No Indonesian; not integrated. Micro is the interesting result for English-only dubbing or preview use if an embedded CPU runtime is wanted later.
+
+### Speech enhancement
+
+#### Inworld Voice Isolator v1.5 (inworld/voice-isolator-v1.5)
+
+- Licence and format: Apache-2.0, offline 131M-parameter model (64M speech network) and 58M realtime model, 48 kHz mono, `inworld-voice-isolation` 1.5.0 with PyTorch 2.16.0. The package selects MPS on this Mac.
+- Measured on MPS: load 16.2 s; 8 s clip 13.07 s (0.61× realtime), 20 s 31.57 s (0.63×), 73.51 s 135.53 s (0.54×), shared-mic 14.46 s 33.91 s (0.43×); streaming mode with 20 ms look-ahead 8 s 14.16 s (0.57×); RSS 1.61 GB. CPU override: load 3.27 s, 8 s 46.21 s (0.17× realtime), RSS 3.12 GB.
+- Quality check: Whisper `small.en` transcripts of the isolated 20 s and shared-mic clips match the original transcripts; output duration is preserved. Listening quality was not evaluated.
+- Decision: removes noise and music, but on M1 it is 1.6–2.3× slower than realtime on MPS and about 6× slower on CPU. It is an offline cleanup candidate only, not a live pre-ASR filter; not integrated. No Indonesian-specific limitation applies because the model is language-agnostic.
+
+### Talking-head avatar
+
+#### ampixa/talkinghead
+
+- Licence and format: Apache-2.0, about 169 MB per platform, built for Nepali and English, Core ML on Apple silicon; Python package installed on Python 3.11 (the package README says M1 install had not been tested). Trial rendered `samples/avatar.jpeg` with the 2 s and 4 s English Genesis clips.
+- Measured on M1: cold init 24.47 s (downloads and bundle setup), warm init 5.81 s; 2 s clip (50 frames) 108.44 s on the first render and 40.77 s warm; 4 s clip (100 frames) 24.26 s warm (about 4.1 fps, 6.1× slower than realtime); host RSS 571 MB. Output is 570×570, 25 fps MP4 (2.0 s and 4.0 s).
+- Decision: works on M1 with Core ML, but it is far below realtime (the card's 25–27 fps is for M3 Pro/M4 Pro), has no Indonesian, and animating a fallback avatar is not a current Isocast feature. Not integrated.
+
+### Tracking
+
+#### PHALP++ (Remembering Faces for Long-Range Human Tracking)
+
+- Code: MIT for PHALP++ and the modified PHALP copy, CLIP-ReID and OpenAI CLIP code MIT; `phalppp/phalp/external/deep_sort_` is derived from GPL-3.0 deep_sort. Repo: https://github.com/VaclavKnapp/PHALP-pp; paper: https://arxiv.org/abs/2612.04681; project page: https://phalp-plus-plus.github.io.
+- Released configuration components and terms: YOLO11x-seg detector (AGPL-3.0; alternative `detector.name=vitdet_h` uses Apache-2.0 detectron2); InsightFace antelopev2 face detection and landmarks (pretrained models are non-commercial research only); AdaFace IR-101 WebFace12M face recogniser (non-commercial research); CLIP-ReID ViT-B/16 SIE+OLP MSMT17 body features (non-commercial research); SMPL neutral body model (licence-gated registration at https://smpl.is.tue.mpg.de, non-commercial research only, never downloaded automatically); PHALP/HMAR checkpoints and 3D assets from the PHALP authors (trained on third-party datasets); PHALP++ memory reader `bank_attn.pt` (373 KB) and `appe_pca_clipreid.npz` (project weights trained on research-restricted benchmark clips); OpenAI CLIP ViT-B/16 (MIT); TransNetV2 shot detector (MIT, bundled in `transnetv2-pytorch`).
+- Not downloaded or run: AGENTS.md excludes non-commercial weights and gated models, and the released configuration needs both (InsightFace, AdaFace, CLIP-ReID, SMPL) in addition to AGPL YOLO. The repository is tested on Linux with CUDA and `torch==2.8.0`; there is no MPS path, and the configuration runs an offline first pass over all frames for shot boundaries plus SMPL 3D pose tracking. That is a poor fit for Isocast's live 2D Face Video/Face Crop path even before licensing, and full downloads would be several GB.
+- Usable ideas only: TransNetV2 shot detection is MIT and could be trialled separately for edited-video clips; the quality-aware face/body memory and shot-aware re-identification ideas could be prototyped with permissive components already available or independently licensed (YuNet for faces, CLIP ViT-B/16 for appearance, a permissive detector and a permissive body model or face-only memory). No PHALP++ model or code is integrated.
+
+### Reviewed and not trialled (licence, language, size, or task)
+
+- `software-mansion/Reverb-TTS`: CC-BY-NC-4.0 non-commercial weights and no Indonesian; excluded by the fork's open-weight policy.
+- `software-mansion/versorMT-EU10`: 45M translation model for 10 European languages (no Indonesian), Software Mansion AI Licence classified use-restricted; outside the Indonesian id↔en scope (already noted as out of scope in democratic-lingual).
+- `meituan-longcat/LongCat-AudioDiT2-AR-2.5B` and `NAR-3.5B`: MIT, Chinese and English only, 23.8 GB and 30.7 GB repositories (two variants each); the examples use CUDA and the single checkpoint is far beyond comfortable 16 GB M1 headroom; no Indonesian. Not downloaded.
+- `ZONOS3-Small` (Zyphra): Apache-2.0 but the catalogue records a 500 GB weight footprint (61B parameter audio-language model); not feasible on the 16 GB M1.
+- `AmphionLive-1.0-0.6B` / `1.7B` / `4B` / `9B`, `AmphionLive-1.0-Talker`, `AmphionLive-VoiceControl-9B`: Apache-2.0 full-duplex spoken dialogue agents and harness (Qwen3 backbone, 80 ms audio frames, tool use); the 0.6B card says GPU only and larger sizes need an NVIDIA server or Mac MLX setup. They target live conversational agents, not Isocast's caption/translation/dubbing stages, and no Indonesian is stated. Not trialled.
+- `clxudfast/open-cuddle-4b`: Apache-2.0 English-only full-duplex research preview fine-tuned from Haru-4B; same category as Haru-4B (already trialled and rejected: no Indonesian, full-duplex dialogue). Not trialled.
+- Ampixa Nepali/Nepal-language speech models (`tiny-swar`, `voxcpm2-nepali`, `dua`, `audio8-nepali`, `khatratts`, `khatraasr`, `news-tts`, `bantawa-tts`, `dhimal-tts`, `gurung-tts`, `limbu-tts`, `rani-asr`, `ratna-asr`, `jyoti` speech codec): wrong language for the Indonesian/English stage, and some are non-commercial, use-restricted, or gated.
+- Kyutai AURA, CADRE, MIRAGE, DSWM, SCWM, VWM, and REKI families: audio-driven avatars, video autoencoders, video understanding, world models, and robot control; AURA 5B and MIRAGE LFM variants are use-restricted, most others are CC-BY-NC or CC-BY-NC-SA non-commercial, and they do not fit live capture or the effects pipeline. Not trialled.
+- `dots-studio/dots.scribe` (30B, 63 GB), `SperoAI/odesa-1-fast` (53 GB), and `SperoAI/odesa-1-pro` (CC-BY-NC-4.0): too large, non-commercial, or both; only dots.scribe-mini and Odesa-1 Mini were trialled.
+- The 2026-12-29 Trelis records (`streaming-transcription-1`, `streaming-text-to-speech-1`/`-1-en`/`-2`, `streaming-multispeaker-transcription-1`, `speaker-separation-1`, `tiron`): already trialled in the 2026-12-23/24 sections above; not re-run.
+- Non-speech records added in the same update (VLMs, OCR, document/image/3D generation, decision, tabular, reward, and tool-guard models such as Ant Ling, `Muse Glimmer 1.5`, `DeepSeek V4.1 Flash 1214`, `GLM-5.4`, `NemoChonk`, `Clef 2`, `Granite Docling V2`, `Dust`, `FLiTo`, `WEMM-Ecom`, `Ling-3.3-flash`, `Agent-Venus`, `FineRich`, `Uni-Merge`, `Alderson`, and `Thinkcat`): not applicable to Isocast's capture, speech, or effects paths; not trialled.
+
+### Result
+
+No new catalogue model is integrated. The defaults stay unchanged: native Whisper + OPUS-MT + ArboTTS + ECAPA + MODNet/PP-HumanSeg. The useful new findings are TinyASR (Apache-2.0, 37 MB per language pack, English and Indonesian, 47–55× realtime on M1; catalogue licence field needs correction to Apache-2.0), Peel Listen 1 and Kirinki (fast English-only ASR), Inflect Micro (English-only TTS at 14× realtime), and Inworld Voice Isolator (works on Mac but not realtime). dots.scribe-mini shows correct speaker-attributed English transcription, at 4–6× slower than realtime. PHALP++ cannot be used under the fork's open-weight and no-gated-model rules without replacing its non-commercial face/body weights and the gated SMPL model.
