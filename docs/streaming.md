@@ -137,7 +137,7 @@ delaying source audio/video before composition and mix, or sending captions
 and dub as separate timed tracks. The live pipeline instead targets under
 3 s latency (measured on M1 2026-12-26 installed build: final captions
 average 1.9 s and max 2.33 s, dub average 2.19 s and max 2.74 s; partial
-captions average 1.2 s), so no stream-delay setting is implemented.
+captions average 1.2 s), so no stream-delay setting is implemented. The revised 2026-12-31 plan in `.plans/1798211543046-isocast-speech-latency-and-stream-delay.md` drops burned-in live subtitles as a realtime audience goal, scopes live alignment to optional pre-composition delay, and documents that a platform VOD of a stream inherits the live stream and cannot be repaired retroactively.
 
 ## Several destinations at once
 

@@ -134,7 +134,7 @@ translations speak up to 1.5x faster to keep the queue close to speech. With
 the default M1 models measured on 2026-12-26 the dub plays about 2.2 s
 after the source speech (max 2.74 s; the same live delay as in the stream),
 while the sidecar and embedded timed-text tracks stay aligned to the speech
-itself.
+itself. The revised 2026-12-31 plan in `.plans/1798211543046-isocast-speech-latency-and-stream-delay.md` addresses this by recording clean program media plus cues and dub clips for an offline VOD render/export, while dropping burned-in live subtitles as a realtime goal; platform VODs of streams inherit whatever the live stream emitted.
 
 ## Quality
 

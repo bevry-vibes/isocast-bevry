@@ -9,3 +9,30 @@ So the delay of in video subtitles is too long to be useful… can anything be d
 If it is futile, then is it possible to set a delay for our livestreams so say if our subtitle and dub delay is 8s and 15s respectively, then we delay the livestream by 20s such that the embedded text subtitles and dub are correctly time aligned in the livestream? And how is it for the recording, is the subtitles and dub already correctly time aligned in the recording?
 
 Create a new plan and begin.
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d3c85ecafffeu7Xksw700y6BQx", "message": "msg_2c83575b1001Eva21UUvqePmuf", "time": "2026-12-30T18:27:56.881Z" }
+```
+
+> ONNX/GGUF conversion, a native Rust/C++ helper,
+
+go this route, but before we do, implement all those which already have these options
+
+> English-only TTS options
+
+that's fine - I imagine in the future we can support indonesian-only models too; with appropriate language detection
+
+also, can we take the background blur and anything else from:
+https://github.com/cloudflare/realtimekit-ui
+https://github.com/cloudflare/realtimekit-ui-addons
+
+or is that all server-side and not client-side?
+
+
+for the subtitles, translation, and debugging - go through prior plans, and surface the needed timing alignment issues, and revise the plan for their resolution, including these options:
+1. dropping burned subtitles (in-video subtitles) if they are not possible to be realtime, like if that is a goal that is not realisable yet
+2. ensuring subtitle text and dubbing can be aligned for the audience; whether or not that is possible via streaming, or only via vod uploads, or only via vods of streamed uploads
