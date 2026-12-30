@@ -61,6 +61,64 @@ pub struct ModelAsset {
 /// id. Models without an entry are a single file.
 pub static EXTRA_FILES: &[(&str, &[ModelAsset])] = &[
     (
+        "cohere-nano",
+        &[
+            ModelAsset {
+                filename: "encoder.onnx.data",
+                url: Some(
+                    "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/9cc0018099d977756fb517f2f03c118a7661b661/encoder.onnx.data",
+                ),
+                sha256: Some("e16816f27c11cfb0eb1f18ea5b74cf679a46cbea73710607368637e0b7ef63ff"),
+                size: Some(237_529_088),
+            },
+            ModelAsset {
+                filename: "decoder.onnx",
+                url: Some(
+                    "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/9cc0018099d977756fb517f2f03c118a7661b661/decoder.onnx",
+                ),
+                sha256: Some("f08f34ae80458cd74e5a5eae16947b8eeb0f3a569c5df50ce80955e72d35748e"),
+                size: Some(36_711),
+            },
+            ModelAsset {
+                filename: "decoder.onnx.data",
+                url: Some(
+                    "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/9cc0018099d977756fb517f2f03c118a7661b661/decoder.onnx.data",
+                ),
+                sha256: Some("2de24f541f534126dbda64d8d4eb2aa6dac2bcd8f210143736a7383e36d5405e"),
+                size: Some(54_906_880),
+            },
+            ModelAsset {
+                filename: "tokenizer.json",
+                url: Some(
+                    "https://raw.githubusercontent.com/rjwittams/earshot/1bbe47eaa50618d6bcc0599a164a4c35a00ba17f/app/assets/tokenizer.json",
+                ),
+                sha256: Some("7f70ce599e9f1d768ad1bc2fade074711718893584993d1e947ac4417694d3e9"),
+                size: Some(174_739),
+            },
+        ],
+    ),
+    (
+        "parakeet-ultra",
+        &[
+            ModelAsset {
+                filename: "decoder_joint-model.int8.onnx",
+                url: Some(
+                    "https://huggingface.co/Discourse/Discourse-STT/resolve/adea09a3f301fb6f057b3911541789a700d3a25f/ultra-q4/decoder_joint-model.int8.onnx",
+                ),
+                sha256: Some("667ffde2242a560923cba6bc7f69ef03d736f8a36ca9588f2e6f9fa818cf2fc1"),
+                size: Some(18_203_490),
+            },
+            ModelAsset {
+                filename: "vocab.txt",
+                url: Some(
+                    "https://huggingface.co/Discourse/Discourse-STT/resolve/adea09a3f301fb6f057b3911541789a700d3a25f/ultra-q4/vocab.txt",
+                ),
+                sha256: Some("d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+                size: Some(93_939),
+            },
+        ],
+    ),
+    (
         "peel-listen-1",
         &[
             ModelAsset {
@@ -400,6 +458,32 @@ pub const MODELS: &[ModelSpec] = &[
         ),
         sha256: Some("1d4aebf88769c32a29b0c57a27b66cb6e857b2816a42543f44715a92bb903299"),
         size: Some(69_150_050),
+    },
+    ModelSpec {
+        id: "cohere-nano",
+        name: "Cohere Transcribe 2.0 Nano (4-bit ONNX)",
+        kind: ModelKind::Asr,
+        license: "Apache-2.0",
+        subdir: "cohere-nano",
+        filename: "encoder.onnx",
+        url: Some(
+            "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/9cc0018099d977756fb517f2f03c118a7661b661/encoder.onnx",
+        ),
+        sha256: Some("54c4b2730e5ab9d4aa07fe8fe5f2c12d6119be672cfe2fab8a3dab5e4caff162"),
+        size: Some(863_923),
+    },
+    ModelSpec {
+        id: "parakeet-ultra",
+        name: "Parakeet Ultra (4-bit ONNX, 25 European languages)",
+        kind: ModelKind::Asr,
+        license: "CC-BY-4.0",
+        subdir: "parakeet-ultra",
+        filename: "encoder-model.onnx",
+        url: Some(
+            "https://huggingface.co/Discourse/Discourse-STT/resolve/adea09a3f301fb6f057b3911541789a700d3a25f/ultra-q4/encoder-model.onnx",
+        ),
+        sha256: Some("40265cd6754f44f3deed117fa551eed69b974233b1c28c9b5a46750d0e27f648"),
+        size: Some(392_976_086),
     },
     ModelSpec {
         id: "zonos3-mini",

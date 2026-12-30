@@ -151,7 +151,7 @@ pub struct SpeechTranscribeParams {
     /// Ask Whisper for an English translation of the speech.
     #[serde(default)]
     pub translate: bool,
-    /// ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`.
+    /// ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`.
     #[serde(default = "speech_asr_engine")]
     pub engine: String,
 }
@@ -914,6 +914,28 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         assert!(
             issues.iter().any(|i| i.path == "sources.speech.asr_engine"
                 && i.message.contains("Kirinki-110M understands English only")),
+            "{issues:?}"
+        );
+        let cohere = subtitle_setup(
+            "source_language = \"id\"\nasr_engine = \"cohere\"\n[sources.subtitles]\ntarget_language = \"none\"",
+            "source = \"speech\"\nlanguage = \"id\"",
+        );
+        let issues = cohere.validate();
+        assert!(
+            issues.iter().any(|i| i.path == "sources.speech.asr_engine"
+                && i.message
+                    .contains("Cohere Transcribe 2.0 Nano does not support Indonesian")),
+            "{issues:?}"
+        );
+        let parakeet = subtitle_setup(
+            "source_language = \"id\"\nasr_engine = \"parakeet\"\n[sources.subtitles]\ntarget_language = \"none\"",
+            "source = \"speech\"\nlanguage = \"id\"",
+        );
+        let issues = parakeet.validate();
+        assert!(
+            issues.iter().any(|i| i.path == "sources.speech.asr_engine"
+                && i.message
+                    .contains("Parakeet Ultra covers 25 European languages")),
             "{issues:?}"
         );
         let dubbing = subtitle_setup(

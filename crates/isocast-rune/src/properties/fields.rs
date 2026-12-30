@@ -969,6 +969,10 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                         ("asr_engine", "tiny_asr") => "TinyASR".to_owned(),
                         ("asr_engine", "peel") => "Peel Listen 1".to_owned(),
                         ("asr_engine", "kirinki") => "Kirinki-110M".to_owned(),
+                        ("asr_engine", "cohere") => "Cohere Transcribe 2.0 Nano".to_owned(),
+                        ("asr_engine", "parakeet") => {
+                            "Parakeet Ultra (25 European languages)".to_owned()
+                        }
                         ("asr_engine", "desert_ant") => "Desert Ant Voz".to_owned(),
                         ("tts_engine", "echo_air") => "Echo-Air (English)".to_owned(),
                         ("tts_engine", "zonos3") => "ZONOS3-Mini (en/id)".to_owned(),

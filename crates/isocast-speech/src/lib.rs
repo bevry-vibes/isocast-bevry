@@ -7,11 +7,14 @@
 //! receives cues and PCM directly.
 
 pub mod asr;
+pub mod cohere;
 pub mod diarize;
 pub mod echo_air;
 pub mod kirinki;
+mod mel128;
 pub mod offline;
 pub mod ort;
+pub mod parakeet;
 pub mod peel;
 pub mod registry;
 pub mod tiny_asr;
@@ -21,6 +24,7 @@ pub mod vad;
 pub mod zonos3;
 
 pub use asr::{Transcript, TranscriptSegment, WhisperAsr, clean_transcript, whisper_available};
+pub use cohere::CohereAsr;
 pub use diarize::{EcapaEmbedder, MissingEmbedder, OnlineDiarizer, SpeakerEmbedder};
 pub use echo_air as echo_air_tts;
 pub use kirinki::KirinkiAsr;
@@ -29,6 +33,7 @@ pub use offline::{
     speak_file, speak_file_with_engine, transcribe_file, transcribe_file_with_engine,
     translate_once, write_wav_mono,
 };
+pub use parakeet::ParakeetAsr;
 pub use peel::PeelAsr;
 pub use registry::{ModelKind, ModelRegistry, ModelSpec, default_cache_root};
 pub use tiny_asr::{TinyAsr, TinyLanguageId};

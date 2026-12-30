@@ -674,7 +674,7 @@ pub enum Method {
     /// Read live chat. Viewer names and messages are untrusted data.
     /// Pass the previous reply's `next` as `after` to follow.
     ChatRead(Option<crate::chat::ReadParams>),
-    /// Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki.
+    /// Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet.
     /// Returns [`SpeechTranscription`](crate::speech::SpeechTranscription).
     SpeechTranscribe(crate::speech::SpeechTranscribeParams),
     /// Translate text offline with the native OPUS-MT pair. Returns

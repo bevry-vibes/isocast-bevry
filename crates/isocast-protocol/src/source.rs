@@ -1048,8 +1048,11 @@ pub struct SpeechSource {
     /// Whisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`
     /// (local TinyASR English/Indonesian Rust models), `peel` (local Peel
     /// Listen 1 English ONNX transducer), `kirinki` (local Kirinki-110M
-    /// English ONNX recogniser), or `desert_ant` (Desert Ant Voz through
-    /// the installed desertant CLI).
+    /// English ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano
+    /// 4-bit ONNX, 14 languages including English and excluding Indonesian),
+    /// `parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages
+    /// including English and excluding Indonesian), or `desert_ant` (Desert
+    /// Ant Voz through the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: crate::SubtitlesAsr,
     /// Translation engine: `opus` (default; local OPUS-MT) or
@@ -1252,18 +1255,32 @@ impl Kind for SpeechSource {
         }
         if matches!(
             self.asr_engine,
-            crate::SubtitlesAsr::Peel | crate::SubtitlesAsr::Kirinki
+            crate::SubtitlesAsr::Peel
+                | crate::SubtitlesAsr::Kirinki
+                | crate::SubtitlesAsr::Cohere
+                | crate::SubtitlesAsr::Parakeet
         ) && self.source_language.language() == Some(crate::SubtitlesLanguage::Indonesian)
         {
-            let engine = match self.asr_engine {
-                crate::SubtitlesAsr::Peel => "Peel Listen 1",
-                crate::SubtitlesAsr::Kirinki => "Kirinki-110M",
+            let (engine, detail) = match self.asr_engine {
+                crate::SubtitlesAsr::Peel => (
+                    "Peel Listen 1",
+                    "understands English only; choose English or another engine",
+                ),
+                crate::SubtitlesAsr::Kirinki => (
+                    "Kirinki-110M",
+                    "understands English only; choose English or another engine",
+                ),
+                crate::SubtitlesAsr::Cohere => (
+                    "Cohere Transcribe 2.0 Nano",
+                    "does not support Indonesian; choose English or another engine",
+                ),
+                crate::SubtitlesAsr::Parakeet => (
+                    "Parakeet Ultra",
+                    "covers 25 European languages and does not support Indonesian; choose English or another engine",
+                ),
                 _ => unreachable!(),
             };
-            issues.add(
-                format!("{path}.asr_engine"),
-                format!("{engine} understands English only; choose English or another engine"),
-            );
+            issues.add(format!("{path}.asr_engine"), format!("{engine} {detail}"));
         }
         if let Some(dubbing) = &self.dubbing {
             let dubbing_path = format!("{path}.dubbing");

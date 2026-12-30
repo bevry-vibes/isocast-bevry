@@ -12,13 +12,13 @@ use isocast_speech::{
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel Listen 1, or Kirinki.
+    /// Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet.
     Transcribe {
         input: PathBuf,
         /// Spoken language code: en or id.
         #[arg(long, default_value = "en")]
         language: String,
-        /// ASR engine: whisper, tiny_asr, peel, or kirinki.
+        /// ASR engine: whisper, tiny_asr, peel, kirinki, cohere, or parakeet.
         #[arg(long = "asr-engine", default_value = "whisper")]
         asr_engine: String,
         /// Translate the transcript to English (Whisper translate).

@@ -20,6 +20,12 @@ pub fn summary(field: &str, value: &str) -> Option<String> {
         ("asr_engine", "kirinki") => {
             "Maker: Feanor Labs Kirinki-110M · License: CC-BY-4.0 (ASR weights) and Apache-2.0 (bundled tools) · Runs locally and offline in-process via ONNX Runtime · English only, 73-190x realtime measured on M1; raw ASR without the Edit-14M cleanup pass."
         }
+        ("asr_engine", "cohere") => {
+            "Maker: Cohere Transcribe 2.0 Nano (450M, 4-bit ONNX conversion by Earshot) · License: Apache-2.0 · Runs locally and offline in-process via ONNX Runtime · 14 languages including English, no Indonesian; measured on M1 at 14.46 s shared-mic audio in 1.36 s debug (about 10x realtime)."
+        }
+        ("asr_engine", "parakeet") => {
+            "Maker: NVIDIA Parakeet Ultra via Discourse's 4-bit ONNX conversion · License: CC-BY-4.0 · Runs locally and offline in-process via ONNX Runtime · 25 European languages including English, no Indonesian; measured on M1 at 14.46 s shared-mic audio in 1.24 s Python CPU trial (about 11x realtime)."
+        }
         ("asr_engine", "desert_ant") => {
             "Maker: Desert Ant · License: open-weight via the installed desertant model · Runs locally and offline through the desertant CLI after a model pull · 25 languages with auto-detect; slower CLI calls, performance unmeasured."
         }

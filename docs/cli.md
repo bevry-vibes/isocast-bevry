@@ -3435,7 +3435,7 @@ Native speech operations (transcribe, translate, speak) using the in-process ope
 Usage: isocast speech [OPTIONS] <COMMAND>
 
 Commands:
-  transcribe  Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel Listen 1, or Kirinki
+  transcribe  Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet
   translate   Translate text with the local OPUS-MT model (en/id directions)
   speak       Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS, Echo-Air, or ZONOS3-Mini
   diarize     Slice speech with VAD, cluster speakers with ECAPA embeddings, and transcribe each utterance with Whisper
@@ -3450,7 +3450,7 @@ Options:
 ## isocast speech transcribe
 
 ```text
-Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel Listen 1, or Kirinki
+Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet
 
 Usage: isocast speech transcribe [OPTIONS] <INPUT>
 
@@ -3460,7 +3460,7 @@ Arguments:
 Options:
       --engine <ENGINE>          Engine to control: local, a paired name/id, or host[:port]. Also ISOCAST_ENGINE
       --language <LANGUAGE>      Spoken language code: en or id [default: en]
-      --asr-engine <ASR_ENGINE>  ASR engine: whisper, tiny_asr, peel, or kirinki [default: whisper]
+      --asr-engine <ASR_ENGINE>  ASR engine: whisper, tiny_asr, peel, kirinki, cohere, or parakeet [default: whisper]
       --translate                Translate the transcript to English (Whisper translate)
       --json                     
   -h, --help                     Print help

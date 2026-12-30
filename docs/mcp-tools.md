@@ -865,11 +865,11 @@ Synthesize speech offline with ArboTTS (nina/omar), Echo-Air, or ZONOS3-Mini int
 
 ## speech_transcribe
 
-Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.
+Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.
 
 | Argument | Type | Description |
 |---|---|---|
-| `engine` | string | ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`. |
+| `engine` | string | ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`. |
 | `language` | string | Spoken language code: `en` (default) or `id`. |
 | `path` (required) | string | WAV file path (16-bit PCM or 32-bit float, any channel count). |
 | `translate` | boolean | Ask Whisper for an English translation of the speech. |

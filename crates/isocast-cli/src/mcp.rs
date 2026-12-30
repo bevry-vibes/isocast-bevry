@@ -1701,7 +1701,7 @@ impl Isocast {
     }
 
     #[tool(
-        description = "Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.",
+        description = "Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.",
         annotations(read_only_hint = true)
     )]
     async fn speech_transcribe(

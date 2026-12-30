@@ -221,7 +221,35 @@ pub fn transcribe_file_with_engine(
             let asr = crate::kirinki::KirinkiAsr::load(registry)?;
             asr.transcribe(&pcm)
         }
-        other => bail!("unknown ASR engine {other:?}; choose whisper, tiny_asr, peel, or kirinki"),
+        "cohere" | "cohere_nano" | "cohere-nano" => {
+            if translate {
+                bail!(
+                    "Cohere Transcribe 2 does not support translate; transcribe and use speech translate"
+                );
+            }
+            let prompt = crate::cohere::prompt_language(language)?;
+            let (rate, mono) = read_wav_mono(path)?;
+            let pcm = resample(&mono, rate, 16_000);
+            let asr = crate::cohere::CohereAsr::load(registry)?;
+            asr.transcribe(&pcm, prompt)
+        }
+        "parakeet" | "parakeet_ultra" | "parakeet-ultra" => {
+            if translate {
+                bail!(
+                    "Parakeet Ultra does not support translate; transcribe and use speech translate"
+                );
+            }
+            let prompt = crate::parakeet::prompt_language(language)?;
+            let (rate, mono) = read_wav_mono(path)?;
+            let pcm = resample(&mono, rate, 16_000);
+            let asr = crate::parakeet::ParakeetAsr::load(registry)?;
+            asr.transcribe(&pcm, prompt)
+        }
+        other => {
+            bail!(
+                "unknown ASR engine {other:?}; choose whisper, tiny_asr, peel, kirinki, cohere, or parakeet"
+            )
+        }
     }
 }
 

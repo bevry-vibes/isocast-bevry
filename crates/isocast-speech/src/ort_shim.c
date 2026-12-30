@@ -260,17 +260,17 @@ int isocast_ort_run_many(
     char **error
 ) {
     if (error) *error = NULL;
-    if (n_inputs < 1 || n_inputs > 8) {
-        set_error(error, "between 1 and 8 inputs are supported");
+    if (n_inputs < 1 || n_inputs > 32) {
+        set_error(error, "between 1 and 32 inputs are supported");
         return 0;
     }
-    if (n_outputs < 1 || n_outputs > 8) {
-        set_error(error, "between 1 and 8 outputs are supported");
+    if (n_outputs < 1 || n_outputs > 32) {
+        set_error(error, "between 1 and 32 outputs are supported");
         return 0;
     }
     struct isocast_ort *handle = raw;
     const OrtApi *api = handle->api;
-    OrtValue *values[8] = {0};
+    OrtValue *values[32] = {0};
     for (int i = 0; i < n_inputs; i++) {
         ONNXTensorElementDataType element_type;
         if (types[i] == 7) {
@@ -298,7 +298,7 @@ int isocast_ort_run_many(
             return 0;
         }
     }
-    OrtValue *outputs[8] = {0};
+    OrtValue *outputs[32] = {0};
     OrtStatus *status = api->Run(
         handle->session,
         NULL,

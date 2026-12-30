@@ -1832,7 +1832,7 @@ Audio Subtitles & Dubbing: captions and dubbing for an existing audio source, sh
 
 | Field | Type | Description |
 |---|---|---|
-| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr` (local TinyASR English/Indonesian Rust models), `peel` (local Peel Listen 1 English ONNX transducer), `kirinki` (local Kirinki-110M English ONNX recogniser), or `desert_ant` (Desert Ant Voz through the installed desertant CLI). Default `"whisper"`. |
+| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr` (local TinyASR English/Indonesian Rust models), `peel` (local Peel Listen 1 English ONNX transducer), `kirinki` (local Kirinki-110M English ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano 4-bit ONNX, 14 languages including English and excluding Indonesian), `parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages including English and excluding Indonesian), or `desert_ant` (Desert Ant Voz through the installed desertant CLI). Default `"whisper"`. |
 | `diarize` | boolean | Identify speakers on a shared microphone with ECAPA embeddings and publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`). Default `false`. |
 | `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
 | `dubbing` | [DubbingOptions](#dubbingoptions) (optional) | Enable synthesized dubbing into the native dub bus and track. |
@@ -1853,6 +1853,8 @@ One of:
 - `"tiny_asr"`: TinyASR native Rust models (English/Indonesian; tinylid autodetects language).
 - `"peel"`: Peel Listen 1 English-only ONNX transducer (ONNX Runtime in-process).
 - `"kirinki"`: Kirinki-110M English-only ONNX TDT recogniser (ONNX Runtime in-process).
+- `"cohere"`: Cohere Transcribe 2.0 Nano 4-bit ONNX (14 languages including English; no Indonesian).
+- `"parakeet"`: Parakeet Ultra 4-bit ONNX (25 European languages including English; no Indonesian).
 - `"desert_ant"`: Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).
 
 ## DubbingOptions

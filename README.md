@@ -58,7 +58,7 @@ For local macOS builds, `scripts/bevry-app.sh` produces a separate **Isocast (Be
 
 ### Open-weight defaults, optional adapters
 
-Default models are open-weight and run locally: Whisper, OPUS-MT, ArboTTS, ECAPA, YuNet, MODNet, and PP-HumanSeg. Additional selectable models implemented on 2026-12-31 include **TinyASR** (English and Indonesian, native Rust), **Peel Listen 1** and **Kirinki-110M** (English, ONNX Runtime), **Echo-Air** (English, GGUF through the installed `ptts` helper), and **ZONOS3-Mini** (English/Indonesian, GGUF through the native `zonos3-server` helper); see [`docs/model-trials.md`](docs/model-trials.md) and [`docs/options-and-hardware.md`](docs/options-and-hardware.md). Optional adapters also include:
+Default models are open-weight and run locally: Whisper, OPUS-MT, ArboTTS, ECAPA, YuNet, MODNet, and PP-HumanSeg. Additional selectable models implemented on 2026-12-31 include **TinyASR** (English and Indonesian, native Rust), **Peel Listen 1** and **Kirinki-110M** (English, ONNX Runtime), **Cohere Transcribe 2.0 Nano** (14 languages, ONNX Runtime), **Parakeet Ultra** (25 European languages, ONNX Runtime), **Echo-Air** (English, GGUF through the installed `ptts` helper), and **ZONOS3-Mini** (English/Indonesian, GGUF through the native `zonos3-server` helper); see [`docs/model-trials.md`](docs/model-trials.md) and [`docs/options-and-hardware.md`](docs/options-and-hardware.md). Optional adapters also include:
 
 - **Desert Ant Labs Face and Voz** through an installed `desertant` CLI (not bundled; defaults stay in-process);
 - **macOS speech synthesis** through `say` for English and Indonesian comparison voices.

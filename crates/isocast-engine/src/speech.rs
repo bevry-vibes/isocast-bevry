@@ -15,9 +15,9 @@ use isocast_protocol::{
     SubtitlesTargetLanguage, SubtitlesTranslator,
 };
 use isocast_speech::{
-    ArboTts, ArboVoice, Direction, EcapaEmbedder, EnergyVad, KirinkiAsr, ModelRegistry,
-    OnlineDiarizer, OpusMt, PeelAsr, TinyAsr, TinyLanguageId, Transcript, TranscriptSegment,
-    VadConfig, VadEvent, WhisperAsr, clean_transcript, whisper_available,
+    ArboTts, ArboVoice, CohereAsr, Direction, EcapaEmbedder, EnergyVad, KirinkiAsr, ModelRegistry,
+    OnlineDiarizer, OpusMt, ParakeetAsr, PeelAsr, TinyAsr, TinyLanguageId, Transcript,
+    TranscriptSegment, VadConfig, VadEvent, WhisperAsr, clean_transcript, whisper_available,
 };
 use std::sync::Condvar;
 
@@ -603,6 +603,14 @@ fn kirinki_ready(registry: &ModelRegistry) -> bool {
         .unwrap_or(false)
 }
 
+fn cohere_ready(registry: &ModelRegistry) -> bool {
+    isocast_speech::cohere::ready(registry)
+}
+
+fn parakeet_ready(registry: &ModelRegistry) -> bool {
+    isocast_speech::parakeet::ready(registry)
+}
+
 #[derive(Default)]
 struct DubbingDock {
     clips: u64,
@@ -641,6 +649,8 @@ struct Shared {
     tiny_lid: Mutex<Option<Arc<Mutex<TinyLanguageId>>>>,
     peel: Mutex<Option<Arc<PeelAsr>>>,
     kirinki: Mutex<Option<Arc<KirinkiAsr>>>,
+    cohere: Mutex<Option<Arc<CohereAsr>>>,
+    parakeet: Mutex<Option<Arc<ParakeetAsr>>>,
     zonos3: Mutex<Option<Arc<Mutex<isocast_speech::zonos3::Zonos3>>>>,
     translators: Mutex<HashMap<(String, String), Arc<OpusMt>>>,
     tts: Mutex<Option<(ArboVoice, Arc<Mutex<ArboTts>>)>>,
@@ -767,6 +777,26 @@ impl Shared {
             return Ok(existing.clone());
         }
         let loaded = Arc::new(KirinkiAsr::load(&self.registry)?);
+        *guard = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    fn cohere(&self) -> anyhow::Result<Arc<CohereAsr>> {
+        let mut guard = self.cohere.lock();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let loaded = Arc::new(CohereAsr::load(&self.registry)?);
+        *guard = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    fn parakeet(&self) -> anyhow::Result<Arc<ParakeetAsr>> {
+        let mut guard = self.parakeet.lock();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let loaded = Arc::new(ParakeetAsr::load(&self.registry)?);
         *guard = Some(loaded.clone());
         Ok(loaded)
     }
@@ -911,6 +941,10 @@ impl Shared {
                 let _ = self.peel();
             } else if pair.1 == SubtitlesAsr::Kirinki {
                 let _ = self.kirinki();
+            } else if pair.1 == SubtitlesAsr::Cohere {
+                let _ = self.cohere();
+            } else if pair.1 == SubtitlesAsr::Parakeet {
+                let _ = self.parakeet();
             }
         }
         let targets = config
@@ -1070,6 +1104,8 @@ impl SpeechRuntime {
                 tiny_lid: Mutex::new(None),
                 peel: Mutex::new(None),
                 kirinki: Mutex::new(None),
+                cohere: Mutex::new(None),
+                parakeet: Mutex::new(None),
                 zonos3: Mutex::new(None),
                 translators: Mutex::new(HashMap::new()),
                 tts: Mutex::new(None),
@@ -1271,6 +1307,8 @@ impl SpeechRuntime {
                 let tiny = pipeline.settings.asr_engine == SubtitlesAsr::TinyAsr;
                 let peel = pipeline.settings.asr_engine == SubtitlesAsr::Peel;
                 let kirinki = pipeline.settings.asr_engine == SubtitlesAsr::Kirinki;
+                let cohere = pipeline.settings.asr_engine == SubtitlesAsr::Cohere;
+                let parakeet = pipeline.settings.asr_engine == SubtitlesAsr::Parakeet;
                 let model_id = whisper_model_id(pipeline.settings.source_language);
                 let model = ModelRegistry::spec(model_id)
                     .map(|spec| self.shared.registry.status(spec))
@@ -1283,6 +1321,10 @@ impl SpeechRuntime {
                     peel_ready(&self.shared.registry)
                 } else if kirinki {
                     kirinki_ready(&self.shared.registry)
+                } else if cohere {
+                    cohere_ready(&self.shared.registry)
+                } else if parakeet {
+                    parakeet_ready(&self.shared.registry)
                 } else {
                     model.as_ref().is_some_and(|m| m.installed)
                 };
@@ -1337,6 +1379,30 @@ impl SpeechRuntime {
                     } else {
                         "listening; using Kirinki-110M".to_string()
                     }
+                } else if cohere && !installed {
+                    "waiting for Cohere Transcribe models: not cached".to_string()
+                } else if cohere {
+                    if !running {
+                        "source audio is not running yet".to_string()
+                    } else if diarizes && !ecapa_ready {
+                        "listening; waiting for ECAPA speaker model".to_string()
+                    } else if diarizes {
+                        "listening; diarizing with Cohere Transcribe 2.0 Nano".to_string()
+                    } else {
+                        "listening; using Cohere Transcribe 2.0 Nano".to_string()
+                    }
+                } else if parakeet && !installed {
+                    "waiting for Parakeet Ultra models: not cached".to_string()
+                } else if parakeet {
+                    if !running {
+                        "source audio is not running yet".to_string()
+                    } else if diarizes && !ecapa_ready {
+                        "listening; waiting for ECAPA speaker model".to_string()
+                    } else if diarizes {
+                        "listening; diarizing with Parakeet Ultra".to_string()
+                    } else {
+                        "listening; using Parakeet Ultra".to_string()
+                    }
                 } else if !whisper_available() {
                     "whisper.cpp is not linked in this build".to_string()
                 } else if !installed {
@@ -1381,6 +1447,18 @@ impl SpeechRuntime {
                     } else {
                         Vec::new()
                     }
+                } else if cohere {
+                    if installed {
+                        vec!["cohere-nano".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                } else if parakeet {
+                    if installed {
+                        vec!["parakeet-ultra".to_string()]
+                    } else {
+                        Vec::new()
+                    }
                 } else if installed {
                     vec![model_id.to_string()]
                 } else {
@@ -1421,6 +1499,8 @@ impl SpeechRuntime {
                 let tiny = pipeline.settings.asr_engine == SubtitlesAsr::TinyAsr;
                 let peel = pipeline.settings.asr_engine == SubtitlesAsr::Peel;
                 let kirinki = pipeline.settings.asr_engine == SubtitlesAsr::Kirinki;
+                let cohere = pipeline.settings.asr_engine == SubtitlesAsr::Cohere;
+                let parakeet = pipeline.settings.asr_engine == SubtitlesAsr::Parakeet;
                 let model_id = whisper_model_id(pipeline.settings.source_language);
                 let model = ModelRegistry::spec(model_id)
                     .map(|spec| self.shared.registry.status(spec))
@@ -1433,6 +1513,10 @@ impl SpeechRuntime {
                     peel_ready(&self.shared.registry)
                 } else if kirinki {
                     kirinki_ready(&self.shared.registry)
+                } else if cohere {
+                    cohere_ready(&self.shared.registry)
+                } else if parakeet {
+                    parakeet_ready(&self.shared.registry)
                 } else {
                     model.as_ref().is_some_and(|m| m.installed)
                 };
@@ -1467,6 +1551,10 @@ impl SpeechRuntime {
                     "waiting for Peel Listen 1 models: not cached".to_string()
                 } else if kirinki && !installed {
                     "waiting for Kirinki-110M models: not cached".to_string()
+                } else if cohere && !installed {
+                    "waiting for Cohere Transcribe models: not cached".to_string()
+                } else if parakeet && !installed {
+                    "waiting for Parakeet Ultra models: not cached".to_string()
                 } else if !installed {
                     format!("waiting for {}: not cached", model_id)
                 } else if !running {
@@ -1504,6 +1592,19 @@ impl SpeechRuntime {
                         "listening; diarizing and dubbing with Kirinki-110M".to_string()
                     } else {
                         "listening; dubbing with Kirinki-110M".to_string()
+                    }
+                } else if cohere {
+                    if diarizes {
+                        "listening; diarizing and dubbing with Cohere Transcribe 2.0 Nano"
+                            .to_string()
+                    } else {
+                        "listening; dubbing with Cohere Transcribe 2.0 Nano".to_string()
+                    }
+                } else if parakeet {
+                    if diarizes {
+                        "listening; diarizing and dubbing with Parakeet Ultra".to_string()
+                    } else {
+                        "listening; dubbing with Parakeet Ultra".to_string()
                     }
                 } else if echo {
                     if diarizes {
@@ -1550,6 +1651,18 @@ impl SpeechRuntime {
                 } else if kirinki {
                     if installed {
                         vec!["kirinki-110m".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                } else if cohere {
+                    if installed {
+                        vec!["cohere-nano".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                } else if parakeet {
+                    if installed {
+                        vec!["parakeet-ultra".to_string()]
                     } else {
                         Vec::new()
                     }
@@ -2006,6 +2119,28 @@ fn process_speech_job(
                     Err(anyhow::anyhow!("Kirinki-110M understands English only"))
                 }
                 _ => shared.kirinki().and_then(|asr| asr.transcribe(samples)),
+            },
+            SubtitlesAsr::Cohere => match requested_language.language() {
+                Some(SubtitlesLanguage::Indonesian) => Err(anyhow::anyhow!(
+                    "Cohere Transcribe 2.0 Nano does not support Indonesian"
+                )),
+                Some(SubtitlesLanguage::English) => shared
+                    .cohere()
+                    .and_then(|asr| asr.transcribe(samples, Some("en"))),
+                None => shared
+                    .cohere()
+                    .and_then(|asr| asr.transcribe(samples, None)),
+            },
+            SubtitlesAsr::Parakeet => match requested_language.language() {
+                Some(SubtitlesLanguage::Indonesian) => Err(anyhow::anyhow!(
+                    "Parakeet Ultra covers 25 European languages and does not support Indonesian"
+                )),
+                Some(SubtitlesLanguage::English) => shared
+                    .parakeet()
+                    .and_then(|asr| asr.transcribe(samples, Some("en"))),
+                None => shared
+                    .parakeet()
+                    .and_then(|asr| asr.transcribe(samples, None)),
             },
             SubtitlesAsr::DesertAnt => shared.desert_ant_transcribe(samples),
         };

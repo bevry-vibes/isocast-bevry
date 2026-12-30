@@ -25920,7 +25920,7 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), or `desert_ant` (Desert Ant Voz through\nthe installed desertant CLI)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano\n4-bit ONNX, 14 languages including English and excluding Indonesian),\n`parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages\nincluding English and excluding Indonesian), or `desert_ant` (Desert\nAnt Voz through the installed desertant CLI)."
           },
           "diarize": {
             "default": false,
@@ -26001,7 +26001,7 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), or `desert_ant` (Desert Ant Voz through\nthe installed desertant CLI)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano\n4-bit ONNX, 14 languages including English and excluding Indonesian),\n`parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages\nincluding English and excluding Indonesian), or `desert_ant` (Desert\nAnt Voz through the installed desertant CLI)."
           },
           "diarize": {
             "default": false,
@@ -26177,7 +26177,7 @@
         "properties": {
           "engine": {
             "default": "whisper",
-            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`.",
+            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`.",
             "type": "string"
           },
           "language": {
@@ -28298,6 +28298,16 @@
           {
             "const": "kirinki",
             "description": "Kirinki-110M English-only ONNX TDT recogniser (ONNX Runtime in-process).",
+            "type": "string"
+          },
+          {
+            "const": "cohere",
+            "description": "Cohere Transcribe 2.0 Nano 4-bit ONNX (14 languages including English; no Indonesian).",
+            "type": "string"
+          },
+          {
+            "const": "parakeet",
+            "description": "Parakeet Ultra 4-bit ONNX (25 European languages including English; no Indonesian).",
             "type": "string"
           },
           {
@@ -38271,16 +38281,16 @@
       }
     },
     {
-      "description": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki.\nReturns [`SpeechTranscription`](crate::speech::SpeechTranscription).",
+      "description": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet.\nReturns [`SpeechTranscription`](crate::speech::SpeechTranscription).",
       "name": "speech_transcribe",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`.",
+          "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`.",
           "name": "engine",
           "schema": {
             "default": "whisper",
-            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`.",
+            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`.",
             "type": "string"
           }
         },
@@ -38318,7 +38328,7 @@
           "$ref": "#/components/schemas/SpeechTranscription"
         }
       },
-      "summary": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki.",
+      "summary": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet.",
       "x-isocast-params": {
         "$ref": "#/components/schemas/SpeechTranscribeParams"
       }

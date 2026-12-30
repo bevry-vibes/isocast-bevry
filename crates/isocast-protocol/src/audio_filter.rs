@@ -716,7 +716,10 @@ pub struct Subtitles {
     /// Whisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`
     /// (local TinyASR English/Indonesian Rust models), `peel` (local Peel
     /// Listen 1 English ONNX transducer), `kirinki` (local Kirinki-110M
-    /// English ONNX recogniser), or `desert_ant` (Desert Ant Voz through
+    /// English ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano
+    /// 4-bit ONNX, 14 languages including English and excluding Indonesian),
+    /// `parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages
+    /// including English and excluding Indonesian), or `desert_ant` (Desert Ant Voz through
     /// the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: SubtitlesAsr,
@@ -764,8 +767,8 @@ pub struct Subtitles {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Dubbing {
     /// Speech recognition engine: `whisper` (default), `trelis`, `tiny_asr`,
-    /// `peel`, `kirinki`, or `desert_ant` (Desert Ant Voz through the
-    /// installed desertant CLI).
+    /// `peel`, `kirinki`, `cohere`, `parakeet`, or `desert_ant` (Desert Ant
+    /// Voz through the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: SubtitlesAsr,
     /// Translation engine: `opus` (default) or `foundation`.
@@ -838,6 +841,10 @@ pub enum SubtitlesAsr {
     Peel,
     /// Kirinki-110M English-only ONNX TDT recogniser (ONNX Runtime in-process).
     Kirinki,
+    /// Cohere Transcribe 2.0 Nano 4-bit ONNX (14 languages including English; no Indonesian).
+    Cohere,
+    /// Parakeet Ultra 4-bit ONNX (25 European languages including English; no Indonesian).
+    Parakeet,
     /// Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).
     DesertAnt,
 }
