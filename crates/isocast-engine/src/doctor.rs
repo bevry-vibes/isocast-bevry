@@ -287,26 +287,47 @@ pub fn doctor_writing<P: Platform>(
             Some("enable embed_record_container or embed_file, or use the offline VOD export"),
         ));
     }
-    if live_dub > 0 {
+    let stream_delay = setup.stream_delay_ms();
+    if live_dub > 0 && stream_delay == 0 {
         checks.push(check(
             "speech: live dubbing alignment",
             CheckStatus::Warning,
             format!(
-                "{live_dub} speech pipeline{} play dubs live: live dubs are queued at publication time and arrive after the source speech",
+                "{live_dub} speech pipeline{} play dubs live: without stream.delay_ms, live dubs are queued at publication time and arrive after the source speech",
                 if live_dub == 1 { "" } else { "s" }
             ),
-            Some("disable dubbing.live and use the offline VOD export (isocast project render-vod)"),
+            Some("set stream.delay_ms (for example 4000) and keep dubbing.live, or disable dubbing.live and use the offline VOD export (isocast project render-vod)"),
         ));
     }
-    if burned > 0 {
+    if burned > 0 && stream_delay == 0 {
         checks.push(check(
             "speech: burned-in live subtitles",
             CheckStatus::Warning,
             format!(
-                "{burned} subtitle source{} set burn_in: live burned subtitles appear when recognized, not when the speech starts",
+                "{burned} subtitle source{} set burn_in: without stream.delay_ms, live burned subtitles appear when recognized, not when the speech starts",
                 if burned == 1 { "" } else { "s" }
             ),
-            Some("disable burn_in and use SRT/tx3g tracks or the offline VOD export"),
+            Some("set stream.delay_ms (for example 4000) and keep burn_in, or disable burn_in and use SRT/tx3g tracks or the offline VOD export"),
+        ));
+    }
+    if stream_delay > 0 && live_dub == 0 && burned == 0 {
+        checks.push(check(
+            "speech: stream delay without live captions or dub",
+            CheckStatus::Warning,
+            format!(
+                "stream.delay_ms = {stream_delay} delays the program, but no subtitle source has burn_in and no dubbing pipeline has live enabled, so nothing live is being aligned"
+            ),
+            Some("remove stream.delay_ms for a clean live stream, or enable burn_in/live for the speech outputs that need alignment"),
+        ));
+    }
+    if stream_delay > 0 && (live_dub > 0 || burned > 0) && stream_delay < 4_000 {
+        checks.push(check(
+            "speech: stream delay latency budget",
+            CheckStatus::Warning,
+            format!(
+                "stream.delay_ms = {stream_delay} is below the measured ~2.7 s worst-case speech/dub latency plus margin; cues or dubs published later than {stream_delay} ms will still drift"
+            ),
+            Some("use at least 4000 ms (up to 30000 ms) for live captions or dubbing"),
         ));
     }
     // Files in folders macOS guards: reading them waits for its prompt.

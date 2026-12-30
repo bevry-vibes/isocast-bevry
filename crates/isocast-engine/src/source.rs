@@ -400,8 +400,11 @@ pub(crate) struct FrameSlot<F> {
     /// Media's decoded next pictures. Timed readers can select them without
     /// waiting for the producer's delivery wake; untimed readers cannot.
     ahead: Option<Lock<VecDeque<(F, Time)>>>,
-    /// The most frames kept.
+    /// The most frames kept when `retain_ns` is zero.
     capacity: usize,
+    /// Keep frames captured within this many nanoseconds of the newest one,
+    /// for pre-composition program delay. Zero keeps only `capacity` frames.
+    retain_ns: AtomicI64,
     /// Signalled when a frame arrives.
     arrived: Condvar,
     is_stopped: AtomicBool,
@@ -410,6 +413,9 @@ pub(crate) struct FrameSlot<F> {
     /// while an ISO pins it across an edit. A compiled scene may outlive
     /// its capture. Running alone says nothing about the pixels' freshness.
     pub(crate) screen_running: Option<AtomicBool>,
+    /// Live camera capture: after cover lifts, delayed playback must not
+    /// reveal frames captured while covered.
+    camera_capture: bool,
     screen_time_confirmed: fn(&F) -> bool,
     pub(crate) screen_edge: OnceLock<Lock<ScreenEdge>>,
     /// The mouse pointer over a screen capture, where the platform can say,
@@ -455,10 +461,12 @@ impl<F: Clone> FrameSlot<F> {
             first_picture: OnceLock::new(),
             ahead: None,
             capacity: capacity.max(1),
+            retain_ns: AtomicI64::new(0),
             arrived: Condvar::new(),
             is_stopped: AtomicBool::new(false),
             stopped: Lock::new(None),
             screen_running: None,
+            camera_capture: false,
             screen_time_confirmed: |_| true,
             screen_edge: OnceLock::new(),
             pointer: OnceLock::new(),
@@ -507,6 +515,70 @@ impl<F: Clone> FrameSlot<F> {
         self.push_program(frame, at, 0);
     }
 
+    /// Keep frames for `retain_ns` nanoseconds behind the newest capture
+    /// instead of only `capacity` frames. Zero restores the bounded capacity.
+    pub(crate) fn set_retain_ns(&self, retain_ns: i64) {
+        self.retain_ns.store(retain_ns.max(0), Ordering::Relaxed);
+        let mut dropped = Vec::new();
+        {
+            let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
+            if retain_ns > 0 {
+                if let Some((_, newest)) = frames.back() {
+                    let cutoff = newest.as_nanos().saturating_sub(retain_ns);
+                    while frames.len() > 1
+                        && frames.front().is_some_and(|(_, at)| at.as_nanos() < cutoff)
+                    {
+                        if let Some(old) = frames.pop_front() {
+                            dropped.push(old);
+                        }
+                    }
+                }
+            } else {
+                while frames.len() > self.capacity {
+                    if let Some(old) = frames.pop_front() {
+                        dropped.push(old);
+                    }
+                }
+            }
+        }
+        drop(dropped);
+    }
+
+    fn evict_for(
+        frames: &mut VecDeque<(F, Time)>,
+        at: Time,
+        capacity: usize,
+        retain_ns: i64,
+        evicted: &mut Option<(F, Time)>,
+        extra: &mut Vec<(F, Time)>,
+    ) {
+        if retain_ns > 0 {
+            let cutoff = at.as_nanos().saturating_sub(retain_ns);
+            while frames
+                .front()
+                .is_some_and(|(_, old_at)| old_at.as_nanos() < cutoff)
+            {
+                if let Some(old) = frames.pop_front() {
+                    if evicted.is_none() {
+                        *evicted = Some(old);
+                    } else {
+                        extra.push(old);
+                    }
+                }
+            }
+        } else {
+            while frames.len() >= capacity {
+                if let Some(old) = frames.pop_front() {
+                    if evicted.is_none() {
+                        *evicted = Some(old);
+                    } else {
+                        extra.push(old);
+                    }
+                }
+            }
+        }
+    }
+
     fn record_arrival(&self, at: Time) {
         self.first_picture.get_or_init(|| at);
         self.delivered.fetch_add(1, Ordering::Relaxed);
@@ -541,15 +613,15 @@ impl<F: Clone> FrameSlot<F> {
                 }
                 self.generation.store(generation, Ordering::SeqCst);
             }
-            while frames.len() >= self.capacity {
-                if let Some(old) = frames.pop_front() {
-                    if evicted.is_none() {
-                        evicted = Some(old);
-                    } else {
-                        extra.push(old);
-                    }
-                }
-            }
+            let retain = self.retain_ns.load(Ordering::Relaxed);
+            Self::evict_for(
+                &mut frames,
+                at,
+                self.capacity,
+                retain,
+                &mut evicted,
+                &mut extra,
+            );
             frames.push_back((frame, at));
         }
         self.record_arrival(at);
@@ -582,15 +654,15 @@ impl<F: Clone> FrameSlot<F> {
             }
             self.generation.store(generation, Ordering::SeqCst);
             self.cover_until.store(until.as_nanos(), Ordering::SeqCst);
-            while frames.len() >= self.capacity {
-                if let Some(old) = frames.pop_front() {
-                    if evicted.is_none() {
-                        evicted = Some(old);
-                    } else {
-                        extra.push(old);
-                    }
-                }
-            }
+            let retain = self.retain_ns.load(Ordering::Relaxed);
+            Self::evict_for(
+                &mut frames,
+                at,
+                self.capacity,
+                retain,
+                &mut evicted,
+                &mut extra,
+            );
             frames.push_back((frame, at));
         }
         self.record_arrival(at);
@@ -615,15 +687,15 @@ impl<F: Clone> FrameSlot<F> {
                 return false;
             };
             let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
-            while frames.len() >= self.capacity {
-                if let Some(old) = frames.pop_front() {
-                    if evicted.is_none() {
-                        evicted = Some(old);
-                    } else {
-                        extra.push(old);
-                    }
-                }
-            }
+            let retain = self.retain_ns.load(Ordering::Relaxed);
+            Self::evict_for(
+                &mut frames,
+                pts,
+                self.capacity,
+                retain,
+                &mut evicted,
+                &mut extra,
+            );
             frames.push_back((frame, pts));
             pts
         };
@@ -785,9 +857,16 @@ impl<F: Clone> FrameSlot<F> {
     /// captured since then, even if the next sample takes minutes.
     pub(crate) fn viewer_frame(&self, limit: Option<Time>, from: Time) -> Option<(F, Time)> {
         if self.screen_running.is_none() || from == Time::MAX || from.as_nanos() == i64::MIN {
+            let from_filter =
+                (self.camera_capture && from != Time::MAX && from.as_nanos() != i64::MIN)
+                    .then_some(from);
             return match limit {
-                Some(limit) => self.peek_until_timed(limit),
-                None => self.newest_timed(),
+                Some(limit) => self
+                    .peek_until_timed(limit)
+                    .filter(|(_, at)| from_filter.is_none_or(|from| *at >= from)),
+                None => self
+                    .newest_timed()
+                    .filter(|(_, at)| from_filter.is_none_or(|from| *at >= from)),
             };
         }
         let frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
@@ -1628,7 +1707,11 @@ fn open_native<P: Platform>(
                     (camera.device.clone(), None, None)
                 }
             };
-            let slot = Arc::new(FrameSlot::new(timeline.clone()));
+            let slot = {
+                let mut slot = FrameSlot::new(timeline.clone());
+                slot.camera_capture = true;
+                Arc::new(slot)
+            };
             let request = CameraRequest {
                 size: width.zip(*height),
                 fps: *fps,
@@ -4435,6 +4518,41 @@ mod tests {
             self.actions.lock().push(Action::Loaded(loaded));
             self.changed.notify_all();
         }
+    }
+
+    #[test]
+    fn frame_slot_retains_a_delay_window_for_pre_composition_delay() {
+        let timeline = started_timeline();
+        let slot: FrameSlot<i64> = FrameSlot::new(timeline.clone());
+        slot.set_retain_ns(2_000_000_000);
+        for i in 0..50i64 {
+            slot.push(i, Time::from_nanos(i * 100_000_000));
+        }
+        // Frames older than the 2 s window were evicted, but the delayed
+        // selection still finds the frame at the start of the window.
+        assert_eq!(
+            slot.peek_until_timed(Time::from_nanos(3_000_000_000))
+                .map(|(_, at)| at),
+            Some(Time::from_nanos(3_000_000_000))
+        );
+        assert_eq!(
+            slot.peek_until_timed(Time::from_nanos(2_800_000_000))
+                .map(|(_, at)| at),
+            None
+        );
+        slot.set_retain_ns(0);
+        slot.push(50, Time::from_nanos(5_000_000_000));
+        assert_eq!(
+            slot.peek_until_timed(Time::from_nanos(5_000_000_000))
+                .map(|(_, at)| at),
+            Some(Time::from_nanos(5_000_000_000))
+        );
+        assert_eq!(
+            slot.peek_until_timed(Time::from_nanos(3_000_000_000))
+                .map(|(_, at)| at),
+            None,
+            "restoring capacity keeps only the newest frames"
+        );
     }
 
     fn started_timeline() -> Arc<Timeline> {

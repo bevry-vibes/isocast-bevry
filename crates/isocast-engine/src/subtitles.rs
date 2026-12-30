@@ -154,6 +154,7 @@ fn cues_for_language(
     take_start_ms: i64,
     pauses: &[Pause],
     duration: f64,
+    program_delay_ms: u64,
 ) -> Vec<(u64, u64, String)> {
     let mut cues: Vec<(u64, u64, String)> = Vec::new();
     let mut seen = HashSet::new();
@@ -174,11 +175,13 @@ fn cues_for_language(
         if !seen.insert(key) {
             continue;
         }
-        let raw_start = (cue.start_ms as f64 - take_start_ms as f64) / 1000.0;
+        let raw_start =
+            (cue.start_ms.saturating_add(program_delay_ms) as f64 - take_start_ms as f64) / 1000.0;
         // Timed-text outputs match the speech itself, not the longer live
         // display hold that keeps a late final cue readable on screen.
         let cue_end = cue.speech_end_ms.unwrap_or(cue.end_ms);
-        let raw_end = (cue_end as f64 - take_start_ms as f64) / 1000.0;
+        let raw_end =
+            (cue_end.saturating_add(program_delay_ms) as f64 - take_start_ms as f64) / 1000.0;
         let start = map_pause(raw_start.max(0.0), pauses);
         let end = map_pause(raw_end.max(0.0), pauses);
         if end <= 0.0 || start >= duration {
@@ -246,7 +249,12 @@ pub fn write_outputs(
         if duration <= 0.0 {
             continue;
         }
-        let is_program = file.source == isocast_protocol::PROGRAM;
+        let is_program = file.source == isocast_protocol::PROGRAM || file.kind == "program";
+        let program_delay_ms = if is_program {
+            u64::from(setup.stream_delay_ms())
+        } else {
+            0
+        };
         let matching: Vec<&Pipeline> = pipelines
             .iter()
             .filter(|pipeline| is_program || pipeline.source == file.source)
@@ -271,6 +279,7 @@ pub fn write_outputs(
                 take_start_ms,
                 &manifest.pauses,
                 duration,
+                program_delay_ms,
             );
             if cues_for_language.is_empty() {
                 continue;
@@ -313,6 +322,7 @@ pub fn write_outputs(
                 take_start_ms,
                 &manifest.pauses,
                 duration,
+                program_delay_ms,
             );
             if cues_for_language.is_empty() {
                 continue;
@@ -512,6 +522,45 @@ encoder = { codec = "h264", quality = 70 }
         let text = std::fs::read_to_string(dir.join("program.srt")).unwrap();
         assert!(text.contains("00:00:00,000 --> 00:00:01,000\nHello"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn program_delay_shifts_program_sidecar_and_artifacts_but_not_iso_sidecars() {
+        let dir =
+            std::env::temp_dir().join(format!("isocast-subtitle-delay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut setup = setup("en", true, false);
+        setup.stream = Some(
+            serde_json::from_value(serde_json::json!({
+                "service": "custom",
+                "server": "rtmp://localhost/live",
+                "delay_ms": 2000
+            }))
+            .unwrap(),
+        );
+        let cues = CueStore::new(crate::data::DataStore::new());
+        cues.publish(cue(1_000, 2_000, SubtitlesLanguage::English, "Hello"), 0);
+        let mut manifest = manifest("program.mov", 5.0, Vec::new());
+        let mut iso = manifest.files[0].clone();
+        iso.path = "mic.mov".into();
+        iso.source = "mic".into();
+        iso.kind = "iso".into();
+        manifest.files.push(iso);
+        let outputs = write_outputs(&dir, &manifest, &setup, &cues, 0).unwrap();
+        assert_eq!(outputs.sidecars.len(), 2);
+        let text = std::fs::read_to_string(dir.join("program.srt")).unwrap();
+        assert!(
+            text.contains("00:00:02,000 --> 00:00:03,000\nHello"),
+            "{text}"
+        );
+        let iso_text = std::fs::read_to_string(dir.join("mic.srt")).unwrap();
+        assert!(
+            iso_text.contains("00:00:00,000 --> 00:00:01,000\nHello"),
+            "{iso_text}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(setup.stream_delay_ms(), 2_000);
     }
 
     #[test]
@@ -792,8 +841,9 @@ pub fn write_speech_artifacts(
     let pipelines = artifact_pipelines(setup);
     let all_cues = cues.cues();
     let take_start_ms = (manifest.host_time_ns - engine_epoch_ns) / 1_000_000;
+    let program_delay_ms = u64::from(setup.stream_delay_ms());
     for file in &manifest.files {
-        if file.source != isocast_protocol::PROGRAM {
+        if file.source != isocast_protocol::PROGRAM && file.kind != "program" {
             continue;
         }
         let Some(duration) = file.duration_seconds else {
@@ -823,9 +873,12 @@ pub fn write_speech_artifacts(
             {
                 continue;
             }
-            let raw_start = (cue.start_ms as f64 - take_start_ms as f64) / 1000.0;
+            let raw_start = (cue.start_ms.saturating_add(program_delay_ms) as f64
+                - take_start_ms as f64)
+                / 1000.0;
             let cue_end = cue.speech_end_ms.unwrap_or(cue.end_ms);
-            let raw_end = (cue_end as f64 - take_start_ms as f64) / 1000.0;
+            let raw_end =
+                (cue_end.saturating_add(program_delay_ms) as f64 - take_start_ms as f64) / 1000.0;
             let start = map_pause(raw_start.max(0.0), &manifest.pauses);
             let end = map_pause(raw_end.max(0.0), &manifest.pauses);
             if end <= 0.0 || start >= duration {
@@ -866,15 +919,27 @@ pub fn write_speech_artifacts(
             .cues
             .sort_by_key(|cue| (cue.start_ms, cue.pipeline.clone()));
         for (index, clip) in clips.iter().enumerate() {
-            if !clips_overlap_take(clip, take_start_ms, duration, &manifest.pauses) {
+            if !clips_overlap_take(
+                clip,
+                take_start_ms,
+                duration,
+                &manifest.pauses,
+                program_delay_ms,
+            ) {
                 continue;
             }
             let start_seconds = map_pause(
-                ((clip.speech_start_ms as f64 - take_start_ms as f64) / 1000.0).max(0.0),
+                ((clip.speech_start_ms.saturating_add(program_delay_ms) as f64
+                    - take_start_ms as f64)
+                    / 1000.0)
+                    .max(0.0),
                 &manifest.pauses,
             );
             let end_seconds = map_pause(
-                ((clip.speech_end_ms as f64 - take_start_ms as f64) / 1000.0).max(0.0),
+                ((clip.speech_end_ms.saturating_add(program_delay_ms) as f64
+                    - take_start_ms as f64)
+                    / 1000.0)
+                    .max(0.0),
                 &manifest.pauses,
             );
             let start_ms = (start_seconds.min(duration) * 1000.0).round() as u64;
@@ -922,13 +987,18 @@ fn clips_overlap_take(
     take_start_ms: i64,
     duration: f64,
     pauses: &[Pause],
+    program_delay_ms: u64,
 ) -> bool {
     let start = map_pause(
-        ((clip.speech_start_ms as f64 - take_start_ms as f64) / 1000.0).max(0.0),
+        ((clip.speech_start_ms.saturating_add(program_delay_ms) as f64 - take_start_ms as f64)
+            / 1000.0)
+            .max(0.0),
         pauses,
     );
     let end = map_pause(
-        ((clip.speech_end_ms as f64 - take_start_ms as f64) / 1000.0).max(0.0),
+        ((clip.speech_end_ms.saturating_add(program_delay_ms) as f64 - take_start_ms as f64)
+            / 1000.0)
+            .max(0.0),
         pauses,
     );
     end > 0.0 && start < duration

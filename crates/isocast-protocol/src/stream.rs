@@ -40,6 +40,13 @@ pub struct StreamSettings {
     /// expect): 64, 96, 128, 160, 192, 256 or 320.
     #[serde(default = "default_audio_bitrate")]
     pub audio_bitrate_kbps: u32,
+    /// Pre-composition live delay in milliseconds (0 = off; up to 30000).
+    /// Delays the program's source video and audio before composition and
+    /// mix so published speech captions and synthesized dubbing can appear
+    /// at `speech_time + delay_ms`. This is program-wide, not a post-mix
+    /// transport delay.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub delay_ms: u32,
     /// The size sent, if not the canvas's: the encoder scales the program
     /// to it. Without it, a canvas larger than 1920×1080 (1080×1920
     /// upright) is scaled down to fit, as most services take 1080p at most.
@@ -156,6 +163,13 @@ impl StreamEncode {
 fn is_true(value: &bool) -> bool {
     *value
 }
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// The longest pre-composition stream delay accepted, in milliseconds.
+pub const MAX_STREAM_DELAY_MS: u32 = 30_000;
 
 fn default_video_bitrate() -> u32 {
     6000
@@ -600,6 +614,15 @@ impl StreamSettings {
                     "{} is not an AAC bitrate this encoder offers; use one of {}",
                     self.audio_bitrate_kbps,
                     options.join(", ")
+                ),
+            );
+        }
+        if self.delay_ms > MAX_STREAM_DELAY_MS {
+            issues.add(
+                "stream.delay_ms",
+                format!(
+                    "{} is outside 0 to {MAX_STREAM_DELAY_MS} milliseconds",
+                    self.delay_ms
                 ),
             );
         }
@@ -1169,6 +1192,37 @@ mod tests {
     }
 
     #[test]
+    fn stream_delay_defaults_off_validates_range_and_is_inherited() {
+        let mut stream: StreamSettings = serde_json::from_value(serde_json::json!({
+            "service": "twitch",
+            "delay_ms": 4000,
+            "destinations": [{ "id": "yt", "service": "youtube" }]
+        }))
+        .unwrap();
+        assert_eq!(stream.delay_ms, 4000);
+        let resolved = stream.resolve();
+        assert_eq!(resolved[0].settings.delay_ms, 4000);
+        assert_eq!(resolved[1].settings.delay_ms, 4000);
+        let mut issues = Issues::default();
+        stream.check(&mut issues);
+        assert!(issues.0.is_empty(), "{:?}", issues.0);
+        stream.delay_ms = MAX_STREAM_DELAY_MS + 1;
+        let mut issues = Issues::default();
+        stream.check(&mut issues);
+        assert!(issues.0.iter().any(|issue| issue.path == "stream.delay_ms"));
+        // Zero is the default and is omitted when serialized.
+        let plain: StreamSettings =
+            serde_json::from_value(serde_json::json!({ "service": "twitch" })).unwrap();
+        assert_eq!(plain.delay_ms, 0);
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("delay_ms")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn destinations_inherit_main_and_share_encodes() {
         let stream: StreamSettings = serde_json::from_value(serde_json::json!({
             "service": "twitch",
@@ -1237,6 +1291,7 @@ mod tests {
             rate_control: None,
             keyframe_interval_seconds: 2,
             audio_bitrate_kbps: 160,
+            delay_ms: 0,
             width: None,
             height: None,
             reconnect: Reconnect::default(),

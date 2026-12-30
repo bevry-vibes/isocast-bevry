@@ -92,7 +92,7 @@
         "description": "One canonical alignment record for a caption or dub event.",
         "properties": {
           "drift_ms": {
-            "description": "Presentation start minus speech start in milliseconds (positive is late).",
+            "description": "Actual presentation start minus the output's intended speech time in\nmilliseconds (positive is late; for `stream` the intended time is\n`speech_start_ms + stream delay`).",
             "format": "int64",
             "type": "integer"
           },
@@ -25897,6 +25897,13 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          },
+          "stream_delay_ms": {
+            "default": 0,
+            "description": "Program-wide pre-composition live delay in milliseconds (0 = off).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -25904,7 +25911,8 @@
           "preview_average_delay_ms",
           "preview_max_delay_ms",
           "dub_average_delay_ms",
-          "dub_max_delay_ms"
+          "dub_max_delay_ms",
+          "stream_delay_ms"
         ],
         "type": "object"
       },
@@ -27702,6 +27710,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "delay_ms": {
+            "description": "Pre-composition live delay in milliseconds (0 = off; up to 30000).\nDelays the program's source video and audio before composition and\nmix so published speech captions and synthesized dubbing can appear\nat `speech_time + delay_ms`. This is program-wide, not a post-mix\ntransport delay.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "destinations": {
             "description": "More places to stream the same program to at once, each with its\nown key, state and reconnects. A destination with the same encode\nsettings as another shares its encoder; one with its own\n`video_bitrate_kbps` or size gets an encoder of its own if this\nMac's encoders have room.",
             "items": {
@@ -27791,6 +27805,12 @@
           "audio_bitrate_kbps": {
             "default": 160,
             "description": "AAC audio bitrate in kb/s, held constant (silence too, as services\nexpect): 64, 96, 128, 160, 192, 256 or 320.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "delay_ms": {
+            "description": "Pre-composition live delay in milliseconds (0 = off; up to 30000).\nDelays the program's source video and audio before composition and\nmix so published speech captions and synthesized dubbing can appear\nat `speech_time + delay_ms`. This is program-wide, not a post-mix\ntransport delay.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"

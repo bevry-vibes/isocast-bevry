@@ -888,6 +888,8 @@ struct Inner<P: Platform> {
     speech: Arc<crate::speech::SpeechRuntime>,
     /// Scheduled native dub audio tracks.
     dub: Arc<crate::dub::DubBus>,
+    /// Program-wide pre-composition live delay in milliseconds.
+    program_delay_ms: AtomicU64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1307,6 +1309,14 @@ impl<P: Platform> CanvasOutput<P> {
 }
 
 impl<P: Platform> Inner<P> {
+    fn program_delay_ms(&self) -> u64 {
+        self.program_delay_ms.load(Ordering::SeqCst)
+    }
+
+    fn program_delay(&self) -> Duration {
+        Duration::from_millis(self.program_delay_ms())
+    }
+
     /// Note for the running recording, if any, that audio source `id`
     /// stopped at `at` (the end of its last audio) because of `reason`.
     fn audio_stopped(&self, id: &str, at: Time, reason: &str) {
@@ -1635,6 +1645,7 @@ impl<P: Platform> Engine<P> {
             speeds: Lock::new(HashMap::new()),
             speech,
             dub,
+            program_delay_ms: AtomicU64::new(0),
         });
         reconcile(&inner);
 
@@ -4647,6 +4658,46 @@ fn publish<P: Platform>(inner: &Arc<Inner<P>>, state: &mut State<P>) -> Option<C
         });
     }
 
+    let delay_ms = setup.stream_delay_ms();
+    inner
+        .program_delay_ms
+        .store(u64::from(delay_ms), Ordering::SeqCst);
+    inner
+        .speech
+        .cues()
+        .set_program_delay_ms(u64::from(delay_ms));
+    let retain_ns = if delay_ms > 0 {
+        i64::from(delay_ms.saturating_add(1_000)) * 1_000_000
+    } else {
+        0
+    };
+    for live in state.sources.values() {
+        if let Some(video) = &live.video {
+            video.slot.set_retain_ns(retain_ns);
+        }
+    }
+    for stinger in state.stingers.values() {
+        if let Some(video) = &stinger.opened.video {
+            video.slot.set_retain_ns(retain_ns);
+        }
+    }
+    let speech_sources: HashSet<String> = setup
+        .sources
+        .iter()
+        .filter(|source| matches!(&source.kind, SourceKind::Speech(_)))
+        .map(|source| source.id.clone())
+        .collect();
+    let delay_samples = i64::from(delay_ms) * i64::from(SAMPLE_RATE / 1_000);
+    inner
+        .main
+        .program_audio
+        .set_program_delay(delay_samples, speech_sources.clone());
+    for extra in inner.extras.iter() {
+        extra
+            .output
+            .program_audio
+            .set_program_delay(delay_samples, speech_sources.clone());
+    }
     let control = &inner.control;
     inner
         .main
@@ -5503,6 +5554,7 @@ fn run_program<P: Platform>(
         let n = next_n;
         next_n += 1;
         let tick = epoch.add_ticks(n, fps);
+        let content_limit = tick + frame / 2 - inner.program_delay();
         clock.sleep_until(platform, tick + frame);
         if stop.load(Ordering::SeqCst) || inner.stopping.load(Ordering::SeqCst) {
             break;
@@ -5689,7 +5741,7 @@ fn run_program<P: Platform>(
             match compositor.draw_program(
                 on_air.as_ref(),
                 tick,
-                tick + frame / 2,
+                content_limit,
                 DrawOutputs {
                     rgb: need_rgb,
                     ycbcr: need_ycbcr,
@@ -5834,7 +5886,7 @@ fn run_program<P: Platform>(
                 compositor.protect_inputs(false);
                 let staged = OnAir { scene, from: None };
                 if let Ok(Some((image, reused))) =
-                    compositor.draw(Feed::Preview, Some(&staged), tick, tick + frame / 2, true)
+                    compositor.draw(Feed::Preview, Some(&staged), tick, content_limit, true)
                 {
                     let slot = output.preview.clone();
                     let slot_rgb = output.preview_rgb.clone();

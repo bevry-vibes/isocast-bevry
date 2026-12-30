@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use isocast_protocol::api::{Method, StreamKeyParams, StreamKeyTarget};
 use isocast_protocol::stream::{
-    AUDIO_BITRATES, Destination, MAIN_DESTINATION, MAX_DESTINATIONS, RateControl,
-    StreamDestination, StreamService, StreamSettings, StreamState, StreamStatus,
+    AUDIO_BITRATES, Destination, MAIN_DESTINATION, MAX_DESTINATIONS, MAX_STREAM_DELAY_MS,
+    RateControl, StreamDestination, StreamService, StreamSettings, StreamState, StreamStatus,
     canvas_key_account, key_account,
 };
 use isocast_protocol::{CanvasId, Setup};
@@ -634,6 +634,17 @@ fn output(d: &Draft, stream: &StreamSettings) -> Group {
             }
         },
     );
+    let delay = number(
+        d,
+        Field("stream/delay", "stream/delay", "Stream delay"),
+        stream.delay_ms,
+        0..=MAX_STREAM_DELAY_MS,
+        |d, v| {
+            if let Some(stream) = stream_mut(d) {
+                stream.delay_ms = v;
+            }
+        },
+    );
     let size = resolution(d, false, stream.width, stream.height);
     let group = Group::new(
         "Output",
@@ -649,13 +660,19 @@ fn output(d: &Draft, stream: &StreamSettings) -> Group {
                 setting("Keyframe interval", units(keyframe, "s")),
             ),
             at("stream/size", bands(size)),
+            at(
+                "stream/delay",
+                setting("Stream delay (pre-composition)", units(delay, "ms")),
+            ),
         ],
     );
     let Some(canvas) = d.setup.canvas_of(d.broadcast.canvas) else {
         return group;
     };
     let (w, h) = stream.output_size((canvas.width, canvas.height));
-    group.hint(format!("Sends {w}×{h}, H.264 video and AAC audio."))
+    group.hint(format!(
+        "Sends {w}×{h}, H.264 video and AAC audio. A positive delay buffers source video/audio before composition so live captions and dubs align at speech time + delay; it is program-wide and uses memory for the delay window."
+    ))
 }
 fn dimensions(d: &mut Draft, extra: bool) -> Option<(&mut Option<u32>, &mut Option<u32>)> {
     if extra {

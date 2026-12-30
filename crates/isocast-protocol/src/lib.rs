@@ -2895,6 +2895,22 @@ impl Setup {
         }
     }
 
+    /// The program-wide pre-composition stream delay in milliseconds: the
+    /// longest `delay_ms` configured on any stream section, or 0.
+    pub fn stream_delay_ms(&self) -> u32 {
+        self.stream
+            .iter()
+            .chain(
+                self.extra_canvas_ids()
+                    .into_iter()
+                    .filter_map(|canvas| self.extra_canvas(canvas)?.stream.as_ref()),
+            )
+            .map(|stream| stream.delay_ms)
+            .max()
+            .unwrap_or(0)
+            .min(stream::MAX_STREAM_DELAY_MS)
+    }
+
     /// The stream section of canvas `canvas` (`[stream]`, `[vertical.stream]`
     /// or a `[[canvases]]` entry's `stream`), if it has one.
     pub fn stream_of(&self, canvas: CanvasId) -> Option<&stream::StreamSettings> {

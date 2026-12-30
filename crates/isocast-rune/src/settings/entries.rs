@@ -301,6 +301,19 @@ const ENTRIES: &[Entry] = &[
     ),
     on(
         Page::Stream,
+        "stream/delay",
+        "Stream delay (pre-composition)",
+        &[
+            "latency",
+            "buffer",
+            "subtitles",
+            "captions",
+            "dubbing",
+            "alignment",
+        ],
+    ),
+    on(
+        Page::Stream,
         "stream/remove",
         "Remove stream setup",
         &["turn off", "delete", "disable", "reset"],

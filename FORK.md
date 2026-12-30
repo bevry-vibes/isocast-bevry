@@ -46,7 +46,7 @@ The fork removes the Python sidecar and HTTP control panel entirely. Speech runs
 
 Add **Audio Subtitles & Dubbing** (`kind = "speech"`) to any audio source. One pipeline can publish subtitles, translate them, synthesize a dub into its own Audio Mixer track, and drive active-speaker effects. Add **Subtitles** (`kind = "subtitles"`) for a styled, auto-fitting on-screen caption textbox bound to that pipeline and language.
 
-Captions can be embedded as timed-text tracks in MOV/MP4/M4V recordings or written as `.srt` sidecars. The **Subtitles & Dubbing** dock shows streaming original-language captions, translated captions, and dub transcripts with per-line timing and delay indicators.
+Captions can be embedded as timed-text tracks in MOV/MP4/M4V recordings or written as `.srt` sidecars. Live streams and recordings default to clean program media (no live-late burned captions or mixed dub); `isocast project render-vod` produces aligned offline VOD exports with SRT/timed-text tracks and an alternate dub WAV, and workspaces can opt into aligned live captions/dub with `[stream] delay_ms` pre-composition delay. The **Subtitles & Dubbing** dock shows streaming original-language captions, translated captions, and dub transcripts with per-line timing and delay indicators.
 
 On the target M1 Mac mini (16 GB), live captions and Indonesian dubbing measured **under 3 seconds** with warm models; see [`docs/options-and-hardware.md`](docs/options-and-hardware.md) for the full measurement setup, limits, and unmeasured items.
 

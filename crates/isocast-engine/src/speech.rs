@@ -67,6 +67,11 @@ pub struct CueStore {
     wake: Condvar,
     stop: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// Program-wide pre-composition delay: caption data keys for the live
+    /// program become active this many milliseconds after their speech
+    /// timestamps, matching delayed source video/audio. Canonical cue times
+    /// and dock history are not shifted.
+    program_delay_ms: AtomicU64,
 }
 
 impl CueStore {
@@ -78,7 +83,22 @@ impl CueStore {
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             thread: Mutex::new(None),
+            program_delay_ms: AtomicU64::new(0),
         })
+    }
+
+    /// Set the program-wide pre-composition delay used to project caption
+    /// keys onto the live program timeline.
+    pub fn set_program_delay_ms(&self, delay_ms: u64) {
+        self.program_delay_ms.store(delay_ms, Ordering::SeqCst);
+        let now = self.now_ms();
+        let _ = self.refresh(now);
+        self.wake.notify_all();
+    }
+
+    /// The program-wide pre-composition delay in milliseconds.
+    pub fn program_delay_ms(&self) -> u64 {
+        self.program_delay_ms.load(Ordering::SeqCst)
     }
 
     /// Start a background ticker reading the current timeline position in
@@ -228,6 +248,7 @@ impl CueStore {
     /// Update the active cues for `now_ms` and write changed caption keys.
     /// Returns how long until the next cue boundary, capped at one tick.
     pub fn refresh(&self, now_ms: u64) -> Duration {
+        let delay_ms = self.program_delay_ms();
         let (updates, wait) = {
             let mut state = self.state.lock();
             state.now_ms = now_ms;
@@ -245,12 +266,17 @@ impl CueStore {
             for key in keys {
                 let active = state.cues.get(&key).and_then(|list| {
                     list.iter()
-                        .filter(|cue| cue.start_ms <= now_ms && now_ms < cue.end_ms)
+                        .filter(|cue| {
+                            let start = cue.start_ms.saturating_add(delay_ms);
+                            let end = cue.end_ms.saturating_add(delay_ms);
+                            start <= now_ms && now_ms < end
+                        })
                         .max_by_key(|cue| (cue.start_ms, cue.state == SubtitleCueState::Final))
                         .cloned()
                 });
                 if let Some(cue) = &active {
                     for boundary in [cue.start_ms, cue.end_ms] {
+                        let boundary = boundary.saturating_add(delay_ms);
                         if boundary > now_ms {
                             next_boundary =
                                 Some(next_boundary.map_or(boundary, |b| b.min(boundary)));
@@ -259,9 +285,10 @@ impl CueStore {
                 }
                 for list in state.cues.values() {
                     for cue in list {
-                        if cue.start_ms > now_ms {
+                        let boundary = cue.start_ms.saturating_add(delay_ms);
+                        if boundary > now_ms {
                             next_boundary =
-                                Some(next_boundary.map_or(cue.start_ms, |b| b.min(cue.start_ms)));
+                                Some(next_boundary.map_or(boundary, |b| b.min(boundary)));
                         }
                     }
                 }
@@ -508,6 +535,7 @@ impl CueStore {
                 .checked_div(dub_count.max(1) as u64)
                 .unwrap_or(0),
             dub_max_delay_ms: dub_max,
+            stream_delay_ms: self.program_delay_ms(),
             recent,
         }
     }
@@ -2254,8 +2282,14 @@ fn complete_dub(
     let track_id = crate::dub::dub_track_id(&config.source, &pipeline.pipeline);
     let live = pipeline.settings.live;
     let now = shared.cues.now_ms();
-    let (playback_ms, delay_ms, output) = if live {
-        let requested_ms = now.saturating_add(40);
+    let stream_delay_ms = shared.cues.program_delay_ms();
+    let (playback_ms, delay_ms, output, expected_start_ms) = if live {
+        let target_ms = job.start_ms.saturating_add(stream_delay_ms);
+        let requested_ms = if stream_delay_ms > 0 {
+            target_ms.max(now.saturating_add(40))
+        } else {
+            now.saturating_add(40)
+        };
         let start = shared
             .dub
             .schedule(&track_id, (requested_ms as i64) * 48, samples.clone());
@@ -2263,10 +2297,15 @@ fn complete_dub(
         (
             playback_ms,
             playback_ms.saturating_sub(job.start_ms),
-            "preview",
+            if stream_delay_ms > 0 {
+                "stream"
+            } else {
+                "preview"
+            },
+            target_ms,
         )
     } else {
-        (job.start_ms, 0, "vod")
+        (job.start_ms, 0, "vod", job.start_ms)
     };
     shared.record_dub(&DubRecord {
         source: &config.source,
@@ -2316,7 +2355,7 @@ fn complete_dub(
         published_ms: Some(now),
         presentation_start_ms: Some(playback_ms),
         presentation_end_ms: Some(playback_ms.saturating_add(audio_ms)),
-        drift_ms: playback_ms as i64 - job.start_ms as i64,
+        drift_ms: playback_ms as i64 - expected_start_ms as i64,
         output: output.into(),
         stage_ms,
     });
@@ -2336,6 +2375,7 @@ fn process_speech_job(
     let state = job.state;
     let duration = end_ms.saturating_sub(start_ms);
     let hold = speech_hold(state, duration);
+    let stream_delay_ms = shared.cues.program_delay_ms();
     let mut language_engines: Vec<(SpeechLanguage, SubtitlesAsr)> = Vec::new();
     for pipeline in &config.subtitles {
         let pair = (
@@ -2600,6 +2640,26 @@ fn process_speech_job(
                     output: "preview".into(),
                     stage_ms: stage,
                 });
+                if stream_delay_ms > 0 {
+                    let target_ms = start.saturating_add(stream_delay_ms);
+                    let presentation = now.max(target_ms);
+                    shared.cues.record_alignment(AlignmentRecord {
+                        source: config.source.clone(),
+                        pipeline: pipeline.pipeline.clone(),
+                        kind: "subtitle".into(),
+                        language: language.code().into(),
+                        speaker: cue_speaker,
+                        state: Some(state),
+                        speech_start_ms: start,
+                        speech_end_ms: job.end_ms,
+                        published_ms: Some(now),
+                        presentation_start_ms: Some(presentation),
+                        presentation_end_ms: Some(end.saturating_add(stream_delay_ms)),
+                        drift_ms: presentation as i64 - target_ms as i64,
+                        output: "stream".into(),
+                        stage_ms: stage,
+                    });
+                }
                 if let Some(target) = target_language(pipeline.settings.target_language)
                     && target != language
                 {
@@ -2645,6 +2705,26 @@ fn process_speech_job(
                             output: "preview".into(),
                             stage_ms: stage,
                         });
+                        if stream_delay_ms > 0 {
+                            let target_ms = start.saturating_add(stream_delay_ms);
+                            let presentation = now.max(target_ms);
+                            shared.cues.record_alignment(AlignmentRecord {
+                                source: config.source.clone(),
+                                pipeline: pipeline.pipeline.clone(),
+                                kind: "subtitle".into(),
+                                language: target.code().into(),
+                                speaker: cue_speaker,
+                                state: Some(state),
+                                speech_start_ms: start,
+                                speech_end_ms: job.end_ms,
+                                published_ms: Some(now),
+                                presentation_start_ms: Some(presentation),
+                                presentation_end_ms: Some(end.saturating_add(stream_delay_ms)),
+                                drift_ms: presentation as i64 - target_ms as i64,
+                                output: "stream".into(),
+                                stage_ms: stage,
+                            });
+                        }
                     }
                 }
             }
@@ -3250,6 +3330,26 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         assert_eq!(dub_speed(4_000, 2_000), DUB_MAX_SPEED);
         assert_eq!(dub_speed(600, 500), 1.0);
         assert_eq!(dub_speed(1_000, 500), DUB_MAX_SPEED);
+    }
+
+    #[test]
+    fn program_delay_projects_caption_keys_without_shifting_canonical_times() {
+        let data = DataStore::new();
+        let cues = CueStore::new(data.clone());
+        cues.set_program_delay_ms(1_500);
+        cues.publish(cue(1_000, 2_000, "Halo", SubtitleCueState::Final), 0);
+        cues.refresh(2_000);
+        assert!(cues.active("caption.mic.id").is_none());
+        cues.refresh(2_500);
+        assert_eq!(
+            cues.active("caption.mic.id").map(|cue| cue.text),
+            Some("Halo".into())
+        );
+        let dock = data.get("speech.dock.original").expect("dock lines");
+        assert_eq!(dock[0]["time_ms"], 1_000);
+        assert_eq!(dock[0]["start_ms"], 1_000);
+        cues.refresh(3_600);
+        assert!(cues.active("caption.mic.id").is_none());
     }
 
     #[test]

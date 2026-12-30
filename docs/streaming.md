@@ -127,7 +127,20 @@ mixer track. Twitch's VOD archive track (`leave_out_of_vod`)
 still works as described above, and the main program mix includes dub
 speech according to each speech source's dubbing output.
 
-By default live streams carry clean program video and audio: `subtitles` textbox sources have `burn_in = false` (they render nothing live; captions are in the dock, SRT/tx3g tracks and offline VOD exports), and `[sources.dubbing] live = false` archives synthesized dub clips for offline VOD instead of mixing late dub into program audio. `embed_stream_container` is retired and hidden in Rune: RTMP/FLV has no standard timed-text track, so it is ignored. Delaying the finished RTMP output (for example by 20 s) would delay speech, rendered captions and mixed dub together and cannot align them; true live alignment needs source audio/video delayed before composition/mix, which is not enabled here. A platform VOD generated from a stream inherits whatever the live stream emitted; use `isocast project render-vod` on the local recording for an aligned VOD upload. The live pipeline keeps under 3 s preview/dock latency (measured on M1 2026-12-26 installed build: final captions average 1.9 s and max 2.33 s, partial captions average 1.2 s). The revised 2026-12-31 plan in `.plans/1798211543046-isocast-speech-latency-and-stream-delay.md` records these decisions.
+By default live streams carry clean program video and audio: `subtitles` textbox sources have `burn_in = false` (they render nothing live; captions are in the dock, SRT/tx3g tracks and offline VOD exports), and `[sources.dubbing] live = false` archives synthesized dub clips for offline VOD instead of mixing late dub into program audio. `embed_stream_container` is retired and hidden in Rune: RTMP/FLV has no standard timed-text track, so it is ignored.
+
+### Pre-composition live stream delay
+
+For live streams that should carry burned-style captions or dubbed speech to the audience, set `[stream] delay_ms = 4000` (or up to `30000`; 0 disables it). This is **not** a delay of the finished RTMP output:
+
+- source video and audio are held for `delay_ms` before the program compositor and audio mixer consume them; the program starts with that pre-roll (blank/silent) while the delay fills;
+- caption data keys are projected by the same delay, so a `subtitles` source with `burn_in = true` renders speech at its delayed presentation time;
+- a dubbing source with `live = true` schedules each clip at `speech_start + delay_ms`, and the synthesized speech source bypasses the source delay, so the dub starts with the delayed source speech;
+- speech recognition, translation and telemetry remain live: the dock and `SpeechStatus.alignment` still report real processing latency, and alignment records add an `output = "stream"` drift measured against the delayed speech time. A cue or dub that publishes later than `delay_ms` cannot be backfilled and shows positive drift; the doctor warns when `delay_ms` is below the measured ~2.7 s worst case plus margin.
+
+The delay is program-wide: it applies to every canvas's stream in the setup, and recordings capture the same delayed program with SRT/tx3g/speech-artifact timestamps shifted by `delay_ms`. `stream.delay_ms` retains source video frames for the delay window in memory (roughly `width × height × 4 × fps × delay_ms` per video source, plus the audio queue), so choose the smallest budget that covers measured worst-case latency plus margin. Changing `stream.delay_ms` takes effect when the setup applies; set it before going live. With `delay_ms = 0`, live captions and dubs stay preview/offline-only rather than audience-aligned.
+
+A platform VOD generated from a live stream inherits the live stream: it is aligned only if the live stream itself used a sufficient `stream.delay_ms` with the desired live outputs enabled; Isocast cannot repair a platform VOD retroactively. For a direct upload, use `isocast project render-vod` on the local recording. The live speech pipeline keeps under 3 s dock/preview processing latency (measured on M1 2026-12-26 installed build: final captions average 1.9 s and max 2.33 s, partial captions average 1.2 s).
 
 ## Several destinations at once
 

@@ -136,15 +136,25 @@ the recorded program to an offline VOD export, embeds/re-writes timed-text
 tracks and SRT sidecars at the original speech times, and writes
 `<stem>.vod.dub.wav` with clips placed at their speech starts.
 
-Opting into `burn_in = true` or `dubbing.live = true` puts live-late captions
-or dub back into the live program (and therefore into its stream and
-recording); with the default M1 models those arrive about 2.2 s after the
-source speech. VOD alignment paths: (1) a direct upload rendered from the
-local recording with `isocast project render-vod` is fully alignable; (2) a
-platform VOD generated from a live stream inherits the live stream and cannot
-be repaired retroactively by Isocast; (3) a VOD prepared from the local
-recording after a stream is fully alignable through the same offline export.
-The revised 2026-12-31 plan in `.plans/1798211543046-isocast-speech-latency-and-stream-delay.md` records this matrix.
+Opting into `burn_in = true` or `dubbing.live = true` without a stream delay
+puts live-late captions or dub back into the live program (and therefore into
+its stream and recording); with the default M1 models those arrive about
+2.2 s after the source speech. Setting `[stream] delay_ms` buffers source
+video/audio before composition/mix so those live outputs appear at
+`speech_start + delay_ms`; the program recording then contains the same
+delayed aligned program, and its SRT, tx3g and speech artifacts shift the
+program's speech and dub times by that delay. Source ISO recordings stay
+undelayed, so their sidecars are not shifted.
+
+VOD alignment paths: (1) a direct upload rendered from the local recording
+with `isocast project render-vod` is fully alignable; (2) a platform VOD
+generated from a live stream inherits the live stream: it is aligned only if
+the live stream used `stream.delay_ms` with the desired live captions/dub and
+cannot be repaired retroactively by Isocast; (3) a VOD prepared from the
+local recording after a stream is fully alignable through the same offline
+export. The revised 2026-12-31 plan in
+`.plans/1798211543046-isocast-speech-latency-and-stream-delay.md` records this
+matrix.
 
 ## Quality
 

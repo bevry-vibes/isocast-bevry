@@ -137,6 +137,7 @@ Streaming the program (the canvas and the program mix) to a service over RTMP or
 | Field | Type | Description |
 |---|---|---|
 | `audio_bitrate_kbps` | integer | AAC audio bitrate in kb/s, held constant (silence too, as services expect): 64, 96, 128, 160, 192, 256 or 320. Default `160`. |
+| `delay_ms` | integer | Pre-composition live delay in milliseconds (0 = off; up to 30000). Delays the program's source video and audio before composition and mix so published speech captions and synthesized dubbing can appear at `speech_time + delay_ms`. This is program-wide, not a post-mix transport delay. |
 | `destinations` | list of [StreamDestination](#streamdestination) | More places to stream the same program to at once, each with its own key, state and reconnects. A destination with the same encode settings as another shares its encoder; one with its own `video_bitrate_kbps` or size gets an encoder of its own if this Mac's encoders have room. |
 | `enabled` | boolean | Whether `stream start` (without `only`) streams to this section's own service, the main destination (id `main`). Its encode settings stay the other destinations' defaults while it is off. |
 | `height` | integer (optional) | |

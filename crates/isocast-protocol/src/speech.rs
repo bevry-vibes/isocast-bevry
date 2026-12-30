@@ -67,7 +67,9 @@ pub struct AlignmentRecord {
     /// Intended presentation end on the session timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation_end_ms: Option<u64>,
-    /// Presentation start minus speech start in milliseconds (positive is late).
+    /// Actual presentation start minus the output's intended speech time in
+    /// milliseconds (positive is late; for `stream` the intended time is
+    /// `speech_start_ms + stream delay`).
     pub drift_ms: i64,
     /// Output class this record describes: `preview`, `recording`, `vod`,
     /// `stream`, or `platform_vod`.
@@ -95,6 +97,9 @@ pub struct SpeechAlignmentStatus {
     /// Maximum live dub scheduling delay in milliseconds.
     #[serde(default)]
     pub dub_max_delay_ms: u64,
+    /// Program-wide pre-composition live delay in milliseconds (0 = off).
+    #[serde(default)]
+    pub stream_delay_ms: u64,
     /// Most recent alignment records, newest last (bounded).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<AlignmentRecord>,

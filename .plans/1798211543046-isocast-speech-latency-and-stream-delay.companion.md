@@ -70,3 +70,37 @@ implement all worthwhile trials
 implement Isocast speech latency and stream delay (2026-12-25)
 
 use swarms of deepseek v4.1 flash if helpful
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d3c85ecafffeu7Xksw700y6BQx", "message": "msg_2c8f3df2b0015gmgZj2OF2jbMv", "time": "2026-12-30T21:55:56.100Z" }
+```
+
+move our forks changes into FORK.md and make the README.md the original upstream with just a single sentence at the top about FORK.md such that we don't get merge conflicts all the time
+
+push
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d3c85ecafffeu7Xksw700y6BQx", "message": "msg_2c8f5749b001TQTljylU0D2b5q", "time": "2026-12-30T21:57:39.444Z" }
+```
+
+> Known remaining gap
+
+how are aligned text/dub tracks meant to occur if there are no delay; the delay is still necessary regardless of burnin/external correct?
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d3c85ecafffeu7Xksw700y6BQx", "message": "msg_2c8f6dd7a001M17H3jxk5o9V4q", "time": "2026-12-30T21:59:11.988Z" }
+```
+
+fix the gap, use swarms if helpful

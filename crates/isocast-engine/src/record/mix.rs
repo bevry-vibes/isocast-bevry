@@ -836,6 +836,12 @@ pub(super) struct ProgramAudio<F> {
     /// `i64::MIN` before a mixer has started.
     mixed_until: AtomicI64,
     wake: Arc<MixWake>,
+    /// Pre-composition program delay in session samples (0 = off). Every
+    /// captured source input is queued for this long before it enters the
+    /// mix; synthesized speech sources already schedule on the delayed
+    /// program timeline and bypass this queue.
+    program_delay_samples: AtomicI64,
+    speech_sources: Mutex<HashSet<String>>,
 }
 
 impl<F> Default for ProgramAudio<F> {
@@ -857,7 +863,39 @@ impl<F> Default for ProgramAudio<F> {
             plans: Mutex::new(VecDeque::from([Arc::new(plan)])),
             mixed_until: AtomicI64::new(i64::MIN),
             wake,
+            program_delay_samples: AtomicI64::new(0),
+            speech_sources: Mutex::new(HashSet::new()),
         }
+    }
+}
+
+impl<F> ProgramAudio<F> {
+    /// Set the pre-composition program delay and the source ids whose audio
+    /// already schedules on the delayed program timeline (synthesized dub
+    /// sources), so they are not delayed twice.
+    pub(super) fn set_program_delay(&self, delay_samples: i64, speech_sources: HashSet<String>) {
+        self.program_delay_samples
+            .store(delay_samples.max(0), Ordering::SeqCst);
+        if let Ok(mut ids) = self.speech_sources.lock() {
+            *ids = speech_sources;
+        }
+        self.wake.notify();
+    }
+
+    fn program_delay_samples(&self) -> i64 {
+        self.program_delay_samples.load(Ordering::SeqCst)
+    }
+
+    fn program_delay(&self) -> Duration {
+        let samples = self.program_delay_samples().max(0) as u128;
+        Duration::from_nanos((samples * 1_000_000_000 / u128::from(SAMPLE_RATE)) as u64)
+    }
+
+    fn is_speech_source(&self, id: &str) -> bool {
+        self.speech_sources
+            .lock()
+            .map(|ids| ids.contains(id))
+            .unwrap_or(false)
     }
 }
 
@@ -1033,6 +1071,13 @@ const FADE_SAMPLES: usize = SAMPLE_RATE as usize / 200; // 5 ms
 
 /// One source feeding the mix: its audio as stereo frames from sample
 /// `start` of the session timeline.
+struct DelayedAudio {
+    samples: Arc<[f32]>,
+    /// Session sample the chunk enters the mixed timeline.
+    release_at: i64,
+    mic_cut: Option<i64>,
+}
+
 struct Input {
     /// None while playing the buffered tail of a disconnected reader.
     track: Option<usize>,
@@ -1050,6 +1095,9 @@ struct Input {
     start: i64,
     /// Its audio filters, run on its frames just before they are mixed.
     chain: AudioChain,
+    /// Captured audio waiting for the pre-composition program delay before
+    /// entering `frames` at its shifted session sample.
+    pending: VecDeque<DelayedAudio>,
     /// Last observed `chain.latency()`, so off-thread plugin restarts that
     /// change latency reset `fed` even without a setup revision bump.
     last_latency: usize,
@@ -1082,6 +1130,7 @@ impl Input {
             off_air: false,
             scene_gain: Vec::new(),
             frames: VecDeque::new(),
+            pending: VecDeque::new(),
             start: 0,
             chain: AudioChain::new((channels as usize).clamp(1, 2)),
             last_latency: 0,
@@ -1560,6 +1609,7 @@ impl<F: Clone> Mixer<F> {
         }
         for mut input in old {
             input.track = None;
+            input.pending.clear();
             input
                 .frames
                 .truncate(edit.at.saturating_sub(input.start).max(0) as usize);
@@ -1569,6 +1619,56 @@ impl<F: Clone> Mixer<F> {
         }
         if let Some((_, revision)) = &mut self.filters {
             *revision = None; // New inputs also need the current filter definitions.
+        }
+    }
+
+    fn queue_packet(
+        input: &mut Input,
+        program: &Arc<ProgramAudio<F>>,
+        samples: Arc<[f32]>,
+        at: i64,
+        mic_cut: Option<i64>,
+        now: Time,
+    ) {
+        let delay = program.program_delay_samples();
+        if delay > 0 && !program.is_speech_source(&input.id) {
+            input.pending.push_back(DelayedAudio {
+                samples,
+                release_at: at.saturating_add(delay),
+                mic_cut,
+            });
+        } else {
+            input.push_raw(&samples, at, mic_cut);
+        }
+        input.last_seen = Some(now);
+    }
+
+    /// Move queued captured audio whose pre-composition delay has elapsed
+    /// into each input at its shifted session sample.
+    fn release_delayed(&mut self, epoch: Time, now: Time) {
+        let now_sample = now.ticks_since(epoch, SAMPLE_RATE);
+        let delay = self.program.program_delay_samples();
+        for input in &mut self.inputs {
+            if input.track.is_none() {
+                continue;
+            }
+            if delay <= 0 {
+                while let Some(chunk) = input.pending.pop_front() {
+                    input.push_raw(&chunk.samples, chunk.release_at, chunk.mic_cut);
+                    input.last_seen = Some(now);
+                }
+                continue;
+            }
+            while input
+                .pending
+                .front()
+                .is_some_and(|chunk| chunk.release_at <= now_sample)
+            {
+                if let Some(chunk) = input.pending.pop_front() {
+                    input.push_raw(&chunk.samples, chunk.release_at, chunk.mic_cut);
+                    input.last_seen = Some(now);
+                }
+            }
         }
     }
 
@@ -1716,6 +1816,7 @@ impl<F: Clone> Mixer<F> {
                 end.ticks_since(epoch, SAMPLE_RATE)
             };
             let before = platform.now();
+            self.release_delayed(epoch, before);
             if !pending.is_empty() {
                 deliver_pending(&mut pending, before, control);
             }
@@ -1728,7 +1829,8 @@ impl<F: Clone> Mixer<F> {
                 break;
             }
             let out_pts = epoch.add_ticks(out as u64, SAMPLE_RATE);
-            let stinger_active = self.program.stinger_active(out_pts);
+            let delay = self.program.program_delay();
+            let stinger_active = self.program.stinger_active(out_pts - delay);
             let idle = self.inputs.is_empty()
                 && pending.is_empty()
                 && outputs_empty
@@ -1815,10 +1917,17 @@ impl<F: Clone> Mixer<F> {
                     && pts.saturating_since(now) <= MAX_FUTURE_PTS
                     && let Some(input) = self.inputs.iter_mut().find(|i| i.track == Some(track))
                 {
-                    input.push_raw(&samples, pts.ticks_since(epoch, SAMPLE_RATE), mic_cut);
-                    input.last_seen = Some(now);
+                    Self::queue_packet(
+                        input,
+                        &self.program,
+                        samples,
+                        pts.ticks_since(epoch, SAMPLE_RATE),
+                        mic_cut,
+                        now,
+                    );
                 }
             }
+            self.release_delayed(epoch, now);
             let end = shared.end();
             let last = if end == Time::MAX {
                 i64::MAX
@@ -1832,7 +1941,7 @@ impl<F: Clone> Mixer<F> {
                 }
                 let target = ready_sample(now, last);
                 let out_pts = epoch.add_ticks(out as u64, SAMPLE_RATE);
-                if self.inputs.is_empty() && !self.program.stinger_active(out_pts) {
+                if self.inputs.is_empty() && !self.program.stinger_active(out_pts - delay) {
                     self.skip_to(epoch, &mut out, target, block);
                     continue;
                 }
@@ -1860,6 +1969,7 @@ impl<F: Clone> Mixer<F> {
                     target = target.min(from.ticks_since(epoch, SAMPLE_RATE).max(floor));
                 }
                 if let Some(began) = self.program.earliest_stinger_start() {
+                    let began = began + delay;
                     target = target.min(began.ticks_since(epoch, SAMPLE_RATE).max(floor));
                 }
                 self.skip_to(epoch, &mut out, target, block);
@@ -1911,7 +2021,10 @@ impl<F: Clone> Mixer<F> {
                                             now.saturating_since(seen) > MIX_DELAY
                                         }))
                             },
-                        ) && plan.stinger.lock().ready(pts, due, plan.cover.until())
+                        ) && plan
+                            .stinger
+                            .lock()
+                            .ready(pts - delay, due - delay, plan.cover.until())
                     };
                     if !ready {
                         break;
@@ -1962,11 +2075,12 @@ impl<F: Clone> Mixer<F> {
                 let (mut samples, mut vod) = self.mix_tracks(out, count, want_vod);
                 let not_before = plan.cover.until();
                 {
+                    let stinger_pts = pts - delay;
                     let mut stinger = plan.stinger.lock();
                     if let Some(vod) = &mut vod {
-                        stinger.mix_since(pts, vod, false, not_before);
+                        stinger.mix_since(stinger_pts, vod, false, not_before);
                     }
-                    stinger.mix_since(pts, &mut samples, consume, not_before);
+                    stinger.mix_since(stinger_pts, &mut samples, consume, not_before);
                 }
                 // Meter before clamping so clipping above 0 dBFS stays visible.
                 self.meter.add(&samples);
@@ -2046,6 +2160,7 @@ impl<F: Clone> Mixer<F> {
             }
             let now = platform.now();
             self.drain_monitor_packets(received.ok(), epoch, now);
+            self.release_delayed(epoch, now);
             self.law = control.pan_law();
             for input in &mut self.inputs {
                 if let Some(settings) = control.audio_settings(&input.id) {
@@ -2074,8 +2189,14 @@ impl<F: Clone> Mixer<F> {
                 && pts.saturating_since(now) <= MAX_FUTURE_PTS
                 && let Some(input) = self.inputs.iter_mut().find(|i| i.track == Some(track))
             {
-                input.push_raw(&samples, pts.ticks_since(epoch, SAMPLE_RATE), mic_cut);
-                input.last_seen = Some(now);
+                Self::queue_packet(
+                    input,
+                    &self.program,
+                    samples,
+                    pts.ticks_since(epoch, SAMPLE_RATE),
+                    mic_cut,
+                    now,
+                );
             }
         }
     }
@@ -2150,13 +2271,19 @@ impl<F: Clone> Mixer<F> {
             let pts = epoch.add_ticks(*out as u64, SAMPLE_RATE);
             let plan = self.program.at(pts);
             let not_before = plan.cover.until();
-            if now < due + MONITOR_DELAY && !plan.stinger.lock().ready(pts, due, not_before) {
+            let delay = self.program.program_delay();
+            if now < due + MONITOR_DELAY
+                && !plan
+                    .stinger
+                    .lock()
+                    .ready(pts - delay, due - delay, not_before)
+            {
                 return true;
             }
             let mut samples = self.mix(*out, block as usize);
             plan.stinger
                 .lock()
-                .mix_since(pts, &mut samples, false, not_before);
+                .mix_since(pts - delay, &mut samples, false, not_before);
             clamp_output(&mut samples);
             let packet = Packet::Audio {
                 cover,
@@ -2326,6 +2453,53 @@ mod tests {
             Arc::default(),
             Arc::default(),
         )
+    }
+
+    #[test]
+    fn pre_composition_delay_queues_captured_audio_but_not_scheduled_speech_sources() {
+        let epoch = Time::from_nanos(0);
+        let program = Arc::new(ProgramAudio::<()>::default());
+        program.set_program_delay(960, HashSet::from(["dub".to_string()]));
+        let (_, rx) = sync_channel(1);
+        let mut mix = Mixer::new(
+            vec![
+                ("mic".into(), 1, AudioSettings::default()),
+                ("dub".into(), 1, AudioSettings::default()),
+            ],
+            PanLaw::default(),
+            rx,
+            Arc::default(),
+            program,
+        );
+        let program = mix.program.clone();
+        let now = epoch;
+        Mixer::queue_packet(
+            &mut mix.inputs[0],
+            &program,
+            Arc::from([0.5; 960]),
+            0,
+            None,
+            now,
+        );
+        Mixer::queue_packet(
+            &mut mix.inputs[1],
+            &program,
+            Arc::from([0.25; 960]),
+            0,
+            None,
+            now,
+        );
+        assert_eq!(mix.inputs[0].pending.len(), 1);
+        assert!(
+            mix.inputs[1].pending.is_empty(),
+            "speech source is not delayed twice"
+        );
+        mix.release_delayed(epoch, epoch);
+        let first = mix.mix(0, 960);
+        assert!(first.iter().all(|sample| (*sample - 0.25).abs() < 1e-6));
+        mix.release_delayed(epoch, epoch + Duration::from_millis(20));
+        let second = mix.mix(960, 960);
+        assert!(second.iter().all(|sample| (*sample - 0.5).abs() < 1e-6));
     }
 
     #[test]
