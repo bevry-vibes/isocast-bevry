@@ -27,6 +27,28 @@ pub fn dub_track_id(source: &str, pipeline: &str) -> String {
     format!("dub:{source}:{pipeline}")
 }
 
+/// One synthesized dub clip retained for offline VOD export and alignment
+/// diagnostics. Times are on the session timeline in milliseconds; `samples`
+/// are 48 kHz mono PCM.
+#[derive(Debug, Clone)]
+pub struct DubClip {
+    pub track_id: String,
+    pub source: String,
+    pub pipeline: String,
+    pub target_language: String,
+    pub engine: String,
+    pub voice: String,
+    pub speech_start_ms: u64,
+    pub speech_end_ms: u64,
+    /// Actual live playback start when scheduled into the live dub bus;
+    /// absent when the clip is offline-only (the default).
+    pub playback_start_ms: Option<u64>,
+    pub audio_ms: u64,
+    pub synth_ms: u64,
+    pub samples: Vec<f32>,
+    pub text: String,
+}
+
 /// The native dub tracks a setup asks for, in stable order.
 pub fn dubbing_tracks(setup: &Setup) -> Vec<DubTrackSpec> {
     let mut out = Vec::new();
@@ -78,6 +100,7 @@ impl Default for TrackQueue {
 struct State {
     tracks: Vec<DubTrackSpec>,
     queues: HashMap<String, TrackQueue>,
+    archive: Vec<DubClip>,
     revision: u64,
 }
 
@@ -123,6 +146,7 @@ impl DubBus {
             state: Mutex::new(State {
                 tracks: Vec::new(),
                 queues: HashMap::new(),
+                archive: Vec::new(),
                 revision: 0,
             }),
         })
@@ -173,6 +197,28 @@ impl DubBus {
             Some(queue) => Arc::from(render_queue(queue, at, count)),
             None => Arc::from(vec![0.0f32; count * 2]),
         }
+    }
+
+    /// Retain a synthesized clip for offline VOD export and alignment
+    /// diagnostics. Bounded to the newest 512 clips so long sessions do not
+    /// grow without limit.
+    pub fn archive_clip(&self, clip: DubClip) {
+        let mut state = self.state.lock();
+        if state.archive.len() >= 512 {
+            let excess = state.archive.len() + 1 - 512;
+            state.archive.drain(..excess);
+        }
+        state.archive.push(clip);
+    }
+
+    /// All retained clips, oldest first.
+    pub fn clips(&self) -> Vec<DubClip> {
+        self.state.lock().archive.clone()
+    }
+
+    /// Drop retained clips, for example after a recording session ends.
+    pub fn clear_clips(&self) {
+        self.state.lock().archive.clear();
     }
 
     pub fn revision(&self) -> u64 {

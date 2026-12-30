@@ -54,6 +54,7 @@ pub mod trace;
 pub mod transition;
 pub mod tune;
 pub mod vision;
+pub mod vod;
 pub mod vst3;
 pub mod wasm;
 mod ycbcr;

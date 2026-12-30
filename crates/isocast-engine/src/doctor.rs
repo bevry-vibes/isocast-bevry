@@ -253,6 +253,62 @@ pub fn doctor_writing<P: Platform>(
             ));
         }
     }
+    // Speech alignment notes: live burned captions, live dub playback and
+    // streaming subtitle embedding are not audience-aligned.
+    let mut live_dub = 0usize;
+    let mut stream_embed = 0usize;
+    let mut burned = 0usize;
+    for source in &setup.sources {
+        match &source.kind {
+            SourceKind::Speech(speech) => {
+                if speech.dubbing.as_ref().is_some_and(|dubbing| dubbing.live) {
+                    live_dub += 1;
+                }
+                if speech
+                    .subtitles
+                    .as_ref()
+                    .is_some_and(|subtitles| subtitles.embed_stream_container)
+                {
+                    stream_embed += 1;
+                }
+            }
+            SourceKind::Subtitles(subtitles) if subtitles.burn_in => burned += 1,
+            _ => {}
+        }
+    }
+    if stream_embed > 0 {
+        checks.push(check(
+            "speech: streaming subtitles",
+            CheckStatus::Warning,
+            format!(
+                "{stream_embed} speech pipeline{} set embed_stream_container, which is ignored: RTMP/FLV has no standard timed-text track",
+                if stream_embed == 1 { "" } else { "s" }
+            ),
+            Some("enable embed_record_container or embed_file, or use the offline VOD export"),
+        ));
+    }
+    if live_dub > 0 {
+        checks.push(check(
+            "speech: live dubbing alignment",
+            CheckStatus::Warning,
+            format!(
+                "{live_dub} speech pipeline{} play dubs live: live dubs are queued at publication time and arrive after the source speech",
+                if live_dub == 1 { "" } else { "s" }
+            ),
+            Some("disable dubbing.live and use the offline VOD export (isocast project render-vod)"),
+        ));
+    }
+    if burned > 0 {
+        checks.push(check(
+            "speech: burned-in live subtitles",
+            CheckStatus::Warning,
+            format!(
+                "{burned} subtitle source{} set burn_in: live burned subtitles appear when recognized, not when the speech starts",
+                if burned == 1 { "" } else { "s" }
+            ),
+            Some("disable burn_in and use SRT/tx3g tracks or the offline VOD export"),
+        ));
+    }
     // Files in folders macOS guards: reading them waits for its prompt.
     let home = std::env::var("HOME").unwrap_or_default();
     let guarded = guarded_files(setup, &home);

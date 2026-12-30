@@ -338,10 +338,10 @@ app, verified by SHA-256 by isocast-speech's registry):
   https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4;
   simplified tokenizer from Earshot Apache-2.0,
   https://github.com/rjwittams/earshot)
-- Parakeet Ultra 4-bit ONNX encoder, decoder/joint model and vocabulary
-  (NVIDIA Parakeet TDT 0.6B v3 CC-BY-4.0,
-  https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3; 4-bit ONNX conversion
-  from Discourse STT, CC-BY-4.0 and Apache-2.0,
+- Parakeet Ultra 4-bit and Parakeet Redux 2-bit ONNX encoders,
+  decoder/joint models and vocabulary (NVIDIA Parakeet TDT 0.6B v3 CC-BY-4.0,
+  https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3; ONNX conversions from
+  Discourse STT, CC-BY-4.0 and Apache-2.0,
   https://huggingface.co/Discourse/Discourse-STT)
 - Echo-Air 4-bit GGUF, config, tokenizer and default voice (model weights
   webAI Non-Commercial License 1.0, https://huggingface.co/webAI-Official/Echo-Air;

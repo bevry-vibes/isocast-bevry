@@ -30,6 +30,7 @@ use isocast_protocol::manifest::SessionStatus;
 use isocast_protocol::nle::{
     NleApp, NleExported, NleFormat, NleTrack, TakeExportNleParams, take_length,
 };
+use isocast_protocol::speech::{TakeRenderVodParams, VodRendered};
 use isocast_protocol::{PROGRAM, counted};
 use serde_json::{Value, json};
 
@@ -1448,6 +1449,67 @@ fn take_manifest(path: &Path) -> Result<PathBuf, RpcError> {
 }
 
 impl Daemon {
+    /// See [`Method::TakeRenderVod`](isocast_protocol::api::Method::TakeRenderVod).
+    pub(crate) fn take_render_vod(
+        &self,
+        params: TakeRenderVodParams,
+    ) -> Result<VodRendered, RpcError> {
+        let TakeRenderVodParams {
+            take,
+            output,
+            dub_track,
+            subtitles,
+        } = params;
+        let manifest_path = take_manifest(&take)?;
+        if !manifest_path.is_absolute() {
+            return Err(invalid(format!(
+                "take: {:?} isn't an absolute path; give the take's manifest (`….session.json`)",
+                manifest_path.display().to_string()
+            )));
+        }
+        let manifest_path = self.checked_path(
+            "take",
+            &manifest_path.to_string_lossy(),
+            crate::roots::Access::Read,
+        )?;
+        let bytes = read_manifest(&manifest_path)?;
+        let manifest: SessionManifest = serde_json::from_slice(&bytes).map_err(|err| {
+            invalid(format!(
+                "take: {} isn't a take's manifest (`….session.json`): {err}",
+                manifest_path.display()
+            ))
+        })?;
+        if manifest.status == SessionStatus::Recording {
+            return Err(RpcError {
+                code: RpcError::WRONG_STATE,
+                message: format!(
+                    "take: {} is still being recorded; render it once it has finished",
+                    manifest_path.display()
+                ),
+            });
+        }
+        if let Some(path) = &output {
+            if !path.is_absolute() {
+                return Err(invalid(format!(
+                    "output: {:?} isn't an absolute path",
+                    path.display().to_string()
+                )));
+            }
+            let _ = self.checked_path(
+                "output",
+                &path.to_string_lossy(),
+                crate::roots::Access::Write,
+            )?;
+        }
+        isocast_engine::vod::render(&TakeRenderVodParams {
+            take: manifest_path,
+            output,
+            dub_track,
+            subtitles,
+        })
+        .map_err(|err| failed(format!("{err:#}")))
+    }
+
     /// See [`Method::TakeExportNle`](isocast_protocol::api::Method::TakeExportNle).
     pub(crate) fn take_export_nle(
         &self,

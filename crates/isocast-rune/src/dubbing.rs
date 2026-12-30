@@ -26,6 +26,7 @@ pub struct State {
     pub dub: Vec<Value>,
     pub subtitle_stats: Value,
     pub dubbing_stats: Value,
+    pub alignment: Vec<Value>,
     auto_scroll: [bool; PANE_COUNT],
     pending: bool,
     next: f64,
@@ -41,6 +42,7 @@ impl Default for State {
             dub: Vec::new(),
             subtitle_stats: json!({}),
             dubbing_stats: json!({}),
+            alignment: Vec::new(),
             auto_scroll: [true; PANE_COUNT],
             pending: false,
             next: 0.0,
@@ -81,6 +83,7 @@ impl State {
         self.dub.clear();
         self.subtitle_stats = json!({});
         self.dubbing_stats = json!({});
+        self.alignment.clear();
         self.pending = false;
         self.request = self.request.wrapping_add(1);
     }
@@ -104,16 +107,19 @@ impl State {
             .get("speech.dock.dubbing")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        let alignment = lines("speech.dock.alignment");
         let changed = original != self.original
             || translated != self.translated
             || dub != self.dub
             || subtitle_stats != self.subtitle_stats
-            || dubbing_stats != self.dubbing_stats;
+            || dubbing_stats != self.dubbing_stats
+            || alignment != self.alignment;
         self.original = original;
         self.translated = translated;
         self.dub = dub;
         self.subtitle_stats = subtitle_stats;
         self.dubbing_stats = dubbing_stats;
+        self.alignment = alignment;
         changed
     }
 }
@@ -450,6 +456,40 @@ pub fn dock(s: &App) -> El {
             dub_current,
             dub_average,
         ))
+        .child(alignment_footer(&s.dubbing.alignment))
+}
+
+fn alignment_footer(records: &[Value]) -> El {
+    let text = records
+        .last()
+        .map(|record| {
+            let kind = record["kind"].as_str().unwrap_or("event");
+            let output = record["output"].as_str().unwrap_or("preview");
+            let drift = record["drift_ms"].as_i64().unwrap_or(0);
+            let stage = &record["stage_ms"];
+            let mut detail = format!("{kind} · {output} · drift {drift:+} ms");
+            for (label, key) in [("asr", "asr_ms"), ("mt", "translate_ms"), ("tts", "tts_ms")] {
+                if let Some(ms) = stage[key].as_u64() {
+                    detail.push_str(&format!(" · {label} {ms} ms"));
+                }
+            }
+            detail
+        })
+        .unwrap_or_else(|| "No alignment events yet".into());
+    row()
+        .key("dubbing:alignment")
+        .w_full()
+        .h(24.)
+        .px(10.)
+        .center_y()
+        .gap(6.)
+        .fill(kit::header())
+        .border_sides([0., 1., 0., 0.], kit::line())
+        .help(
+            "Latest canonical speech alignment record: kind, output class, drift and stage timings",
+        )
+        .child(kit::muted("Alignment"))
+        .child(kit::mono(text).truncate())
 }
 
 #[cfg(test)]

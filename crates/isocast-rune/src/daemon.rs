@@ -581,6 +581,7 @@ fn takes_long(method: &Method) -> bool {
         | Method::MachineCalibrate
         | Method::BugReport(_)
         | Method::TakeExportNle(_)
+        | Method::TakeRenderVod(_)
         | Method::ChatRead(_)
         | Method::SpeechTranscribe(_)
         | Method::SpeechTranslate(_)

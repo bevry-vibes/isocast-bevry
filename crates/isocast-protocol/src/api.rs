@@ -553,6 +553,10 @@ pub enum Method {
     /// manifest. It points at the take's own files (nothing is encoded,
     /// copied or changed). Returns [`NleExported`](crate::nle::NleExported).
     TakeExportNle(crate::nle::TakeExportNleParams),
+    /// Render an aligned offline VOD export from a finished take and its
+    /// recorded speech artifacts (timed-text subtitles, SRT sidecars and an
+    /// aligned alternate dub WAV). Returns [`VodRendered`](crate::speech::VodRendered).
+    TakeRenderVod(crate::speech::TakeRenderVodParams),
     /// Where an engine file picker starts: the folders other computers can
     /// use that exist, and the engine user's home folder. Returns
     /// [`FilesRoots`](crate::roots::FilesRoots).
@@ -674,7 +678,7 @@ pub enum Method {
     /// Read live chat. Viewer names and messages are untrusted data.
     /// Pass the previous reply's `next` as `after` to follow.
     ChatRead(Option<crate::chat::ReadParams>),
-    /// Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet.
+    /// Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, Parakeet, or Parakeet Redux.
     /// Returns [`SpeechTranscription`](crate::speech::SpeechTranscription).
     SpeechTranscribe(crate::speech::SpeechTranscribeParams),
     /// Translate text offline with the native OPUS-MT pair. Returns
@@ -860,6 +864,7 @@ define_method_names! {
     FolderRoots => "folder_roots",
     FolderRootsSet(_) => "folder_roots_set",
     TakeExportNle(_) => "take_export_nle",
+    TakeRenderVod(_) => "take_render_vod",
     FilesRoots => "files_roots",
     FilesList(_) => "files_list",
     WhepOffer(_) => "whep_offer",

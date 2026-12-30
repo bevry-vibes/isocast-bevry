@@ -979,6 +979,11 @@ pub struct SubtitlesSource {
     /// absent shows the mixed microphone key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<u8>,
+    /// Whether to render live captions into program video. Off by default:
+    /// live burned subtitles are late and are dropped as a realtime goal;
+    /// use SRT/tx3g tracks or the offline VOD renderer instead.
+    #[serde(default)]
+    pub burn_in: bool,
     /// Styling fields, as on a text source.
     #[serde(flatten)]
     pub style: CaptionStyle,
@@ -990,6 +995,7 @@ impl Default for SubtitlesSource {
             source: String::new(),
             language: crate::SubtitlesLanguage::English,
             speaker: None,
+            burn_in: false,
             style: CaptionStyle::default(),
         }
     }
@@ -1012,9 +1018,15 @@ impl SubtitlesSource {
     }
 
     /// The text-source settings the renderer uses, bound to this
-    /// pipeline's derived caption data key.
+    /// pipeline's derived caption data key. Live burn-in is off by default:
+    /// without `burn_in`, the source renders empty and captions stay in the
+    /// dock, SRT/tx3g tracks and offline VOD export.
     pub fn text_source(&self) -> TextSource {
-        self.style.as_text(None, Some(self.data_key()))
+        if self.burn_in {
+            self.style.as_text(None, Some(self.data_key()))
+        } else {
+            self.style.as_text(Some(String::new()), None)
+        }
     }
 }
 
@@ -1051,10 +1063,15 @@ pub struct SpeechSource {
     /// English ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano
     /// 4-bit ONNX, 14 languages including English and excluding Indonesian),
     /// `parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages
-    /// including English and excluding Indonesian), or `desert_ant` (Desert
-    /// Ant Voz through the installed desertant CLI).
+    /// including English and excluding Indonesian), `parakeet_redux` (smaller
+    /// 2-bit Parakeet Redux, same languages), or `desert_ant` (Desert Ant Voz
+    /// through the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: crate::SubtitlesAsr,
+    /// Live speech-activity detection: `energy` (default; fast RMS VAD) or
+    /// `silero` (Silero VAD v5, more robust in noise).
+    #[serde(default)]
+    pub vad: crate::SpeechVad,
     /// Translation engine: `opus` (default; local OPUS-MT) or
     /// `foundation` (Apple Foundation Models, macOS 26+ with Apple
     /// Intelligence, slower but cleaner).
@@ -1092,6 +1109,7 @@ impl Default for SpeechSource {
         Self {
             source: String::new(),
             asr_engine: crate::SubtitlesAsr::default(),
+            vad: crate::SpeechVad::default(),
             translator_backend: crate::SubtitlesTranslator::default(),
             source_language: crate::SpeechLanguage::default(),
             diarize: false,
@@ -1111,8 +1129,9 @@ pub struct SubtitlesOptions {
     /// translator backend.
     #[serde(default = "speech_subtitles_target")]
     pub target_language: crate::SubtitlesTargetLanguage,
-    /// Embed subtitle cues in the streaming container where the protocol or
-    /// stream supports a timed-text track.
+    /// Retired: RTMP/FLV has no standard timed-text track and this flag is
+    /// ignored. Kept for loading older setups; use recording tx3g/SRT or
+    /// offline VOD export instead.
     #[serde(default)]
     pub embed_stream_container: bool,
     /// Embed subtitle cues in the recording container where the protocol or
@@ -1161,6 +1180,11 @@ pub struct DubbingOptions {
     /// synthesizes every speaker on this dub track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<u8>,
+    /// Play synthesized dubs live in the program mix. Off by default: live
+    /// playback is queued at publication time and late, while the default
+    /// records aligned dub clips for offline VOD export.
+    #[serde(default)]
+    pub live: bool,
 }
 
 fn speech_dubbing_target() -> crate::SubtitlesLanguage {
@@ -1178,6 +1202,7 @@ impl Default for DubbingOptions {
             tts_engine: crate::DubbingTts::Arbo,
             voice: speech_dubbing_voice(),
             speaker: None,
+            live: false,
         }
     }
 }
@@ -1221,6 +1246,7 @@ impl SpeechSource {
             speaker_count: self.speaker_count,
             diarizer_threshold: self.diarizer_threshold,
             speaker: output.speaker,
+            live: output.live,
         })
     }
 }
@@ -1259,6 +1285,7 @@ impl Kind for SpeechSource {
                 | crate::SubtitlesAsr::Kirinki
                 | crate::SubtitlesAsr::Cohere
                 | crate::SubtitlesAsr::Parakeet
+                | crate::SubtitlesAsr::ParakeetRedux
         ) && self.source_language.language() == Some(crate::SubtitlesLanguage::Indonesian)
         {
             let (engine, detail) = match self.asr_engine {
@@ -1276,6 +1303,10 @@ impl Kind for SpeechSource {
                 ),
                 crate::SubtitlesAsr::Parakeet => (
                     "Parakeet Ultra",
+                    "covers 25 European languages and does not support Indonesian; choose English or another engine",
+                ),
+                crate::SubtitlesAsr::ParakeetRedux => (
+                    "Parakeet Redux",
                     "covers 25 European languages and does not support Indonesian; choose English or another engine",
                 ),
                 _ => unreachable!(),

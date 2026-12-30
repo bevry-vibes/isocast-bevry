@@ -11,6 +11,9 @@ pub fn summary(field: &str, value: &str) -> Option<String> {
         ("asr_engine", "trelis") => {
             "Maker: Trelis · License: proprietary streaming service · Cloud model, not bundled or open-weight · Slower model load and needs connectivity; not included in this build."
         }
+        ("vad", "silero") => {
+            "Silero VAD v5 · License: MIT (upstream model; tinyasr Apache-2.0 runtime) · Native pure-Rust ONNX runtime through the tinyasr crate, no ONNX Runtime library needed · ~2.2 MB cached model; measured 0.12 ms per 512-sample frame on M1 CPU, more robust than energy VAD in noise."
+        }
         ("asr_engine", "tiny_asr") => {
             "Maker: TinyASR · License: Apache-2.0 (Silero VAD MIT) · Runs locally and offline in-process via the native Rust tinyasr crate · English and Indonesian packs (about 35 MB each); measured 46-74x realtime on M1, accuracy below Whisper on Indonesian/shared-mic fixtures."
         }
@@ -25,6 +28,9 @@ pub fn summary(field: &str, value: &str) -> Option<String> {
         }
         ("asr_engine", "parakeet") => {
             "Maker: NVIDIA Parakeet Ultra via Discourse's 4-bit ONNX conversion · License: CC-BY-4.0 · Runs locally and offline in-process via ONNX Runtime · 25 European languages including English, no Indonesian; measured on M1 at 14.46 s shared-mic audio in 1.24 s Python CPU trial (about 11x realtime)."
+        }
+        ("asr_engine", "parakeet_redux") => {
+            "Maker: NVIDIA Parakeet Redux via Discourse's 2-bit ONNX conversion · License: CC-BY-4.0 · Runs locally and offline in-process via ONNX Runtime · smaller/faster 25 European languages including English, no Indonesian; measured on M1 at 14.46 s shared-mic audio in 0.94 s Python CPU trial."
         }
         ("asr_engine", "desert_ant") => {
             "Maker: Desert Ant · License: open-weight via the installed desertant model · Runs locally and offline through the desertant CLI after a model pull · 25 languages with auto-detect; slower CLI calls, performance unmeasured."

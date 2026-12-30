@@ -19,6 +19,87 @@ pub enum SubtitleCueState {
     Final,
 }
 
+/// Measured processing stages for one caption or dub event, in milliseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CueStageTimings {
+    /// Speech recognition duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asr_ms: Option<u64>,
+    /// Machine translation duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate_ms: Option<u64>,
+    /// Speech synthesis duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tts_ms: Option<u64>,
+    /// Time from speech capture to publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_ms: Option<u64>,
+}
+
+/// One canonical alignment record for a caption or dub event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AlignmentRecord {
+    /// Underlying audio source id.
+    pub source: String,
+    /// Speech source/pipeline id.
+    pub pipeline: String,
+    /// Event kind: `subtitle` or `dub`.
+    pub kind: String,
+    /// Caption/dub language code when known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    /// Diarized speaker slot when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<u8>,
+    /// Caption state when this is a subtitle record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<SubtitleCueState>,
+    /// Speech start on the session timeline in milliseconds.
+    pub speech_start_ms: u64,
+    /// Speech end on the session timeline in milliseconds.
+    pub speech_end_ms: u64,
+    /// When the event was published/available, in session milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_ms: Option<u64>,
+    /// Intended presentation start on the session timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_start_ms: Option<u64>,
+    /// Intended presentation end on the session timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_end_ms: Option<u64>,
+    /// Presentation start minus speech start in milliseconds (positive is late).
+    pub drift_ms: i64,
+    /// Output class this record describes: `preview`, `recording`, `vod`,
+    /// `stream`, or `platform_vod`.
+    pub output: String,
+    /// Stage durations for this event.
+    #[serde(default)]
+    pub stage_ms: CueStageTimings,
+}
+
+/// Summary of recent alignment records for status, doctor and MCP.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpeechAlignmentStatus {
+    /// Total recorded events in this session.
+    #[serde(default)]
+    pub records: usize,
+    /// Average live preview/caption delay in milliseconds.
+    #[serde(default)]
+    pub preview_average_delay_ms: u64,
+    /// Maximum live preview/caption delay in milliseconds.
+    #[serde(default)]
+    pub preview_max_delay_ms: u64,
+    /// Average live dub scheduling delay in milliseconds.
+    #[serde(default)]
+    pub dub_average_delay_ms: u64,
+    /// Maximum live dub scheduling delay in milliseconds.
+    #[serde(default)]
+    pub dub_max_delay_ms: u64,
+    /// Most recent alignment records, newest last (bounded).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<AlignmentRecord>,
+}
+
 /// One timed caption cue for a speech source's subtitle pipeline in one language.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SubtitleCue {
@@ -54,6 +135,12 @@ pub struct SubtitleCue {
     /// original spoken-language cue.
     #[serde(default)]
     pub translated: bool,
+    /// When the cue was published on the session timeline, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_ms: Option<u64>,
+    /// Measured processing stages for this cue, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_ms: Option<CueStageTimings>,
 }
 
 impl SubtitleCue {
@@ -137,6 +224,9 @@ pub struct SpeechStatus {
     /// Non-fatal warnings, such as an optional platform voice not installed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Recent alignment/telemetry summary for live speech outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alignment: Option<SpeechAlignmentStatus>,
 }
 
 /// Parameters of `speech_transcribe`: a WAV file to recognize with Whisper.
@@ -151,7 +241,7 @@ pub struct SpeechTranscribeParams {
     /// Ask Whisper for an English translation of the speech.
     #[serde(default)]
     pub translate: bool,
-    /// ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`.
+    /// ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, `parakeet`, or `parakeet_redux`.
     #[serde(default = "speech_asr_engine")]
     pub engine: String,
 }
@@ -199,6 +289,53 @@ pub struct SpeechDiarizeParams {
     /// Cosine similarity threshold for an existing speaker slot (0..=1).
     #[serde(default = "speech_threshold")]
     pub threshold: f32,
+}
+
+/// Parameters of `take_render_vod`: render an aligned offline VOD export
+/// from a finished take and its recorded speech artifacts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TakeRenderVodParams {
+    /// Take folder or session manifest path.
+    pub take: std::path::PathBuf,
+    /// Output movie path; defaults to `<program stem>.vod.<extension>` beside
+    /// the recorded program file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<std::path::PathBuf>,
+    /// Write the aligned alternate dub WAV beside the output (default true).
+    #[serde(default = "default_true")]
+    pub dub_track: bool,
+    /// Embed timed-text subtitle tracks into the output movie when the
+    /// container supports them (default true). SRT sidecars are always
+    /// written for each caption language in the take's speech artifacts.
+    #[serde(default = "default_true")]
+    pub subtitles: bool,
+}
+
+/// Result of `take_render_vod`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VodRendered {
+    /// Rendered/copied program movie path.
+    pub output: std::path::PathBuf,
+    /// Subtitle languages embedded as timed-text tracks.
+    #[serde(default)]
+    pub subtitles: Vec<String>,
+    /// Aligned alternate dub WAV path, when clips were present and requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dub_audio: Option<std::path::PathBuf>,
+    /// Subtitle cues exported.
+    #[serde(default)]
+    pub cues: usize,
+    /// Dub clips placed.
+    #[serde(default)]
+    pub dub_clips: usize,
+    /// Non-fatal notes, such as a container that cannot carry timed text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn speech_language() -> String {
@@ -301,6 +438,8 @@ mod tests {
             state: SubtitleCueState::Final,
             delay_ms: 0,
             translated: false,
+            published_ms: None,
+            stage_ms: None,
         };
         assert_eq!(cue.data_key(), "caption.speech.id");
         assert!(!cue.active_at(99));
@@ -342,6 +481,7 @@ program = {{ enabled = false, encoder = {{ codec = "hevc" }} }}
             r##"
 source = "speech"
 language = "id"
+burn_in = true
 max_font_size = 42.0
 background = "#112233cc"
 "##
@@ -640,11 +780,17 @@ program = { enabled = false, encoder = { codec = "hevc" } }
             state: SubtitleCueState::Final,
             delay_ms: 0,
             translated: false,
+            published_ms: None,
+            stage_ms: None,
         };
         assert_eq!(cue.data_key(), "caption.speech.s2.en");
         let source: crate::SubtitlesSource =
             toml::from_str("source = \"speech\"\nlanguage = \"en\"\nspeaker = 2").unwrap();
         assert_eq!(source.data_key(), "caption.speech.s2.en");
+        assert!(source.text_source().data.is_none());
+        let source: crate::SubtitlesSource =
+            toml::from_str("source = \"speech\"\nlanguage = \"en\"\nspeaker = 2\nburn_in = true")
+                .unwrap();
         assert_eq!(
             source.text_source().data.as_deref(),
             Some("caption.speech.s2.en")

@@ -59,7 +59,7 @@ Make in-video subtitles (and dubbing) useful in real time, targeting less than 3
 
 ## Revision 2026-12-31: audience alignment, burned subtitles, and VOD classes
 
-Status: revised plan, not yet implemented. This revision keeps the prior plan's measurements and its <3 s local-pipeline latency target for preview/monitor use, but withdraws the conclusion that meeting <3 s is sufficient for audience-facing subtitle or dubbing alignment. It also answers the owner's 2026-12-31 questions about dropping burned-in subtitles and about streaming versus VOD alignment.
+Status: implemented 2026-12-31 (see Implementation notes below); pre-composition live stream delay remains future work and clean live streams are the default. This revision keeps the prior plan's measurements and its <3 s local-pipeline latency target for preview/monitor use, but withdraws the conclusion that meeting <3 s is sufficient for audience-facing subtitle or dubbing alignment. It also answers the owner's 2026-12-31 questions about dropping burned-in subtitles and about streaming versus VOD alignment.
 
 ### What the prior plans established, and what they left unresolved
 
@@ -86,12 +86,19 @@ Prior plans `1798084856735` (native speech), `1798157875182` (continuous subtitl
 
 ### Workstreams
 
-- [ ] A. Write the canonical timeline/alignment types and invariants; separate UI display hold from speech/VOD time; audit clock, PTS, pause, split, cover, and canvas mapping.
-- [ ] B. Make burned-in subtitle sources preview/offline-only by default; hide/remove `embed_stream_container` until supported; update Rune labels and screenshots.
-- [ ] C. Record clean program + cues + dub clips with source timestamps; add offline VOD render/export with subtitle tracks/burn-in option and aligned dub mix or alternate track.
-- [ ] D. Implement optional pre-composition stream delay D (if owner accepts live latency), with a latency-budget warning, direct-source A/V and cue/dub scheduling, and tests; otherwise enforce clean live stream with captions/dub excluded from the stream.
-- [ ] E. Document and test the VOD matrix (local upload, platform stream VOD, post-stream local VOD); do not claim retroactive repair of platform VODs.
-- [ ] F. Add alignment telemetry, doctor/MCP output, trace capture, automated drift tests, and updated measurements on the M1 target.
+- [x] A. Canonical cue/dub timing fields (`published_ms`, `speech_end_ms`, `CueStageTimings`), `AlignmentRecord` with capture/speech/published/presentation/drift/stage/output fields, `SpeechAlignmentStatus` in `SpeechStatus`; pause/split/cover/canvas mapping continues through `Cues`/`RecordingClock` and is covered by VOD/artifact tests.
+- [x] B. `SubtitlesSource.burn_in` defaults false (renders nothing live); `embed_stream_container` is retired and hidden in Rune; labels, docs and Rune tests updated.
+- [x] C. Clean program recording by default (`burn_in = false`, `DubbingOptions.live = false`); `<stem>.speech.json` + `<stem>.dub/*.wav` artifacts written on each take; `take_render_vod` / `isocast project render-vod` / MCP `render_take_vod` copy the program to an offline VOD, embed timed-text tracks and SRT sidecars at original speech times, and write an aligned alternate dub WAV. (Burned-in video re-encoding remains future work; timed-text tracks + SRT + alternate dub WAV are the offline VOD outputs.)
+- [x] D. Clean live stream enforced by default: no burned live subtitles and no live-mixed dub reach stream or recording unless explicitly opted in; pre-composition source/A-V delay D remains future work (documented).
+- [x] E. VOD matrix documented in docs/recording.md and docs/streaming.md: local upload render is aligned; platform VOD of a stream inherits the live stream and cannot be retroactively repaired; post-stream local recording render is aligned.
+- [x] F. Alignment records published to `speech.dock.alignment`, `SpeechStatus.alignment`, Rune dock footer and optional `ISOCAST_SPEECH_TRACE` JSONL; doctor warnings for embed_stream_container, live dubbing and live burn-in; unit/integration tests for cue/dub drift, pause-mapped artifacts, VOD export and Rune properties.
+
+### Implementation notes (2026-12-31)
+
+- Protocol: `SubtitleCue` gains `published_ms` and `stage_ms`; `CueStageTimings`, `AlignmentRecord`, `SpeechAlignmentStatus`, `TakeRenderVodParams`, `VodRendered`, `SpeechVad`, `DubbingOptions.live`, `SubtitlesSource.burn_in` added; `embed_stream_container` retained for old setups but ignored/hidden.
+- Engine: CueStore records alignment and publishes `speech.dock.alignment`; speech worker records ASR/MT/TTS stages and archives every synthesized dub clip in `DubBus`; live dub is only scheduled when `dubbing.live = true`; recordings write speech artifacts; `vod::render` handles offline export; doctor adds three alignment warnings.
+- Trials from the same review also landed: Silero VAD v5 opt-in live backend (`vad = "silero"`, pure Rust via tinyasr, no ONNX Runtime library) and Parakeet Redux (`asr_engine = "parakeet_redux"`, 2-bit ONNX); Cohere 2 (2B) was assessed as not worthwhile and background blur needed no code change.
+- Known gap: live pre-composition delay D is not implemented; live streams stay clean by default and aligned captions/dub are delivered via offline VOD or recording timed-text tracks.
 
 ### Acceptance criteria
 

@@ -719,7 +719,8 @@ pub struct Subtitles {
     /// English ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano
     /// 4-bit ONNX, 14 languages including English and excluding Indonesian),
     /// `parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages
-    /// including English and excluding Indonesian), or `desert_ant` (Desert Ant Voz through
+    /// including English and excluding Indonesian), `parakeet_redux` (smaller
+    /// 2-bit Parakeet Redux, same languages), or `desert_ant` (Desert Ant Voz through
     /// the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: SubtitlesAsr,
@@ -736,8 +737,8 @@ pub struct Subtitles {
     /// `none` to show only the original-language captions without a translator backend.
     #[serde(default = "subtitles_target_language")]
     pub target_language: SubtitlesTargetLanguage,
-    /// Embed subtitle cues in the streaming container where the protocol
-    /// or stream supports a timed-text track.
+    /// Retired: RTMP/FLV has no standard timed-text track and this flag is
+    /// ignored. Kept for loading older setups.
     #[serde(default)]
     pub embed_stream_container: bool,
     /// Embed subtitle cues in the recording container where the container
@@ -767,8 +768,8 @@ pub struct Subtitles {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Dubbing {
     /// Speech recognition engine: `whisper` (default), `trelis`, `tiny_asr`,
-    /// `peel`, `kirinki`, `cohere`, `parakeet`, or `desert_ant` (Desert Ant
-    /// Voz through the installed desertant CLI).
+    /// `peel`, `kirinki`, `cohere`, `parakeet`, `parakeet_redux`, or
+    /// `desert_ant` (Desert Ant Voz through the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: SubtitlesAsr,
     /// Translation engine: `opus` (default) or `foundation`.
@@ -807,6 +808,21 @@ pub struct Dubbing {
     /// absent synthesizes every speaker on this dub track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<u8>,
+    /// Play dubs live in the program mix (late unless a live delay is used).
+    #[serde(default)]
+    pub live: bool,
+}
+
+/// Live speech-activity detection backend for a speech source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechVad {
+    /// Energy/RMS VAD (default; no model required).
+    #[default]
+    Energy,
+    /// Silero VAD v5 through the cached `tinyasr-vad` ONNX model, run natively
+    /// in pure Rust; more robust in noisy rooms with slightly more compute.
+    Silero,
 }
 
 /// Speech synthesis engine for a speech source dubbing output.
@@ -845,6 +861,8 @@ pub enum SubtitlesAsr {
     Cohere,
     /// Parakeet Ultra 4-bit ONNX (25 European languages including English; no Indonesian).
     Parakeet,
+    /// Parakeet Redux 2-bit ONNX (25 European languages including English; smaller/faster cache than Ultra, no Indonesian).
+    ParakeetRedux,
     /// Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).
     DesertAnt,
 }
@@ -1017,6 +1035,7 @@ impl Default for Dubbing {
             speaker_count: 0,
             diarizer_threshold: default_diarizer_threshold(),
             speaker: None,
+            live: false,
         }
     }
 }

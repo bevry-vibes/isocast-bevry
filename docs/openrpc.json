@@ -88,6 +88,116 @@
         ],
         "type": "string"
       },
+      "AlignmentRecord": {
+        "description": "One canonical alignment record for a caption or dub event.",
+        "properties": {
+          "drift_ms": {
+            "description": "Presentation start minus speech start in milliseconds (positive is late).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "Event kind: `subtitle` or `dub`.",
+            "type": "string"
+          },
+          "language": {
+            "description": "Caption/dub language code when known.",
+            "type": "string"
+          },
+          "output": {
+            "description": "Output class this record describes: `preview`, `recording`, `vod`,\n`stream`, or `platform_vod`.",
+            "type": "string"
+          },
+          "pipeline": {
+            "description": "Speech source/pipeline id.",
+            "type": "string"
+          },
+          "presentation_end_ms": {
+            "description": "Intended presentation end on the session timeline.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "presentation_start_ms": {
+            "description": "Intended presentation start on the session timeline.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "published_ms": {
+            "description": "When the event was published/available, in session milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Underlying audio source id.",
+            "type": "string"
+          },
+          "speaker": {
+            "description": "Diarized speaker slot when known.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "speech_end_ms": {
+            "description": "Speech end on the session timeline in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "speech_start_ms": {
+            "description": "Speech start on the session timeline in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stage_ms": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CueStageTimings"
+              }
+            ],
+            "default": {},
+            "description": "Stage durations for this event."
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubtitleCueState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Caption state when this is a subtitle record."
+          }
+        },
+        "required": [
+          "source",
+          "pipeline",
+          "kind",
+          "speech_start_ms",
+          "speech_end_ms",
+          "drift_ms",
+          "output",
+          "stage_ms"
+        ],
+        "type": "object"
+      },
       "AnimateChanges": {
         "additionalProperties": false,
         "description": "Animates changes to an item's properties from their current on-screen\nvalues to the new ones (CSS's `transition`).",
@@ -5980,6 +6090,48 @@
         ],
         "type": "object"
       },
+      "CueStageTimings": {
+        "description": "Measured processing stages for one caption or dub event, in milliseconds.",
+        "properties": {
+          "asr_ms": {
+            "description": "Speech recognition duration.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "publish_ms": {
+            "description": "Time from speech capture to publication.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "translate_ms": {
+            "description": "Machine translation duration.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tts_ms": {
+            "description": "Speech synthesis duration.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "CueState": {
         "description": "What a waiting cue is waiting for.",
         "oneOf": [
@@ -6833,6 +6985,11 @@
       "DubbingOptions": {
         "description": "Dubbing output settings of an Audio Subtitles & Dubbing source.",
         "properties": {
+          "live": {
+            "default": false,
+            "description": "Play synthesized dubs live in the program mix. Off by default: live\nplayback is queued at publication time and late, while the default\nrecords aligned dub clips for offline VOD export.",
+            "type": "boolean"
+          },
           "speaker": {
             "description": "When diarizing, only synthesize this speaker slot (1-based); absent\nsynthesizes every speaker on this dub track.",
             "format": "uint8",
@@ -6872,6 +7029,11 @@
       "DubbingOptionsResult": {
         "description": "Dubbing output settings of an Audio Subtitles & Dubbing source.",
         "properties": {
+          "live": {
+            "default": false,
+            "description": "Play synthesized dubs live in the program mix. Off by default: live\nplayback is queued at publication time and late, while the default\nrecords aligned dub clips for offline VOD export.",
+            "type": "boolean"
+          },
           "speaker": {
             "description": "When diarizing, only synthesize this speaker slot (1-based); absent\nsynthesizes every speaker on this dub track.",
             "format": "uint8",
@@ -6909,7 +7071,8 @@
         "required": [
           "target_language",
           "tts_engine",
-          "voice"
+          "voice",
+          "live"
         ],
         "type": "object"
       },
@@ -25690,6 +25853,61 @@
         ],
         "type": "object"
       },
+      "SpeechAlignmentStatus": {
+        "description": "Summary of recent alignment records for status, doctor and MCP.",
+        "properties": {
+          "dub_average_delay_ms": {
+            "default": 0,
+            "description": "Average live dub scheduling delay in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dub_max_delay_ms": {
+            "default": 0,
+            "description": "Maximum live dub scheduling delay in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preview_average_delay_ms": {
+            "default": 0,
+            "description": "Average live preview/caption delay in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preview_max_delay_ms": {
+            "default": 0,
+            "description": "Maximum live preview/caption delay in milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recent": {
+            "description": "Most recent alignment records, newest last (bounded).",
+            "items": {
+              "$ref": "#/components/schemas/AlignmentRecord"
+            },
+            "type": "array"
+          },
+          "records": {
+            "default": 0,
+            "description": "Total recorded events in this session.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "preview_average_delay_ms",
+          "preview_max_delay_ms",
+          "dub_average_delay_ms",
+          "dub_max_delay_ms"
+        ],
+        "type": "object"
+      },
       "SpeechDiarization": {
         "description": "Result of `speech_diarize`.",
         "properties": {
@@ -25920,7 +26138,7 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano\n4-bit ONNX, 14 languages including English and excluding Indonesian),\n`parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages\nincluding English and excluding Indonesian), or `desert_ant` (Desert\nAnt Voz through the installed desertant CLI)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano\n4-bit ONNX, 14 languages including English and excluding Indonesian),\n`parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages\nincluding English and excluding Indonesian), `parakeet_redux` (smaller\n2-bit Parakeet Redux, same languages), or `desert_ant` (Desert Ant Voz\nthrough the installed desertant CLI)."
           },
           "diarize": {
             "default": false,
@@ -25984,6 +26202,15 @@
             ],
             "default": "opus",
             "description": "Translation engine: `opus` (default; local OPUS-MT) or\n`foundation` (Apple Foundation Models, macOS 26+ with Apple\nIntelligence, slower but cleaner)."
+          },
+          "vad": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpeechVad"
+              }
+            ],
+            "default": "energy",
+            "description": "Live speech-activity detection: `energy` (default; fast RMS VAD) or\n`silero` (Silero VAD v5, more robust in noise)."
           }
         },
         "required": [
@@ -26001,7 +26228,7 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano\n4-bit ONNX, 14 languages including English and excluding Indonesian),\n`parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages\nincluding English and excluding Indonesian), or `desert_ant` (Desert\nAnt Voz through the installed desertant CLI)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano\n4-bit ONNX, 14 languages including English and excluding Indonesian),\n`parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages\nincluding English and excluding Indonesian), `parakeet_redux` (smaller\n2-bit Parakeet Redux, same languages), or `desert_ant` (Desert Ant Voz\nthrough the installed desertant CLI)."
           },
           "diarize": {
             "default": false,
@@ -26065,11 +26292,21 @@
             ],
             "default": "opus",
             "description": "Translation engine: `opus` (default; local OPUS-MT) or\n`foundation` (Apple Foundation Models, macOS 26+ with Apple\nIntelligence, slower but cleaner)."
+          },
+          "vad": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpeechVad"
+              }
+            ],
+            "default": "energy",
+            "description": "Live speech-activity detection: `energy` (default; fast RMS VAD) or\n`silero` (Silero VAD v5, more robust in noise)."
           }
         },
         "required": [
           "source",
           "asr_engine",
+          "vad",
           "translator_backend",
           "source_language",
           "diarize",
@@ -26147,6 +26384,17 @@
       "SpeechStatus": {
         "description": "Overall native speech subsystem status, for status and UI reporting.",
         "properties": {
+          "alignment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpeechAlignmentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Recent alignment/telemetry summary for live speech outputs."
+          },
           "models": {
             "description": "Every known model and whether it is ready.",
             "items": {
@@ -26177,7 +26425,7 @@
         "properties": {
           "engine": {
             "default": "whisper",
-            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`.",
+            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, `parakeet`, or `parakeet_redux`.",
             "type": "string"
           },
           "language": {
@@ -26269,6 +26517,21 @@
           "to"
         ],
         "type": "object"
+      },
+      "SpeechVad": {
+        "description": "Live speech-activity detection backend for a speech source.",
+        "oneOf": [
+          {
+            "const": "energy",
+            "description": "Energy/RMS VAD (default; no model required).",
+            "type": "string"
+          },
+          {
+            "const": "silero",
+            "description": "Silero VAD v5 through the cached `tinyasr-vad` ONNX model, run natively\nin pure Rust; more robust in noisy rooms with slightly more compute.",
+            "type": "string"
+          }
+        ]
       },
       "SpeedTest": {
         "description": "What `speed_test` measured, or why it couldn't, and the stream bitrate\nit recommends either way.",
@@ -28272,6 +28535,21 @@
         ],
         "type": "object"
       },
+      "SubtitleCueState": {
+        "description": "Whether a cue is still being refined or is final.",
+        "oneOf": [
+          {
+            "const": "partial",
+            "description": "An interim caption while speech is still being recognized.",
+            "type": "string"
+          },
+          {
+            "const": "final",
+            "description": "A finished utterance. Later partials for the same utterance are stale.",
+            "type": "string"
+          }
+        ]
+      },
       "SubtitlesAsr": {
         "description": "Speech-to-text engine for a speech source.",
         "oneOf": [
@@ -28311,6 +28589,11 @@
             "type": "string"
           },
           {
+            "const": "parakeet_redux",
+            "description": "Parakeet Redux 2-bit ONNX (25 European languages including English; smaller/faster cache than Ultra, no Indonesian).",
+            "type": "string"
+          },
+          {
             "const": "desert_ant",
             "description": "Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).",
             "type": "string"
@@ -28340,7 +28623,7 @@
           },
           "embed_stream_container": {
             "default": false,
-            "description": "Embed subtitle cues in the streaming container where the protocol or\nstream supports a timed-text track.",
+            "description": "Retired: RTMP/FLV has no standard timed-text track and this flag is\nignored. Kept for loading older setups; use recording tx3g/SRT or\noffline VOD export instead.",
             "type": "boolean"
           },
           "target_language": {
@@ -28370,7 +28653,7 @@
           },
           "embed_stream_container": {
             "default": false,
-            "description": "Embed subtitle cues in the streaming container where the protocol or\nstream supports a timed-text track.",
+            "description": "Retired: RTMP/FLV has no standard timed-text track and this flag is\nignored. Kept for loading older setups; use recording tx3g/SRT or\noffline VOD export instead.",
             "type": "boolean"
           },
           "target_language": {
@@ -28412,6 +28695,11 @@
               }
             ],
             "description": "A colour behind the text box."
+          },
+          "burn_in": {
+            "default": false,
+            "description": "Whether to render live captions into program video. Off by default:\nlive burned subtitles are late and are dropped as a realtime goal;\nuse SRT/tx3g tracks or the offline VOD renderer instead.",
+            "type": "boolean"
           },
           "color": {
             "allOf": [
@@ -28540,6 +28828,11 @@
             ],
             "description": "A colour behind the text box."
           },
+          "burn_in": {
+            "default": false,
+            "description": "Whether to render live captions into program video. Off by default:\nlive burned subtitles are late and are dropped as a realtime goal;\nuse SRT/tx3g tracks or the offline VOD renderer instead.",
+            "type": "boolean"
+          },
           "color": {
             "allOf": [
               {
@@ -28646,6 +28939,7 @@
         "required": [
           "source",
           "language",
+          "burn_in",
           "font",
           "max_font_size",
           "weight",
@@ -28877,6 +29171,37 @@
         },
         "required": [
           "format",
+          "take"
+        ],
+        "type": "object"
+      },
+      "TakeRenderVodParams": {
+        "additionalProperties": false,
+        "description": "Parameters of `take_render_vod`: render an aligned offline VOD export\nfrom a finished take and its recorded speech artifacts.",
+        "properties": {
+          "dub_track": {
+            "default": true,
+            "description": "Write the aligned alternate dub WAV beside the output (default true).",
+            "type": "boolean"
+          },
+          "output": {
+            "description": "Output movie path; defaults to `<program stem>.vod.<extension>` beside\nthe recorded program file.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subtitles": {
+            "default": true,
+            "description": "Embed timed-text subtitle tracks into the output movie when the\ncontainer supports them (default true). SRT sidecars are always\nwritten for each caption language in the take's speech artifacts.",
+            "type": "boolean"
+          },
+          "take": {
+            "description": "Take folder or session manifest path.",
+            "type": "string"
+          }
+        },
+        "required": [
           "take"
         ],
         "type": "object"
@@ -31305,6 +31630,58 @@
           "enqueue_latency_us",
           "installable",
           "removable"
+        ],
+        "type": "object"
+      },
+      "VodRendered": {
+        "description": "Result of `take_render_vod`.",
+        "properties": {
+          "cues": {
+            "default": 0,
+            "description": "Subtitle cues exported.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dub_audio": {
+            "description": "Aligned alternate dub WAV path, when clips were present and requested.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dub_clips": {
+            "default": 0,
+            "description": "Dub clips placed.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output": {
+            "description": "Rendered/copied program movie path.",
+            "type": "string"
+          },
+          "subtitles": {
+            "default": [],
+            "description": "Subtitle languages embedded as timed-text tracks.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "description": "Non-fatal notes, such as a container that cannot carry timed text.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "output",
+          "subtitles",
+          "cues",
+          "dub_clips"
         ],
         "type": "object"
       },
@@ -37412,6 +37789,61 @@
       }
     },
     {
+      "description": "Render an aligned offline VOD export from a finished take and its\nrecorded speech artifacts (timed-text subtitles, SRT sidecars and an\naligned alternate dub WAV). Returns [`VodRendered`](crate::speech::VodRendered).",
+      "name": "take_render_vod",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Write the aligned alternate dub WAV beside the output (default true).",
+          "name": "dub_track",
+          "schema": {
+            "default": true,
+            "description": "Write the aligned alternate dub WAV beside the output (default true).",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Output movie path; defaults to `<program stem>.vod.<extension>` beside\nthe recorded program file.",
+          "name": "output",
+          "schema": {
+            "description": "Output movie path; defaults to `<program stem>.vod.<extension>` beside\nthe recorded program file.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Embed timed-text subtitle tracks into the output movie when the\ncontainer supports them (default true). SRT sidecars are always\nwritten for each caption language in the take's speech artifacts.",
+          "name": "subtitles",
+          "schema": {
+            "default": true,
+            "description": "Embed timed-text subtitle tracks into the output movie when the\ncontainer supports them (default true). SRT sidecars are always\nwritten for each caption language in the take's speech artifacts.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Take folder or session manifest path.",
+          "name": "take",
+          "required": true,
+          "schema": {
+            "description": "Take folder or session manifest path.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "VodRendered",
+        "schema": {
+          "$ref": "#/components/schemas/VodRendered"
+        }
+      },
+      "summary": "Render an aligned offline VOD export from a finished take and its recorded speech artifacts (timed-text subtitles, SRT sidecars and an aligned alternate dub WAV).",
+      "x-isocast-params": {
+        "$ref": "#/components/schemas/TakeRenderVodParams"
+      }
+    },
+    {
       "description": "Where an engine file picker starts: the folders other computers can\nuse that exist, and the engine user's home folder. Returns\n[`FilesRoots`](crate::roots::FilesRoots).",
       "name": "files_roots",
       "paramStructure": "by-name",
@@ -38281,16 +38713,16 @@
       }
     },
     {
-      "description": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet.\nReturns [`SpeechTranscription`](crate::speech::SpeechTranscription).",
+      "description": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, Parakeet, or Parakeet Redux.\nReturns [`SpeechTranscription`](crate::speech::SpeechTranscription).",
       "name": "speech_transcribe",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`.",
+          "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, `parakeet`, or `parakeet_redux`.",
           "name": "engine",
           "schema": {
             "default": "whisper",
-            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`.",
+            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, `parakeet`, or `parakeet_redux`.",
             "type": "string"
           }
         },
@@ -38328,7 +38760,7 @@
           "$ref": "#/components/schemas/SpeechTranscription"
         }
       },
-      "summary": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet.",
+      "summary": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, Parakeet, or Parakeet Redux.",
       "x-isocast-params": {
         "$ref": "#/components/schemas/SpeechTranscribeParams"
       }

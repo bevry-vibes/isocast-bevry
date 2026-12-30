@@ -97,6 +97,7 @@ To read public Twitch chat, run `isocast chat add twitch CHANNEL`, then
   - [`isocast project list`](#isocast-project-list)
   - [`isocast project rename`](#isocast-project-rename)
   - [`isocast project export-nle`](#isocast-project-export-nle)
+  - [`isocast project render-vod`](#isocast-project-render-vod)
 - [`isocast devices`](#isocast-devices)
 - [`isocast record`](#isocast-record)
 - [`isocast start`](#isocast-start)
@@ -1779,6 +1780,7 @@ Commands:
   list        List the recording projects (a folder per recording session), newest first, with their takes and files
   rename      Rename a project (by id): its folder becomes `<date> <time> <NAME>`. Refused while a recording writes into it; manifests keep finding its files
   export-nle  Write a take as a project another editor opens, pointing at the take's own files (nothing is encoded or copied): fcpxml (Final Cut Pro), xmeml (Premiere Pro; DaVinci Resolve with --app resolve) or otio (OpenTimelineIO). Every ISO source on its own track with the program on top (the one on), lined up from the take's manifest
+  render-vod  Render an audience-aligned offline VOD export from a finished take: copies the program movie, embeds timed-text subtitle tracks and SRT sidecars from the take's speech artifacts, and writes an aligned alternate dub WAV. Live broadcasts remain clean by default
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1835,6 +1837,25 @@ Options:
       --output <PATH>    Write exactly this file (ending in .fcpxml, .xml or .otio); one already there is replaced only if it is an earlier Isocast export, or with --replace
       --replace          With --output: replace whatever file is there
       --json             
+  -h, --help             Print help
+```
+
+## isocast project render-vod
+
+```text
+Render an audience-aligned offline VOD export from a finished take: copies the program movie, embeds timed-text subtitle tracks and SRT sidecars from the take's speech artifacts, and writes an aligned alternate dub WAV. Live broadcasts remain clean by default
+
+Usage: isocast project render-vod [OPTIONS] <TAKE>
+
+Arguments:
+  <TAKE>  The take: its manifest (`….session.json`), or a project folder holding one take
+
+Options:
+      --engine <ENGINE>  Engine to control: local, a paired name/id, or host[:port]. Also ISOCAST_ENGINE
+      --output <PATH>    Output movie path; defaults to <program stem>.vod.<extension> beside the recorded program
+      --no-dub-track     Do not write the aligned alternate dub WAV
+      --no-subtitles     Do not embed timed-text subtitle tracks or write SRT sidecars
+      --json             Print the rendered paths and counts as JSON
   -h, --help             Print help
 ```
 
@@ -3435,7 +3456,7 @@ Native speech operations (transcribe, translate, speak) using the in-process ope
 Usage: isocast speech [OPTIONS] <COMMAND>
 
 Commands:
-  transcribe  Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet
+  transcribe  Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel, Kirinki, Cohere, Parakeet, or Parakeet Redux
   translate   Translate text with the local OPUS-MT model (en/id directions)
   speak       Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS, Echo-Air, or ZONOS3-Mini
   diarize     Slice speech with VAD, cluster speakers with ECAPA embeddings, and transcribe each utterance with Whisper
@@ -3450,7 +3471,7 @@ Options:
 ## isocast speech transcribe
 
 ```text
-Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet
+Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel, Kirinki, Cohere, Parakeet, or Parakeet Redux
 
 Usage: isocast speech transcribe [OPTIONS] <INPUT>
 
@@ -3460,7 +3481,7 @@ Arguments:
 Options:
       --engine <ENGINE>          Engine to control: local, a paired name/id, or host[:port]. Also ISOCAST_ENGINE
       --language <LANGUAGE>      Spoken language code: en or id [default: en]
-      --asr-engine <ASR_ENGINE>  ASR engine: whisper, tiny_asr, peel, kirinki, cohere, or parakeet [default: whisper]
+      --asr-engine <ASR_ENGINE>  ASR engine: whisper, tiny_asr, peel, kirinki, cohere, parakeet, or parakeet_redux [default: whisper]
       --translate                Translate the transcript to English (Whisper translate)
       --json                     
   -h, --help                     Print help

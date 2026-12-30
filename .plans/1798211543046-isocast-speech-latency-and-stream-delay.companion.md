@@ -36,3 +36,37 @@ or is that all server-side and not client-side?
 for the subtitles, translation, and debugging - go through prior plans, and surface the needed timing alignment issues, and revise the plan for their resolution, including these options:
 1. dropping burned subtitles (in-video subtitles) if they are not possible to be realtime, like if that is a goal that is not realisable yet
 2. ensuring subtitle text and dubbing can be aligned for the audience; whether or not that is possible via streaming, or only via vod uploads, or only via vods of streamed uploads
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d3c85ecafffeu7Xksw700y6BQx", "message": "msg_2c86075ff001QcczBNqYL33CVc", "time": "2026-12-30T19:46:37.252Z" }
+```
+
+and what about the tech for background and subtitles in https://meta.discourse.org/t/live-discord-style-voice-and-video-rooms-now-bundled-with-discourse/411337
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d3c85ecafffeu7Xksw700y6BQx", "message": "msg_2c881f8b1001in0IzwDCknypIh", "time": "2026-12-30T19:51:31.477Z" }
+```
+
+try all reusable/reimplementable parts/ideas/value for both background snd subtitles
+
+---
+
+# prompt
+
+``` json
+{ "harness": "opencode", "session": "ses_d3c85ecafffeu7Xksw700y6BQx", "message": "msg_2c8c448f8001Av6w11KHeE2mbe", "time": "2026-12-30T21:03:57.351Z" }
+```
+
+implement all worthwhile trials
+
+implement Isocast speech latency and stream delay (2026-12-25)
+
+use swarms of deepseek v4.1 flash if helpful

@@ -10,13 +10,14 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use isocast_protocol::{
-    Dubbing, DubbingTts, Setup, SourceKind, SpeechLanguage, SpeechPipelineStatus, SpeechStatus,
+    AlignmentRecord, CueStageTimings, Dubbing, DubbingTts, Setup, SourceKind,
+    SpeechAlignmentStatus, SpeechLanguage, SpeechPipelineStatus, SpeechStatus, SpeechVad,
     SubtitleCue, SubtitleCueState, Subtitles, SubtitlesAsr, SubtitlesLanguage,
     SubtitlesTargetLanguage, SubtitlesTranslator,
 };
 use isocast_speech::{
     ArboTts, ArboVoice, CohereAsr, Direction, EcapaEmbedder, EnergyVad, KirinkiAsr, ModelRegistry,
-    OnlineDiarizer, OpusMt, ParakeetAsr, PeelAsr, TinyAsr, TinyLanguageId, Transcript,
+    OnlineDiarizer, OpusMt, ParakeetAsr, PeelAsr, SileroVad, TinyAsr, TinyLanguageId, Transcript,
     TranscriptSegment, VadConfig, VadEvent, WhisperAsr, clean_transcript, whisper_available,
 };
 use std::sync::Condvar;
@@ -50,6 +51,8 @@ struct State {
     speaker_generation: u64,
     /// Counts cue publishes and active-cue changes.
     revision: u64,
+    /// Recent canonical alignment records (captions and dubs).
+    alignment: VecDeque<AlignmentRecord>,
 }
 
 /// Timed subtitle cues and the live data keys derived from them.
@@ -397,6 +400,8 @@ impl CueStore {
                             "time_ms": cue.start_ms,
                             "start_ms": cue.start_ms,
                             "end_ms": cue.end_ms,
+                            "speech_end_ms": cue.speech_end_ms,
+                            "published_ms": cue.published_ms,
                             "delay_ms": cue.delay_ms,
                             "text": cue.text,
                             "state": cue.state,
@@ -425,6 +430,86 @@ impl CueStore {
         values.insert("speech.dock.translated".to_string(), lines(translated));
         values.insert("speech.dock.stats".to_string(), stats);
         let _ = self.data.set(values, None);
+    }
+
+    /// Record one canonical alignment event, publish it for the dock, and
+    /// append it to the optional trace file (`ISOCAST_SPEECH_TRACE`).
+    pub fn record_alignment(&self, record: AlignmentRecord) {
+        const MAX_ALIGNMENT: usize = 120;
+        let recent = {
+            let mut state = self.state.lock();
+            state.alignment.push_back(record.clone());
+            while state.alignment.len() > MAX_ALIGNMENT {
+                state.alignment.pop_front();
+            }
+            state.alignment.iter().cloned().collect::<Vec<_>>()
+        };
+        let mut values = BTreeMap::new();
+        values.insert(
+            "speech.dock.alignment".to_string(),
+            serde_json::to_value(&recent).unwrap_or(Value::Null),
+        );
+        let _ = self.data.set(values, None);
+        if let Some(path) = std::env::var_os("ISOCAST_SPEECH_TRACE")
+            && let Ok(line) = serde_json::to_string(&record)
+        {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(file, "{line}");
+            }
+        }
+    }
+
+    /// Summary of recent alignment records for status, doctor and MCP.
+    pub fn alignment_status(&self) -> SpeechAlignmentStatus {
+        let state = self.state.lock();
+        let records = state.alignment.len();
+        let mut preview_total = 0u64;
+        let mut preview_count = 0u64;
+        let mut preview_max = 0u64;
+        let mut dub_total = 0i64;
+        let mut dub_count = 0i64;
+        let mut dub_max = 0u64;
+        for record in &state.alignment {
+            if record.kind == "subtitle"
+                && record.output == "preview"
+                && record.state == Some(SubtitleCueState::Final)
+            {
+                let delay = record.drift_ms.max(0) as u64;
+                preview_total = preview_total.saturating_add(delay);
+                preview_count += 1;
+                preview_max = preview_max.max(delay);
+            } else if record.kind == "dub" && record.output == "preview" {
+                let delay = record.drift_ms.max(0);
+                dub_total += delay;
+                dub_count += 1;
+                dub_max = dub_max.max(delay.max(0) as u64);
+            }
+        }
+        let recent: Vec<AlignmentRecord> = state
+            .alignment
+            .iter()
+            .rev()
+            .take(30)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        SpeechAlignmentStatus {
+            records,
+            preview_average_delay_ms: preview_total.checked_div(preview_count).unwrap_or(0),
+            preview_max_delay_ms: preview_max,
+            dub_average_delay_ms: (dub_total.max(0) as u64)
+                .checked_div(dub_count.max(1) as u64)
+                .unwrap_or(0),
+            dub_max_delay_ms: dub_max,
+            recent,
+        }
     }
 
     /// Publish dubbing synthesis statistics and recent dub transcript lines.
@@ -503,6 +588,7 @@ struct DiarizationConfig {
 #[derive(Clone, PartialEq)]
 struct WorkerConfig {
     source: String,
+    vad: SpeechVad,
     subtitles: Vec<SubtitlePipeline>,
     dubbing: Vec<DubbingPipeline>,
     diarization: Option<DiarizationConfig>,
@@ -523,6 +609,7 @@ fn worker_configs(setup: &Setup) -> Vec<WorkerConfig> {
             .entry(speech.source.clone())
             .or_insert_with(|| WorkerConfig {
                 source: speech.source.clone(),
+                vad: speech.vad,
                 subtitles: Vec::new(),
                 dubbing: Vec::new(),
                 diarization: None,
@@ -611,6 +698,20 @@ fn parakeet_ready(registry: &ModelRegistry) -> bool {
     isocast_speech::parakeet::ready(registry)
 }
 
+fn parakeet_redux_ready(registry: &ModelRegistry) -> bool {
+    isocast_speech::parakeet::ready_redux(registry)
+}
+
+fn push_vad_status(registry: &ModelRegistry, vad: SpeechVad, models: &mut Vec<String>) {
+    if vad == SpeechVad::Silero {
+        if isocast_speech::vad::model_ready(registry) {
+            models.push("tinyasr-vad".to_string());
+        } else {
+            models.push("tinyasr-vad-missing".to_string());
+        }
+    }
+}
+
 #[derive(Default)]
 struct DubbingDock {
     clips: u64,
@@ -636,7 +737,9 @@ struct DubRecord<'a> {
     audio_ms: u64,
     delay_ms: u64,
     time_ms: u64,
+    speech_end_ms: u64,
     playback_ms: u64,
+    live: bool,
     text: &'a str,
 }
 
@@ -651,6 +754,7 @@ struct Shared {
     kirinki: Mutex<Option<Arc<KirinkiAsr>>>,
     cohere: Mutex<Option<Arc<CohereAsr>>>,
     parakeet: Mutex<Option<Arc<ParakeetAsr>>>,
+    parakeet_redux: Mutex<Option<Arc<ParakeetAsr>>>,
     zonos3: Mutex<Option<Arc<Mutex<isocast_speech::zonos3::Zonos3>>>>,
     translators: Mutex<HashMap<(String, String), Arc<OpusMt>>>,
     tts: Mutex<Option<(ArboVoice, Arc<Mutex<ArboTts>>)>>,
@@ -681,7 +785,10 @@ impl Shared {
             "voice": record.voice,
             "engine": record.engine,
             "time_ms": record.time_ms,
+            "speech_start_ms": record.time_ms,
+            "speech_end_ms": record.speech_end_ms,
             "playback_ms": record.playback_ms,
+            "live": record.live,
             "delay_ms": record.delay_ms,
             "audio_ms": record.audio_ms,
             "synthesis_ms": record.synth_ms,
@@ -801,6 +908,16 @@ impl Shared {
         Ok(loaded)
     }
 
+    fn parakeet_redux(&self) -> anyhow::Result<Arc<ParakeetAsr>> {
+        let mut guard = self.parakeet_redux.lock();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let loaded = Arc::new(ParakeetAsr::load_model(&self.registry, "parakeet-redux")?);
+        *guard = Some(loaded.clone());
+        Ok(loaded)
+    }
+
     fn zonos3(&self) -> anyhow::Result<Arc<Mutex<isocast_speech::zonos3::Zonos3>>> {
         let mut guard = self.zonos3.lock();
         if let Some(existing) = guard.as_ref() {
@@ -902,6 +1019,9 @@ impl Shared {
     /// Warm models and voices before the first speech job runs, so cold
     /// model loads do not add to the first caption or dub delay.
     fn warm(&self, config: &WorkerConfig) {
+        if config.vad == SpeechVad::Silero {
+            let _ = isocast_speech::vad::ensure_model(&self.registry);
+        }
         let mut engines: Vec<(SpeechLanguage, SubtitlesAsr)> = Vec::new();
         for pipeline in config
             .subtitles
@@ -945,6 +1065,8 @@ impl Shared {
                 let _ = self.cohere();
             } else if pair.1 == SubtitlesAsr::Parakeet {
                 let _ = self.parakeet();
+            } else if pair.1 == SubtitlesAsr::ParakeetRedux {
+                let _ = self.parakeet_redux();
             }
         }
         let targets = config
@@ -1106,6 +1228,7 @@ impl SpeechRuntime {
                 kirinki: Mutex::new(None),
                 cohere: Mutex::new(None),
                 parakeet: Mutex::new(None),
+                parakeet_redux: Mutex::new(None),
                 zonos3: Mutex::new(None),
                 translators: Mutex::new(HashMap::new()),
                 tts: Mutex::new(None),
@@ -1309,6 +1432,7 @@ impl SpeechRuntime {
                 let kirinki = pipeline.settings.asr_engine == SubtitlesAsr::Kirinki;
                 let cohere = pipeline.settings.asr_engine == SubtitlesAsr::Cohere;
                 let parakeet = pipeline.settings.asr_engine == SubtitlesAsr::Parakeet;
+                let parakeet_redux = pipeline.settings.asr_engine == SubtitlesAsr::ParakeetRedux;
                 let model_id = whisper_model_id(pipeline.settings.source_language);
                 let model = ModelRegistry::spec(model_id)
                     .map(|spec| self.shared.registry.status(spec))
@@ -1325,6 +1449,8 @@ impl SpeechRuntime {
                     cohere_ready(&self.shared.registry)
                 } else if parakeet {
                     parakeet_ready(&self.shared.registry)
+                } else if parakeet_redux {
+                    parakeet_redux_ready(&self.shared.registry)
                 } else {
                     model.as_ref().is_some_and(|m| m.installed)
                 };
@@ -1403,6 +1529,18 @@ impl SpeechRuntime {
                     } else {
                         "listening; using Parakeet Ultra".to_string()
                     }
+                } else if parakeet_redux && !installed {
+                    "waiting for Parakeet Redux models: not cached".to_string()
+                } else if parakeet_redux {
+                    if !running {
+                        "source audio is not running yet".to_string()
+                    } else if diarizes && !ecapa_ready {
+                        "listening; waiting for ECAPA speaker model".to_string()
+                    } else if diarizes {
+                        "listening; diarizing with Parakeet Redux".to_string()
+                    } else {
+                        "listening; using Parakeet Redux".to_string()
+                    }
                 } else if !whisper_available() {
                     "whisper.cpp is not linked in this build".to_string()
                 } else if !installed {
@@ -1459,6 +1597,12 @@ impl SpeechRuntime {
                     } else {
                         Vec::new()
                     }
+                } else if parakeet_redux {
+                    if installed {
+                        vec!["parakeet-redux".to_string()]
+                    } else {
+                        Vec::new()
+                    }
                 } else if installed {
                     vec![model_id.to_string()]
                 } else {
@@ -1467,6 +1611,7 @@ impl SpeechRuntime {
                 if diarizes && ecapa_ready {
                     models.push("ecapa-voxceleb".to_string());
                 }
+                push_vad_status(&self.shared.registry, config.vad, &mut models);
                 if let Some(target) = target_language(pipeline.settings.target_language)
                     && pipeline.settings.source_language.language() != Some(target)
                 {
@@ -1501,6 +1646,7 @@ impl SpeechRuntime {
                 let kirinki = pipeline.settings.asr_engine == SubtitlesAsr::Kirinki;
                 let cohere = pipeline.settings.asr_engine == SubtitlesAsr::Cohere;
                 let parakeet = pipeline.settings.asr_engine == SubtitlesAsr::Parakeet;
+                let parakeet_redux = pipeline.settings.asr_engine == SubtitlesAsr::ParakeetRedux;
                 let model_id = whisper_model_id(pipeline.settings.source_language);
                 let model = ModelRegistry::spec(model_id)
                     .map(|spec| self.shared.registry.status(spec))
@@ -1517,6 +1663,8 @@ impl SpeechRuntime {
                     cohere_ready(&self.shared.registry)
                 } else if parakeet {
                     parakeet_ready(&self.shared.registry)
+                } else if parakeet_redux {
+                    parakeet_redux_ready(&self.shared.registry)
                 } else {
                     model.as_ref().is_some_and(|m| m.installed)
                 };
@@ -1555,6 +1703,8 @@ impl SpeechRuntime {
                     "waiting for Cohere Transcribe models: not cached".to_string()
                 } else if parakeet && !installed {
                     "waiting for Parakeet Ultra models: not cached".to_string()
+                } else if parakeet_redux && !installed {
+                    "waiting for Parakeet Redux models: not cached".to_string()
                 } else if !installed {
                     format!("waiting for {}: not cached", model_id)
                 } else if !running {
@@ -1605,6 +1755,12 @@ impl SpeechRuntime {
                         "listening; diarizing and dubbing with Parakeet Ultra".to_string()
                     } else {
                         "listening; dubbing with Parakeet Ultra".to_string()
+                    }
+                } else if parakeet_redux {
+                    if diarizes {
+                        "listening; diarizing and dubbing with Parakeet Redux".to_string()
+                    } else {
+                        "listening; dubbing with Parakeet Redux".to_string()
                     }
                 } else if echo {
                     if diarizes {
@@ -1666,6 +1822,12 @@ impl SpeechRuntime {
                     } else {
                         Vec::new()
                     }
+                } else if parakeet_redux {
+                    if installed {
+                        vec!["parakeet-redux".to_string()]
+                    } else {
+                        Vec::new()
+                    }
                 } else if installed {
                     vec![model_id.to_string()]
                 } else {
@@ -1674,6 +1836,7 @@ impl SpeechRuntime {
                 if diarizes && ecapa_ready {
                     models.push("ecapa-voxceleb".to_string());
                 }
+                push_vad_status(&self.shared.registry, config.vad, &mut models);
                 if translation_ready
                     && let Some(prefix) = opus_prefix_for(pipeline.settings.source_language, target)
                 {
@@ -1719,6 +1882,7 @@ impl SpeechRuntime {
             models: self.shared.registry.statuses(),
             pipelines: self.statuses.lock().clone(),
             warnings: self.shared.warnings.lock().clone(),
+            alignment: Some(self.shared.cues.alignment_status()),
         }
     }
 
@@ -1961,7 +2125,37 @@ fn run_worker(shared: Arc<Shared>, config: WorkerConfig, feed: PcmFeed, stop: Ar
             })
             .ok()
     };
-    let mut vad = EnergyVad::new(crate::SAMPLE_RATE, VadConfig::live());
+    enum VadBackend {
+        Energy(Box<EnergyVad>),
+        Silero(Box<SileroVad>),
+    }
+    impl VadBackend {
+        fn push(&mut self, samples: &[f32], start_ms: u64) -> Vec<VadEvent> {
+            match self {
+                Self::Energy(vad) => vad.push(samples, start_ms),
+                Self::Silero(vad) => vad.push(samples, start_ms),
+            }
+        }
+    }
+    let mut vad = match config.vad {
+        SpeechVad::Energy => VadBackend::Energy(Box::new(EnergyVad::new(
+            crate::SAMPLE_RATE,
+            VadConfig::live(),
+        ))),
+        SpeechVad::Silero => match SileroVad::load(&shared.registry, VadConfig::live()) {
+            Ok(vad) => VadBackend::Silero(Box::new(vad)),
+            Err(err) => {
+                shared.warn(format!(
+                    "speech: {}: Silero VAD unavailable ({err:#}); using energy VAD",
+                    config.source
+                ));
+                VadBackend::Energy(Box::new(EnergyVad::new(
+                    crate::SAMPLE_RATE,
+                    VadConfig::live(),
+                )))
+            }
+        },
+    };
     let mut seq = 0u64;
     while !stop.load(Ordering::SeqCst) {
         let chunk = match feed_chunks(&feed).recv_timeout(Duration::from_millis(50)) {
@@ -2039,6 +2233,96 @@ fn resolve_spoken_language(requested: SpeechLanguage, detected: Option<&str>) ->
 }
 
 #[allow(clippy::too_many_arguments)]
+fn complete_dub(
+    shared: &Shared,
+    config: &WorkerConfig,
+    pipeline: &DubbingPipeline,
+    engine: &str,
+    target: SubtitlesLanguage,
+    voice: &str,
+    synth_ms: u64,
+    samples: Vec<f32>,
+    text: &str,
+    job: &SpeechJob,
+    asr_ms: Option<u64>,
+    translate_ms: Option<u64>,
+) {
+    if samples.is_empty() {
+        return;
+    }
+    let audio_ms = (samples.len() as u64 * 1000) / 48_000;
+    let track_id = crate::dub::dub_track_id(&config.source, &pipeline.pipeline);
+    let live = pipeline.settings.live;
+    let now = shared.cues.now_ms();
+    let (playback_ms, delay_ms, output) = if live {
+        let requested_ms = now.saturating_add(40);
+        let start = shared
+            .dub
+            .schedule(&track_id, (requested_ms as i64) * 48, samples.clone());
+        let playback_ms = (start.max(0) as u64) / 48;
+        (
+            playback_ms,
+            playback_ms.saturating_sub(job.start_ms),
+            "preview",
+        )
+    } else {
+        (job.start_ms, 0, "vod")
+    };
+    shared.record_dub(&DubRecord {
+        source: &config.source,
+        pipeline: &pipeline.pipeline,
+        engine,
+        target: target.code(),
+        voice,
+        synth_ms,
+        audio_ms,
+        delay_ms,
+        time_ms: job.start_ms,
+        speech_end_ms: job.end_ms,
+        playback_ms,
+        live,
+        text,
+    });
+    shared.dub.archive_clip(crate::dub::DubClip {
+        track_id,
+        source: config.source.clone(),
+        pipeline: pipeline.pipeline.clone(),
+        target_language: target.code().to_string(),
+        engine: engine.to_string(),
+        voice: voice.to_string(),
+        speech_start_ms: job.start_ms,
+        speech_end_ms: job.end_ms,
+        playback_start_ms: live.then_some(playback_ms),
+        audio_ms,
+        synth_ms,
+        samples,
+        text: text.to_string(),
+    });
+    let stage_ms = CueStageTimings {
+        asr_ms,
+        translate_ms,
+        tts_ms: Some(synth_ms),
+        publish_ms: Some(now.saturating_sub(job.start_ms)),
+    };
+    shared.cues.record_alignment(AlignmentRecord {
+        source: config.source.clone(),
+        pipeline: pipeline.pipeline.clone(),
+        kind: "dub".into(),
+        language: target.code().into(),
+        speaker: None,
+        state: None,
+        speech_start_ms: job.start_ms,
+        speech_end_ms: job.end_ms,
+        published_ms: Some(now),
+        presentation_start_ms: Some(playback_ms),
+        presentation_end_ms: Some(playback_ms.saturating_add(audio_ms)),
+        drift_ms: playback_ms as i64 - job.start_ms as i64,
+        output: output.into(),
+        stage_ms,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_speech_job(
     shared: &Shared,
     config: &WorkerConfig,
@@ -2074,8 +2358,10 @@ fn process_speech_job(
     // Try automatic detection first, so explicit pipelines with the same
     // engine can reuse its transcript instead of running ASR twice.
     language_engines.sort_by_key(|(language, _)| u8::from(*language != SpeechLanguage::Auto));
-    let mut translations: HashMap<(SubtitlesLanguage, SubtitlesLanguage), Option<String>> =
-        HashMap::new();
+    let mut translations: HashMap<
+        (SubtitlesLanguage, SubtitlesLanguage),
+        (Option<String>, Option<u64>),
+    > = HashMap::new();
     let mut done_languages: Vec<(SubtitlesAsr, SubtitlesLanguage)> = Vec::new();
     let mut utterance_speaker: Option<Option<u8>> = None;
     for (requested_language, engine) in language_engines {
@@ -2100,7 +2386,8 @@ fn process_speech_job(
         {
             continue;
         }
-        let transcript = match engine {
+        let asr_began = std::time::Instant::now();
+        let transcript_result = match engine {
             SubtitlesAsr::Whisper | SubtitlesAsr::Trelis => {
                 let code = requested_language.language().map_or("", |lang| lang.code());
                 shared
@@ -2142,9 +2429,21 @@ fn process_speech_job(
                     .parakeet()
                     .and_then(|asr| asr.transcribe(samples, None)),
             },
+            SubtitlesAsr::ParakeetRedux => match requested_language.language() {
+                Some(SubtitlesLanguage::Indonesian) => Err(anyhow::anyhow!(
+                    "Parakeet Redux covers 25 European languages and does not support Indonesian"
+                )),
+                Some(SubtitlesLanguage::English) => shared
+                    .parakeet_redux()
+                    .and_then(|asr| asr.transcribe(samples, Some("en"))),
+                None => shared
+                    .parakeet_redux()
+                    .and_then(|asr| asr.transcribe(samples, None)),
+            },
             SubtitlesAsr::DesertAnt => shared.desert_ant_transcribe(samples),
         };
-        let transcript = match transcript {
+        let asr_ms = asr_began.elapsed().as_millis() as u64;
+        let transcript = match transcript_result {
             Ok(transcript) => transcript,
             Err(err) => {
                 shared.warn(format!(
@@ -2178,43 +2477,47 @@ fn process_speech_job(
         } else {
             None
         };
-        let mut translate =
-            |source: SubtitlesLanguage, target: SubtitlesLanguage, text: &str| -> Option<String> {
-                if target == source {
-                    return Some(text.to_owned());
-                }
-                let key = (source, target);
-                if let Some(cached) = translations.get(&key) {
-                    return cached.clone();
-                }
-                let result = match shared.translate(source.code(), target.code(), text) {
-                    Ok(translated) => {
-                        let translated = clean_transcript(&translated);
-                        if translated.is_empty() {
-                            shared.warn(format!(
-                                "speech: {} translation {} -> {} returned empty text",
-                                config.source,
-                                source.code(),
-                                target.code()
-                            ));
-                            None
-                        } else {
-                            Some(translated)
-                        }
-                    }
-                    Err(err) => {
+        let mut translate = |source: SubtitlesLanguage,
+                             target: SubtitlesLanguage,
+                             text: &str|
+         -> (Option<String>, Option<u64>) {
+            if target == source {
+                return (Some(text.to_owned()), Some(0));
+            }
+            let key = (source, target);
+            if let Some(cached) = translations.get(&key) {
+                return cached.clone();
+            }
+            let began = std::time::Instant::now();
+            let result = match shared.translate(source.code(), target.code(), text) {
+                Ok(translated) => {
+                    let translated = clean_transcript(&translated);
+                    if translated.is_empty() {
                         shared.warn(format!(
-                            "speech: {} translation {} -> {}: {err:#}",
+                            "speech: {} translation {} -> {} returned empty text",
                             config.source,
                             source.code(),
                             target.code()
                         ));
                         None
+                    } else {
+                        Some(translated)
                     }
-                };
-                translations.insert(key, result.clone());
-                result
+                }
+                Err(err) => {
+                    shared.warn(format!(
+                        "speech: {} translation {} -> {}: {err:#}",
+                        config.source,
+                        source.code(),
+                        target.code()
+                    ));
+                    None
+                }
             };
+            let result = (result, Some(began.elapsed().as_millis() as u64));
+            translations.insert(key, result.clone());
+            result
+        };
         if state == SubtitleCueState::Final
             && let Some(slot) = speaker
         {
@@ -2259,30 +2562,58 @@ fn process_speech_job(
             for cue_speaker in cue_speakers {
                 let now = shared.cues.now_ms();
                 let (start, end) = job_window(job, hold, now);
-                shared.cues.publish(
-                    SubtitleCue {
-                        source: pipeline.pipeline.clone(),
-                        filter: "speech".into(),
-                        language,
-                        speaker: cue_speaker,
-                        start_ms: start,
-                        end_ms: end,
-                        speech_end_ms: Some(job.end_ms),
-                        text: text.clone(),
-                        state,
-                        delay_ms: now.saturating_sub(job.start_ms),
-                        translated: false,
-                    },
-                    now,
-                );
+                let stage = CueStageTimings {
+                    asr_ms: Some(asr_ms),
+                    translate_ms: None,
+                    tts_ms: None,
+                    publish_ms: Some(now.saturating_sub(job.start_ms)),
+                };
+                let cue = SubtitleCue {
+                    source: pipeline.pipeline.clone(),
+                    filter: "speech".into(),
+                    language,
+                    speaker: cue_speaker,
+                    start_ms: start,
+                    end_ms: end,
+                    speech_end_ms: Some(job.end_ms),
+                    text: text.clone(),
+                    state,
+                    delay_ms: now.saturating_sub(job.start_ms),
+                    translated: false,
+                    published_ms: Some(now),
+                    stage_ms: Some(stage),
+                };
+                shared.cues.publish(cue.clone(), now);
+                shared.cues.record_alignment(AlignmentRecord {
+                    source: config.source.clone(),
+                    pipeline: pipeline.pipeline.clone(),
+                    kind: "subtitle".into(),
+                    language: language.code().into(),
+                    speaker: cue_speaker,
+                    state: Some(state),
+                    speech_start_ms: start,
+                    speech_end_ms: job.end_ms,
+                    published_ms: Some(now),
+                    presentation_start_ms: Some(now),
+                    presentation_end_ms: Some(end),
+                    drift_ms: now as i64 - start as i64,
+                    output: "preview".into(),
+                    stage_ms: stage,
+                });
                 if let Some(target) = target_language(pipeline.settings.target_language)
                     && target != language
-                    && let Some(translated) = translate(language, target, &text)
                 {
-                    let now = shared.cues.now_ms();
-                    let (start, end) = job_window(job, hold, now);
-                    shared.cues.publish(
-                        SubtitleCue {
+                    let (translated, translate_ms) = translate(language, target, &text);
+                    if let Some(translated) = translated {
+                        let now = shared.cues.now_ms();
+                        let (start, end) = job_window(job, hold, now);
+                        let stage = CueStageTimings {
+                            asr_ms: Some(asr_ms),
+                            translate_ms,
+                            tts_ms: None,
+                            publish_ms: Some(now.saturating_sub(job.start_ms)),
+                        };
+                        let cue = SubtitleCue {
                             source: pipeline.pipeline.clone(),
                             filter: "speech".into(),
                             language: target,
@@ -2294,9 +2625,27 @@ fn process_speech_job(
                             state,
                             delay_ms: now.saturating_sub(job.start_ms),
                             translated: true,
-                        },
-                        now,
-                    );
+                            published_ms: Some(now),
+                            stage_ms: Some(stage),
+                        };
+                        shared.cues.publish(cue, now);
+                        shared.cues.record_alignment(AlignmentRecord {
+                            source: config.source.clone(),
+                            pipeline: pipeline.pipeline.clone(),
+                            kind: "subtitle".into(),
+                            language: target.code().into(),
+                            speaker: cue_speaker,
+                            state: Some(state),
+                            speech_start_ms: start,
+                            speech_end_ms: job.end_ms,
+                            published_ms: Some(now),
+                            presentation_start_ms: Some(now),
+                            presentation_end_ms: Some(end),
+                            drift_ms: now as i64 - start as i64,
+                            output: "preview".into(),
+                            stage_ms: stage,
+                        });
+                    }
                 }
             }
         }
@@ -2315,7 +2664,8 @@ fn process_speech_job(
                     continue;
                 }
                 let target = pipeline.settings.target_language;
-                let Some(dub_text) = translate(language, target, &text) else {
+                let (dub_text, translate_ms) = translate(language, target, &text);
+                let Some(dub_text) = dub_text else {
                     continue;
                 };
                 match pipeline.settings.tts_engine {
@@ -2354,33 +2704,20 @@ fn process_speech_job(
                                 }
                                 let synth_ms = began.elapsed().as_millis() as u64;
                                 match synthesized {
-                                    Ok(audio) if !audio.samples.is_empty() => {
-                                        let requested_ms = shared.cues.now_ms().saturating_add(40);
-                                        let audio_ms = (audio.samples.len() as u64 * 1000) / 48_000;
-                                        let start = shared.dub.schedule(
-                                            &crate::dub::dub_track_id(
-                                                &config.source,
-                                                &pipeline.pipeline,
-                                            ),
-                                            (requested_ms as i64) * 48,
-                                            audio.samples,
-                                        );
-                                        let playback_ms = (start.max(0) as u64) / 48;
-                                        let delay_ms = playback_ms.saturating_sub(job.start_ms);
-                                        shared.record_dub(&DubRecord {
-                                            source: &config.source,
-                                            pipeline: &pipeline.pipeline,
-                                            engine: "arbo",
-                                            target: target.code(),
-                                            voice: &pipeline.settings.voice,
-                                            synth_ms,
-                                            audio_ms,
-                                            delay_ms,
-                                            time_ms: job.start_ms,
-                                            playback_ms,
-                                            text: &dub_text,
-                                        });
-                                    }
+                                    Ok(audio) if !audio.samples.is_empty() => complete_dub(
+                                        shared,
+                                        config,
+                                        pipeline,
+                                        "arbo",
+                                        target,
+                                        &pipeline.settings.voice,
+                                        synth_ms,
+                                        audio.samples,
+                                        &dub_text,
+                                        job,
+                                        Some(asr_ms),
+                                        translate_ms,
+                                    ),
                                     Ok(_) => {}
                                     Err(err) => shared.warn(format!(
                                         "speech: {} ({}): synthesis failed: {err:#}",
@@ -2409,30 +2746,20 @@ fn process_speech_job(
                         let spoken = isocast_speech::say_voice(&dub_text, voice);
                         let synth_ms = began.elapsed().as_millis() as u64;
                         match spoken {
-                            Ok(samples) if !samples.is_empty() => {
-                                let requested_ms = shared.cues.now_ms().saturating_add(40);
-                                let audio_ms = samples.len() as u64 * 1000 / 48_000;
-                                let start = shared.dub.schedule(
-                                    &crate::dub::dub_track_id(&config.source, &pipeline.pipeline),
-                                    (requested_ms as i64) * 48,
-                                    samples,
-                                );
-                                let playback_ms = (start.max(0) as u64) / 48;
-                                let delay_ms = playback_ms.saturating_sub(job.start_ms);
-                                shared.record_dub(&DubRecord {
-                                    source: &config.source,
-                                    pipeline: &pipeline.pipeline,
-                                    engine: "say",
-                                    target: target.code(),
-                                    voice,
-                                    synth_ms,
-                                    audio_ms,
-                                    delay_ms,
-                                    time_ms: job.start_ms,
-                                    playback_ms,
-                                    text: &dub_text,
-                                });
-                            }
+                            Ok(samples) if !samples.is_empty() => complete_dub(
+                                shared,
+                                config,
+                                pipeline,
+                                "say",
+                                target,
+                                voice,
+                                synth_ms,
+                                samples,
+                                &dub_text,
+                                job,
+                                Some(asr_ms),
+                                translate_ms,
+                            ),
                             Ok(_) => {}
                             Err(err) => shared.warn(format!(
                                 "speech: {} ({}): macOS say voice {voice:?} failed: {err:#}",
@@ -2452,28 +2779,20 @@ fn process_speech_job(
                         {
                             Ok(audio) if !audio.samples.is_empty() => {
                                 let synth_ms = audio.elapsed_ms.round() as u64;
-                                let requested_ms = shared.cues.now_ms().saturating_add(40);
-                                let audio_ms = audio.samples.len() as u64 * 1000 / 48_000;
-                                let start = shared.dub.schedule(
-                                    &crate::dub::dub_track_id(&config.source, &pipeline.pipeline),
-                                    (requested_ms as i64) * 48,
-                                    audio.samples,
-                                );
-                                let playback_ms = (start.max(0) as u64) / 48;
-                                let delay_ms = playback_ms.saturating_sub(job.start_ms);
-                                shared.record_dub(&DubRecord {
-                                    source: &config.source,
-                                    pipeline: &pipeline.pipeline,
-                                    engine: "echo_air",
-                                    target: target.code(),
-                                    voice: "default",
+                                complete_dub(
+                                    shared,
+                                    config,
+                                    pipeline,
+                                    "echo_air",
+                                    target,
+                                    "default",
                                     synth_ms,
-                                    audio_ms,
-                                    delay_ms,
-                                    time_ms: job.start_ms,
-                                    playback_ms,
-                                    text: &dub_text,
-                                });
+                                    audio.samples,
+                                    &dub_text,
+                                    job,
+                                    Some(asr_ms),
+                                    translate_ms,
+                                );
                             }
                             Ok(_) => {}
                             Err(err) => shared.warn(format!(
@@ -2488,31 +2807,20 @@ fn process_speech_job(
                             match synthesized {
                                 Ok(audio) if !audio.samples.is_empty() => {
                                     let synth_ms = audio.elapsed_ms.round() as u64;
-                                    let requested_ms = shared.cues.now_ms().saturating_add(40);
-                                    let audio_ms = audio.samples.len() as u64 * 1000 / 48_000;
-                                    let start = shared.dub.schedule(
-                                        &crate::dub::dub_track_id(
-                                            &config.source,
-                                            &pipeline.pipeline,
-                                        ),
-                                        (requested_ms as i64) * 48,
-                                        audio.samples,
-                                    );
-                                    let playback_ms = (start.max(0) as u64) / 48;
-                                    let delay_ms = playback_ms.saturating_sub(job.start_ms);
-                                    shared.record_dub(&DubRecord {
-                                        source: &config.source,
-                                        pipeline: &pipeline.pipeline,
-                                        engine: "zonos3",
-                                        target: target.code(),
-                                        voice: "default",
+                                    complete_dub(
+                                        shared,
+                                        config,
+                                        pipeline,
+                                        "zonos3",
+                                        target,
+                                        "default",
                                         synth_ms,
-                                        audio_ms,
-                                        delay_ms,
-                                        time_ms: job.start_ms,
-                                        playback_ms,
-                                        text: &dub_text,
-                                    });
+                                        audio.samples,
+                                        &dub_text,
+                                        job,
+                                        Some(asr_ms),
+                                        translate_ms,
+                                    );
                                 }
                                 Ok(_) => {}
                                 Err(err) => shared.warn(format!(
@@ -2560,6 +2868,8 @@ mod tests {
             state,
             delay_ms: 0,
             translated: false,
+            published_ms: None,
+            stage_ms: None,
         }
     }
 
@@ -2951,5 +3261,62 @@ program = { enabled = false, encoder = { codec = "hevc" } }
         assert_eq!(wait, Duration::from_millis(10));
         let wait = cues.refresh(150);
         assert_eq!(wait, Duration::from_millis(20));
+    }
+
+    #[test]
+    fn alignment_records_summarize_preview_and_dub_drift() {
+        let data = DataStore::new();
+        let cues = CueStore::new(data.clone());
+        cues.record_alignment(AlignmentRecord {
+            source: "mic".into(),
+            pipeline: "speech".into(),
+            kind: "subtitle".into(),
+            language: "en".into(),
+            speaker: None,
+            state: Some(SubtitleCueState::Final),
+            speech_start_ms: 1_000,
+            speech_end_ms: 2_000,
+            published_ms: Some(1_400),
+            presentation_start_ms: Some(1_400),
+            presentation_end_ms: Some(4_000),
+            drift_ms: 400,
+            output: "preview".into(),
+            stage_ms: CueStageTimings {
+                asr_ms: Some(320),
+                translate_ms: Some(40),
+                tts_ms: None,
+                publish_ms: Some(100),
+            },
+        });
+        cues.record_alignment(AlignmentRecord {
+            source: "mic".into(),
+            pipeline: "speech".into(),
+            kind: "dub".into(),
+            language: "id".into(),
+            speaker: None,
+            state: None,
+            speech_start_ms: 1_000,
+            speech_end_ms: 2_000,
+            published_ms: Some(1_500),
+            presentation_start_ms: Some(1_600),
+            presentation_end_ms: Some(2_600),
+            drift_ms: 600,
+            output: "preview".into(),
+            stage_ms: CueStageTimings {
+                asr_ms: Some(320),
+                translate_ms: Some(40),
+                tts_ms: Some(80),
+                publish_ms: Some(160),
+            },
+        });
+        let status = cues.alignment_status();
+        assert_eq!(status.records, 2);
+        assert_eq!(status.preview_average_delay_ms, 400);
+        assert_eq!(status.preview_max_delay_ms, 400);
+        assert_eq!(status.dub_average_delay_ms, 600);
+        assert_eq!(status.dub_max_delay_ms, 600);
+        assert_eq!(status.recent.len(), 2);
+        let stored = data.get("speech.dock.alignment").expect("alignment key");
+        assert_eq!(stored.as_array().map(Vec::len), Some(2));
     }
 }

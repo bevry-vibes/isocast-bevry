@@ -13,6 +13,7 @@ use isocast_protocol::nle::{NleApp, NleExported, NleFormat, TakeExportNleParams}
 use isocast_protocol::project::{
     ListProjectsParams, Project, ProjectRenamed, Projects, RenameProjectParams,
 };
+use isocast_protocol::speech::{TakeRenderVodParams, VodRendered};
 
 use crate::client::Client;
 
@@ -63,6 +64,28 @@ pub enum ProjectCommand {
         /// With --output: replace whatever file is there.
         #[arg(long, requires = "output")]
         replace: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render an audience-aligned offline VOD export from a finished take:
+    /// copies the program movie, embeds timed-text subtitle tracks and SRT
+    /// sidecars from the take's speech artifacts, and writes an aligned
+    /// alternate dub WAV. Live broadcasts remain clean by default.
+    RenderVod {
+        /// The take: its manifest (`….session.json`), or a project folder
+        /// holding one take.
+        take: PathBuf,
+        /// Output movie path; defaults to <program stem>.vod.<extension>
+        /// beside the recorded program.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Do not write the aligned alternate dub WAV.
+        #[arg(long)]
+        no_dub_track: bool,
+        /// Do not embed timed-text subtitle tracks or write SRT sidecars.
+        #[arg(long)]
+        no_subtitles: bool,
+        /// Print the rendered paths and counts as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -134,6 +157,43 @@ pub fn run(command: ProjectCommand) -> Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&exported)?);
             } else {
                 print_nle(&exported);
+            }
+        }
+        ProjectCommand::RenderVod {
+            take,
+            output,
+            no_dub_track,
+            no_subtitles,
+            json,
+        } => {
+            let params = TakeRenderVodParams {
+                take: crate::client::engine_path(take)?,
+                output: output.map(crate::client::engine_path).transpose()?,
+                dub_track: !no_dub_track,
+                subtitles: !no_subtitles,
+            };
+            let rendered: VodRendered =
+                Client::connect_or_launch()?.call(Method::TakeRenderVod(params))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rendered)?);
+            } else {
+                println!(
+                    "Wrote {}: {} cue{}, {} dub clip{}",
+                    rendered.output.display(),
+                    rendered.cues,
+                    if rendered.cues == 1 { "" } else { "s" },
+                    rendered.dub_clips,
+                    if rendered.dub_clips == 1 { "" } else { "s" }
+                );
+                for language in &rendered.subtitles {
+                    println!("  timed-text track: {language}");
+                }
+                if let Some(dub) = &rendered.dub_audio {
+                    println!("  aligned dub track: {}", dub.display());
+                }
+                for warning in &rendered.warnings {
+                    println!("note: {warning}");
+                }
             }
         }
     }

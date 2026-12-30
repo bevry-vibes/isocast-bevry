@@ -126,15 +126,25 @@ timed-text tracks to MOV/MP4/M4V program files. Cue starts and ends follow
 the recorded speech timeline (pauses removed and clipped to the take), using
 the recognized speech end rather than the longer live display hold.
 
-Rendered subtitle scene sources and dub audio are part of the live program,
-so in the recorded video and audio they appear when the engine plays them.
-Dub clips are scheduled on the current playback timeline and queued after
-the previous clip, not retroactively at the original speech start; long
-translations speak up to 1.5x faster to keep the queue close to speech. With
-the default M1 models measured on 2026-12-26 the dub plays about 2.2 s
-after the source speech (max 2.74 s; the same live delay as in the stream),
-while the sidecar and embedded timed-text tracks stay aligned to the speech
-itself. The revised 2026-12-31 plan in `.plans/1798211543046-isocast-speech-latency-and-stream-delay.md` addresses this by recording clean program media plus cues and dub clips for an offline VOD render/export, while dropping burned-in live subtitles as a realtime goal; platform VODs of streams inherit whatever the live stream emitted.
+By default the recording program is clean: subtitle scene sources have
+`burn_in = false`, and dubbing clips are archived instead of being mixed live
+into program audio (`live = false`). The engine writes aligned SRT sidecars
+and tx3g tracks from speech start to `speech_end_ms`, plus a
+`<program stem>.speech.json` artifact with pause-mapped final cues and dub clip
+metadata under `<stem>.dub/*.wav`. `isocast project render-vod <take>` copies
+the recorded program to an offline VOD export, embeds/re-writes timed-text
+tracks and SRT sidecars at the original speech times, and writes
+`<stem>.vod.dub.wav` with clips placed at their speech starts.
+
+Opting into `burn_in = true` or `dubbing.live = true` puts live-late captions
+or dub back into the live program (and therefore into its stream and
+recording); with the default M1 models those arrive about 2.2 s after the
+source speech. VOD alignment paths: (1) a direct upload rendered from the
+local recording with `isocast project render-vod` is fully alignable; (2) a
+platform VOD generated from a live stream inherits the live stream and cannot
+be repaired retroactively by Isocast; (3) a VOD prepared from the local
+recording after a stream is fully alignable through the same offline export.
+The revised 2026-12-31 plan in `.plans/1798211543046-isocast-speech-latency-and-stream-delay.md` records this matrix.
 
 ## Quality
 

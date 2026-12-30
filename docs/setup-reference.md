@@ -1806,6 +1806,7 @@ Live caption textbox: shows one subtitle pipeline's active cue in a chosen langu
 |---|---|---|
 | `align` | [TextAlign](#textalign) |  Default `"left"`. |
 | `background` | [Color](#color) (optional) | A colour behind the text box. |
+| `burn_in` | boolean | Whether to render live captions into program video. Off by default: live burned subtitles are late and are dropped as a realtime goal; use SRT/tx3g tracks or the offline VOD renderer instead. Default `false`. |
 | `color` | [Color](#color) |  Default `"#ffffff"`. |
 | `font` | string | A font family installed on this Mac, like "Helvetica Neue" or "Menlo". Default `"Helvetica Neue"`. |
 | `height` | integer (optional) | A fixed height in pixels; defaults to 120 for a subtitle textbox. Default `120`. |
@@ -1832,7 +1833,7 @@ Audio Subtitles & Dubbing: captions and dubbing for an existing audio source, sh
 
 | Field | Type | Description |
 |---|---|---|
-| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr` (local TinyASR English/Indonesian Rust models), `peel` (local Peel Listen 1 English ONNX transducer), `kirinki` (local Kirinki-110M English ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano 4-bit ONNX, 14 languages including English and excluding Indonesian), `parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages including English and excluding Indonesian), or `desert_ant` (Desert Ant Voz through the installed desertant CLI). Default `"whisper"`. |
+| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr` (local TinyASR English/Indonesian Rust models), `peel` (local Peel Listen 1 English ONNX transducer), `kirinki` (local Kirinki-110M English ONNX recogniser), `cohere` (local Cohere Transcribe 2.0 Nano 4-bit ONNX, 14 languages including English and excluding Indonesian), `parakeet` (local Parakeet Ultra 4-bit ONNX, 25 European languages including English and excluding Indonesian), `parakeet_redux` (smaller 2-bit Parakeet Redux, same languages), or `desert_ant` (Desert Ant Voz through the installed desertant CLI). Default `"whisper"`. |
 | `diarize` | boolean | Identify speakers on a shared microphone with ECAPA embeddings and publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`). Default `false`. |
 | `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
 | `dubbing` | [DubbingOptions](#dubbingoptions) (optional) | Enable synthesized dubbing into the native dub bus and track. |
@@ -1841,6 +1842,7 @@ Audio Subtitles & Dubbing: captions and dubbing for an existing audio source, sh
 | `speaker_count` | integer | Expected number of speakers for diarization (0 = automatic). Default `0`. Max 255. |
 | `subtitles` | [SubtitlesOptions](#subtitlesoptions) (optional) | Enable live captions, timed cues and subtitle embedding/sidecars. |
 | `translator_backend` | [SubtitlesTranslator](#subtitlestranslator) | Translation engine: `opus` (default; local OPUS-MT) or `foundation` (Apple Foundation Models, macOS 26+ with Apple Intelligence, slower but cleaner). Default `"opus"`. |
+| `vad` | [SpeechVad](#speechvad) | Live speech-activity detection: `energy` (default; fast RMS VAD) or `silero` (Silero VAD v5, more robust in noise). Default `"energy"`. |
 
 ## SubtitlesAsr
 
@@ -1855,6 +1857,7 @@ One of:
 - `"kirinki"`: Kirinki-110M English-only ONNX TDT recogniser (ONNX Runtime in-process).
 - `"cohere"`: Cohere Transcribe 2.0 Nano 4-bit ONNX (14 languages including English; no Indonesian).
 - `"parakeet"`: Parakeet Ultra 4-bit ONNX (25 European languages including English; no Indonesian).
+- `"parakeet_redux"`: Parakeet Redux 2-bit ONNX (25 European languages including English; smaller/faster cache than Ultra, no Indonesian).
 - `"desert_ant"`: Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).
 
 ## DubbingOptions
@@ -1863,6 +1866,7 @@ Dubbing output settings of an Audio Subtitles & Dubbing source.
 
 | Field | Type | Description |
 |---|---|---|
+| `live` | boolean | Play synthesized dubs live in the program mix. Off by default: live playback is queued at publication time and late, while the default records aligned dub clips for offline VOD export. Default `false`. |
 | `speaker` | integer (optional) | When diarizing, only synthesize this speaker slot (1-based); absent synthesizes every speaker on this dub track. Max 255. |
 | `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the dub speaks: `id` (default) or `en`. Default `"id"`. |
 | `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), `echo_air` (optional English Echo-Air through the installed ptts helper), `zonos3` (optional multilingual ZONOS3-Mini through the native zonos3-server helper), or `siri` (optional macOS voice). Default `"arbo"`. |
@@ -1897,7 +1901,7 @@ Caption output settings of an Audio Subtitles & Dubbing source.
 |---|---|---|
 | `embed_file` | boolean | Write subtitle sidecar files (for example `.srt`) alongside each recording file. Default `false`. |
 | `embed_record_container` | boolean | Embed subtitle cues in the recording container where the protocol or container supports a timed-text track (MOV/MP4 recordings). Default `false`. |
-| `embed_stream_container` | boolean | Embed subtitle cues in the streaming container where the protocol or stream supports a timed-text track. Default `false`. |
+| `embed_stream_container` | boolean | Retired: RTMP/FLV has no standard timed-text track and this flag is ignored. Kept for loading older setups; use recording tx3g/SRT or offline VOD export instead. Default `false`. |
 | `target_language` | [SubtitlesTargetLanguage](#subtitlestargetlanguage) | Language the captions are translated into: `id` (default), `en`, or `none` to show only the original-language captions without a translator backend. Default `"id"`. |
 
 ## SubtitlesTargetLanguage
@@ -1917,6 +1921,15 @@ One of:
 
 - `"opus"`: Local OPUS-MT (fast, default).
 - `"foundation"`: Apple Foundation Models (macOS 26+, slower, cleaner).
+
+## SpeechVad
+
+Live speech-activity detection backend for a speech source.
+
+One of:
+
+- `"energy"`: Energy/RMS VAD (default; no model required).
+- `"silero"`: Silero VAD v5 through the cached `tinyasr-vad` ONNX model, run natively in pure Rust; more robust in noisy rooms with slightly more compute.
 
 ## AudioSpectrumSource
 

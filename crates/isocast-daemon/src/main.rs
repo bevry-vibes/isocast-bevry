@@ -3300,6 +3300,7 @@ impl Daemon {
             Method::ListProjects(params) => to_json(self.list_projects(params.unwrap_or_default())),
             Method::RenameProject(params) => self.rename_project(params).and_then(to_json),
             Method::TakeExportNle(params) => self.take_export_nle(params).and_then(to_json),
+            Method::TakeRenderVod(params) => self.take_render_vod(params).and_then(to_json),
             Method::EstimateCapacity(params) => self.estimate_capacity(*params).and_then(to_json),
             Method::RequestStop(params) => self
                 .request_stop(params.unwrap_or_default().session.as_deref())

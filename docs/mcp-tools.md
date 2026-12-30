@@ -12,7 +12,7 @@ By default it offers seven tools; see
 [Let an AI agent run Isocast](agents.md). With `isocast mcp --tools all`,
 each method of the API the app and the CLI use is its own tool:
 
-132 tools. Arguments marked required must be given; ids, not names,
+133 tools. Arguments marked required must be given; ids, not names,
 address sources, scenes and clips. Errors name the field and list the
 valid options.
 
@@ -725,6 +725,17 @@ Rename a recording project (by id, from list_projects): its folder becomes `<dat
 | `name` (required) | string | Its new name: the folder becomes `<date> <time> <name>`. |
 | `project` (required) | string | The project's id (from `list_projects` or a `project_created` event). |
 
+## render_take_vod
+
+Render an audience-aligned offline VOD export from a finished take and its speech artifacts: copies the program movie, embeds timed-text subtitle tracks, writes SRT sidecars and an aligned alternate dub WAV. Live streams stay clean by default.
+
+| Argument | Type | Description |
+|---|---|---|
+| `dub_track` | boolean | Write the aligned alternate dub WAV beside the output (default true). |
+| `output` | string (optional) | Output movie path; defaults to `<program stem>.vod.<extension>` beside the recorded program file. |
+| `subtitles` | boolean | Embed timed-text subtitle tracks into the output movie when the container supports them (default true). SRT sidecars are always written for each caption language in the take's speech artifacts. |
+| `take` (required) | string | Take folder or session manifest path. |
+
 ## replay_status
 
 The replay buffer's state, seconds held, memory used and its limit, format, whether it shares the stream's encoder, missed frames and the last save; canvas "vertical" for the vertical canvas's buffer.
@@ -865,11 +876,11 @@ Synthesize speech offline with ArboTTS (nina/omar), Echo-Air, or ZONOS3-Mini int
 
 ## speech_transcribe
 
-Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.
+Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, Parakeet, or Parakeet Redux. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.
 
 | Argument | Type | Description |
 |---|---|---|
-| `engine` | string | ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, or `parakeet`. |
+| `engine` | string | ASR engine: `whisper` (default), `tiny_asr`, `peel`, `kirinki`, `cohere`, `parakeet`, or `parakeet_redux`. |
 | `language` | string | Spoken language code: `en` (default) or `id`. |
 | `path` (required) | string | WAV file path (16-bit PCM or 32-bit float, any channel count). |
 | `translate` | boolean | Ask Whisper for an English translation of the speech. |

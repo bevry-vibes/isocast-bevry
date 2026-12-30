@@ -682,6 +682,7 @@ id = "captions"
 kind = "subtitles"
 source = "speech"
 language = "en"
+burn_in = true
 max_font_size = 72
 width = 960
 height = 120

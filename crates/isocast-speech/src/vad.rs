@@ -1,7 +1,11 @@
-//! Bounded energy voice-activity detection and utterance slicing for live
-//! speech, ported from the sidecar's RMS VAD shape.
+//! Bounded energy and Silero voice-activity detection and utterance slicing
+//! for live speech.
 
 use std::collections::VecDeque;
+
+use anyhow::{Context, Result, anyhow};
+
+use crate::registry::ModelRegistry;
 
 /// Configuration for EnergyVad. Times are milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -267,6 +271,198 @@ impl EnergyVad {
     fn frame_ms(&self) -> u64 {
         (self.frame_len as u64 * 1000 / self.sample_rate.max(1) as u64).max(1)
     }
+}
+
+/// Streaming Silero VAD v5 backend using the cached `tinyasr-vad` model.
+///
+/// Accepts the engine's 48 kHz mono input (resampled to 16 kHz) and emits the
+/// same `VadEvent` shape as `EnergyVad`. Loading the ONNX model is done in
+/// pure Rust through the tinyasr crate, so it needs no ONNX Runtime library.
+pub struct SileroVad {
+    model: tinyasr::Vad,
+    state: tinyasr::VadState,
+    config: VadConfig,
+    pending: Vec<f32>,
+    pending_start_ms: u64,
+    pre_roll: VecDeque<Vec<f32>>,
+    in_speech: bool,
+    utterance: Vec<f32>,
+    utterance_start_ms: u64,
+    speech_frames: usize,
+    silence_frames: usize,
+    last_voice_samples: usize,
+    next_partial_frames: usize,
+    last_partial_samples: usize,
+    max_silence_frames: usize,
+    pre_roll_frames: usize,
+    max_speech_samples: usize,
+    partial_interval_frames: usize,
+    min_partial_frames: usize,
+}
+
+impl SileroVad {
+    /// Build from the raw `silero_vad.onnx` bytes and a live VAD config.
+    pub fn new(model_bytes: &[u8], config: VadConfig) -> Result<Self> {
+        let model = tinyasr::Vad::from_onnx(model_bytes)
+            .map_err(|err| anyhow!("loading Silero VAD ONNX model: {err}"))?;
+        let frames = |ms: u64| ms.div_ceil(32).max(1) as usize;
+        Ok(Self {
+            model,
+            state: tinyasr::VadState::new(),
+            config,
+            pending: Vec::new(),
+            pending_start_ms: 0,
+            pre_roll: VecDeque::new(),
+            in_speech: false,
+            utterance: Vec::new(),
+            utterance_start_ms: 0,
+            speech_frames: 0,
+            silence_frames: 0,
+            last_voice_samples: 0,
+            next_partial_frames: 1,
+            last_partial_samples: 0,
+            max_silence_frames: frames(config.silence_ms),
+            pre_roll_frames: frames(config.pre_roll_ms),
+            max_speech_samples: ((16_000u64 * config.max_speech_ms) / 1000) as usize,
+            partial_interval_frames: frames(config.partial_interval_ms),
+            min_partial_frames: frames(config.min_partial_ms),
+        })
+    }
+
+    /// Ensure the cached model is present and build a Silero VAD.
+    pub fn load(registry: &ModelRegistry, config: VadConfig) -> Result<Self> {
+        let path = ensure_model(registry)?;
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        Self::new(&bytes, config)
+    }
+
+    pub fn config(&self) -> VadConfig {
+        self.config
+    }
+
+    /// Feed 48 kHz mono samples whose first sample is at `start_ms`.
+    pub fn push(&mut self, samples: &[f32], start_ms: u64) -> Vec<VadEvent> {
+        let mut events = Vec::new();
+        if samples.is_empty() {
+            return events;
+        }
+        let mono16 = resample(samples, 48_000, 16_000);
+        if self.pending.is_empty() {
+            self.pending_start_ms = start_ms;
+        }
+        self.pending.extend_from_slice(&mono16);
+        while self.pending.len() >= 512 {
+            let frame: Vec<f32> = self.pending.drain(..512).collect();
+            let at_ms = self.pending_start_ms;
+            self.pending_start_ms += 32;
+            let probability = self.model.chunk(&mut self.state, &frame);
+            self.process_frame(probability >= 0.5, frame, at_ms, &mut events);
+        }
+        events
+    }
+
+    fn process_frame(
+        &mut self,
+        voice: bool,
+        frame: Vec<f32>,
+        at_ms: u64,
+        events: &mut Vec<VadEvent>,
+    ) {
+        if !self.in_speech {
+            if self.pre_roll_frames > 0 {
+                self.pre_roll.push_back(frame.clone());
+                while self.pre_roll.len() > self.pre_roll_frames {
+                    self.pre_roll.pop_front();
+                }
+            }
+            if voice {
+                self.in_speech = true;
+                self.silence_frames = 0;
+                self.speech_frames = 0;
+                self.utterance.clear();
+                let roll_frames = self.pre_roll.len().saturating_sub(1);
+                self.utterance_start_ms = at_ms.saturating_sub(roll_frames as u64 * 32);
+                for old in self.pre_roll.drain(..) {
+                    self.utterance.extend_from_slice(&old);
+                }
+                self.speech_frames += 1;
+                self.last_voice_samples = self.utterance.len();
+                self.next_partial_frames = self.partial_interval_frames;
+                self.last_partial_samples = 0;
+                events.push(VadEvent::Started {
+                    at_ms: self.utterance_start_ms,
+                });
+            } else {
+                return;
+            }
+        } else {
+            self.utterance.extend_from_slice(&frame);
+            if voice {
+                self.speech_frames += 1;
+                self.silence_frames = 0;
+                self.last_voice_samples = self.utterance.len();
+            } else {
+                self.silence_frames += 1;
+            }
+        }
+
+        if self.in_speech
+            && self.speech_frames >= self.next_partial_frames
+            && self.silence_frames == 0
+            && self.utterance.len() > self.last_partial_samples
+            && self.config.partial_interval_ms > 0
+            && self.speech_frames >= self.min_partial_frames
+        {
+            self.next_partial_frames = self.speech_frames + self.partial_interval_frames;
+            self.last_partial_samples = self.utterance.len();
+            let voiced = &self.utterance[..self.last_voice_samples.min(self.utterance.len())];
+            let end_ms = self.utterance_start_ms + (voiced.len() as u64 * 1000) / 16_000u64;
+            events.push(VadEvent::Partial {
+                samples_16k: voiced.to_vec(),
+                start_ms: self.utterance_start_ms,
+                end_ms,
+            });
+        }
+
+        let truncated = self.utterance.len() >= self.max_speech_samples;
+        if truncated || self.silence_frames >= self.max_silence_frames {
+            let voiced =
+                self.utterance[..self.last_voice_samples.min(self.utterance.len())].to_vec();
+            let end_ms = self.utterance_start_ms + (voiced.len() as u64 * 1000) / 16_000u64;
+            let had_speech = self.speech_frames >= 2 && !voiced.is_empty();
+            let start_ms = self.utterance_start_ms;
+            self.in_speech = false;
+            self.utterance.clear();
+            self.speech_frames = 0;
+            self.silence_frames = 0;
+            self.last_voice_samples = 0;
+            self.pre_roll.clear();
+            if had_speech {
+                events.push(VadEvent::Utterance {
+                    samples_16k: voiced,
+                    start_ms,
+                    end_ms,
+                    truncated,
+                });
+            } else {
+                events.push(VadEvent::Ended { at_ms: end_ms });
+            }
+        }
+    }
+}
+
+/// Ensure the cached Silero VAD ONNX model is available and return its path.
+pub fn ensure_model(registry: &ModelRegistry) -> Result<std::path::PathBuf> {
+    let spec = ModelRegistry::spec("tinyasr-vad")?;
+    registry.ensure(spec, &mut |_, _| {})?;
+    Ok(registry.path(spec))
+}
+
+/// Whether the Silero VAD model is cached.
+pub fn model_ready(registry: &ModelRegistry) -> bool {
+    ModelRegistry::spec("tinyasr-vad")
+        .map(|spec| registry.status(spec).installed)
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

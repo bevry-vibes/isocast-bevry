@@ -39,5 +39,5 @@ pub use registry::{ModelKind, ModelRegistry, ModelSpec, default_cache_root};
 pub use tiny_asr::{TinyAsr, TinyLanguageId};
 pub use translate::{Direction, OpusMt, translate_text};
 pub use tts::{ArboTts, ArboVoice, TtsAudio};
-pub use vad::{EnergyVad, VadConfig, VadEvent, resample};
+pub use vad::{EnergyVad, SileroVad, VadConfig, VadEvent, resample};
 pub use zonos3::Zonos3;

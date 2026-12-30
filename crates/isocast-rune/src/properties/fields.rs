@@ -282,6 +282,9 @@ fn after_countdown(s: &App) -> El {
 }
 
 fn visible(s: &App, obj: &Value, key: &str) -> bool {
+    if key == "embed_stream_container" {
+        return false;
+    }
     if matches!(
         key,
         "id" | "enabled"
@@ -511,6 +514,7 @@ fn speech_properties(s: &App, mut body: El, value: &Value, fields: &[Field]) -> 
     for name in [
         "source",
         "source_language",
+        "vad",
         "asr_engine",
         "translator_backend",
         "diarize",
@@ -532,6 +536,7 @@ fn speech_properties(s: &App, mut body: El, value: &Value, fields: &[Field]) -> 
     let handled = [
         "source",
         "source_language",
+        "vad",
         "asr_engine",
         "translator_backend",
         "diarize",
@@ -572,6 +577,9 @@ fn speech_generation(s: &App, mut body: El, obj: &Value, f: &Field, path: &str, 
     );
     if on && let FieldType::Object(inner) = &f.ty {
         for child in inner {
+            if path == "subtitles" && child.name == "embed_stream_container" {
+                continue;
+            }
             if path == "dubbing"
                 && child.name == "speaker"
                 && !s.properties.source["diarize"].as_bool().unwrap_or(false)
@@ -637,9 +645,12 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
         Some(kind) if !kind.is_empty() => kind,
         _ => s.properties.kind(),
     };
-    let label = if kind == "speech" {
+    let label = if f.name == "burn_in" {
+        "Burn into live program (late; off by default)".to_owned()
+    } else if kind == "speech" {
         match path.rsplit('.').next().unwrap_or(path) {
             "source_language" => "Original Language".to_owned(),
+            "vad" => "Speech Detection".to_owned(),
             "embed_stream_container" => "Embed inside the streaming container".to_owned(),
             "embed_record_container" => "Embed inside the recording container".to_owned(),
             "embed_file" => "Save as files alongside the recording".to_owned(),
@@ -973,6 +984,11 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                         ("asr_engine", "parakeet") => {
                             "Parakeet Ultra (25 European languages)".to_owned()
                         }
+                        ("asr_engine", "parakeet_redux") => {
+                            "Parakeet Redux (smaller, 25 European languages)".to_owned()
+                        }
+                        ("vad", "energy") => "Energy (fast, default)".to_owned(),
+                        ("vad", "silero") => "Silero VAD v5 (noise-robust)".to_owned(),
                         ("asr_engine", "desert_ant") => "Desert Ant Voz".to_owned(),
                         ("tts_engine", "echo_air") => "Echo-Air (English)".to_owned(),
                         ("tts_engine", "zonos3") => "ZONOS3-Mini (en/id)".to_owned(),

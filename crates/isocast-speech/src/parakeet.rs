@@ -61,7 +61,12 @@ pub struct ParakeetAsr {
 
 impl ParakeetAsr {
     pub fn load(registry: &ModelRegistry) -> Result<Self> {
-        let spec = ModelRegistry::spec("parakeet-ultra")?;
+        Self::load_model(registry, "parakeet-ultra")
+    }
+
+    /// Load either Parakeet Ultra or the smaller Parakeet Redux model.
+    pub fn load_model(registry: &ModelRegistry, model_id: &str) -> Result<Self> {
+        let spec = ModelRegistry::spec(model_id)?;
         registry.ensure(spec, &mut |_, _| {})?;
         let dir = registry.dir(spec);
         let encoder = OrtSession::open(&dir.join("encoder-model.onnx"), 4)
@@ -342,7 +347,16 @@ fn load_vocab(path: &Path) -> Result<Vec<String>> {
 
 /// Whether the Parakeet Ultra model files are cached.
 pub fn ready(registry: &ModelRegistry) -> bool {
-    ModelRegistry::spec("parakeet-ultra")
+    ready_model(registry, "parakeet-ultra")
+}
+
+/// Whether the Parakeet Redux model files are cached.
+pub fn ready_redux(registry: &ModelRegistry) -> bool {
+    ready_model(registry, "parakeet-redux")
+}
+
+fn ready_model(registry: &ModelRegistry, model_id: &str) -> bool {
+    ModelRegistry::spec(model_id)
         .map(|spec| registry.status(spec).installed)
         .unwrap_or(false)
 }

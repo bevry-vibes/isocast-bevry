@@ -457,6 +457,8 @@ encoder = { codec = "h264", quality = 70 }
             state: SubtitleCueState::Final,
             delay_ms: 0,
             translated: false,
+            published_ms: None,
+            stage_ms: None,
         }
     }
 
@@ -628,4 +630,306 @@ encoder = { codec = "h264", quality = 70 }
             PathBuf::from("/tmp/show.id.srt")
         );
     }
+
+    #[test]
+    fn speech_artifacts_persist_pause_mapped_cues_and_dub_clips() {
+        let dir =
+            std::env::temp_dir().join(format!("isocast-speech-artifacts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let setup = setup("en", false, false);
+        let cues = CueStore::new(crate::data::DataStore::new());
+        let mut cue = cue(2_000, 4_500, SubtitlesLanguage::English, "Hello aligned");
+        cue.speech_end_ms = Some(3_000);
+        cues.publish(cue, 0);
+        let pauses = vec![Pause {
+            start_seconds: 1.5,
+            end_seconds: Some(2.5),
+            time_seconds: 1.5,
+            recoverable_seconds_at_pause: None,
+        }];
+        let manifest = manifest("program.mov", 5.0, pauses);
+        let clip = crate::dub::DubClip {
+            track_id: "dub:mic:speech".into(),
+            source: "mic".into(),
+            pipeline: "speech".into(),
+            target_language: "id".into(),
+            engine: "arbo".into(),
+            voice: "nina".into(),
+            speech_start_ms: 2_000,
+            speech_end_ms: 3_000,
+            playback_start_ms: None,
+            audio_ms: 1_000,
+            synth_ms: 50,
+            samples: vec![0.25; 48_000],
+            text: "Halo".into(),
+        };
+        let paths = write_speech_artifacts(&dir, &manifest, &setup, &cues, &[clip], 0).unwrap();
+        assert_eq!(paths, vec![dir.join("program.speech.json")]);
+        let artifacts: SpeechArtifacts =
+            serde_json::from_slice(&std::fs::read(&paths[0]).unwrap()).unwrap();
+        assert_eq!(artifacts.cues.len(), 1);
+        assert_eq!(artifacts.cues[0].start_ms, 1_000);
+        assert_eq!(artifacts.cues[0].end_ms, 1_500);
+        assert_eq!(artifacts.dub_clips.len(), 1);
+        assert_eq!(artifacts.dub_clips[0].speech_start_ms, 1_000);
+        assert_eq!(artifacts.dub_clips[0].language, "id");
+        assert!(dir.join(&artifacts.dub_clips[0].file).is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// One take-local caption cue persisted in a speech artifact file.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpeechArtifactCue {
+    pub source: String,
+    pub pipeline: String,
+    pub language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<u8>,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub speech_end_ms: u64,
+    pub text: String,
+    #[serde(default)]
+    pub translated: bool,
+}
+
+/// One take-local synthesized dub clip persisted for offline VOD export.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpeechArtifactClip {
+    pub track_id: String,
+    pub source: String,
+    pub pipeline: String,
+    pub language: String,
+    pub engine: String,
+    pub voice: String,
+    pub speech_start_ms: u64,
+    pub speech_end_ms: u64,
+    pub duration_ms: u64,
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_start_ms: Option<u64>,
+}
+
+fn artifact_version() -> u32 {
+    1
+}
+
+/// Speech artifacts written beside a finished program recording, used by the
+/// offline VOD renderer to place captions and dub clips at speech time.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpeechArtifacts {
+    #[serde(default = "artifact_version")]
+    pub version: u32,
+    pub take_duration_ms: u64,
+    #[serde(default)]
+    pub cues: Vec<SpeechArtifactCue>,
+    #[serde(default)]
+    pub dub_clips: Vec<SpeechArtifactClip>,
+}
+
+impl Default for SpeechArtifacts {
+    fn default() -> Self {
+        Self {
+            version: artifact_version(),
+            take_duration_ms: 0,
+            cues: Vec::new(),
+            dub_clips: Vec::new(),
+        }
+    }
+}
+
+fn artifact_pipelines(setup: &Setup) -> Vec<Pipeline> {
+    let mut out = Vec::new();
+    for source in &setup.sources {
+        let SourceKind::Speech(speech) = &source.kind else {
+            continue;
+        };
+        let Some(settings) = speech.subtitles_settings() else {
+            continue;
+        };
+        let mut languages: Vec<SubtitlesLanguage> = match settings.source_language.language() {
+            Some(language) => vec![language],
+            None => vec![SubtitlesLanguage::English, SubtitlesLanguage::Indonesian],
+        };
+        let target = match settings.target_language {
+            SubtitlesTargetLanguage::None => None,
+            SubtitlesTargetLanguage::English => Some(SubtitlesLanguage::English),
+            SubtitlesTargetLanguage::Indonesian => Some(SubtitlesLanguage::Indonesian),
+        };
+        if let Some(target) = target
+            && !languages.contains(&target)
+        {
+            languages.push(target);
+        }
+        out.push(Pipeline {
+            source: speech.source.clone(),
+            pipeline: source.id.clone(),
+            languages,
+            embed_file: true,
+            embed_record_container: true,
+        });
+    }
+    out
+}
+
+/// Persist a take's final cues with speech start/end timestamps and its
+/// synthesized dub clips as WAV files beside the program recording. Returns
+/// the artifact paths written.
+pub fn write_speech_artifacts(
+    folder: &Path,
+    manifest: &SessionManifest,
+    setup: &Setup,
+    cues: &CueStore,
+    clips: &[crate::dub::DubClip],
+    engine_epoch_ns: i64,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let mut written = Vec::new();
+    if engine_epoch_ns == i64::MIN {
+        return Ok(written);
+    }
+    let pipelines = artifact_pipelines(setup);
+    let all_cues = cues.cues();
+    let take_start_ms = (manifest.host_time_ns - engine_epoch_ns) / 1_000_000;
+    for file in &manifest.files {
+        if file.source != isocast_protocol::PROGRAM {
+            continue;
+        }
+        let Some(duration) = file.duration_seconds else {
+            continue;
+        };
+        if duration <= 0.0 {
+            continue;
+        }
+        let recording = folder.join(&file.path);
+        let stem = recording
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let clip_dir = recording.with_extension("dub");
+        let mut artifact = SpeechArtifacts {
+            take_duration_ms: (duration * 1000.0).round() as u64,
+            ..Default::default()
+        };
+        let mut seen = HashSet::new();
+        for cue in &all_cues {
+            if cue.state != SubtitleCueState::Final || cue.text.trim().is_empty() {
+                continue;
+            }
+            if !pipelines
+                .iter()
+                .any(|pipeline| pipeline.covers(&cue.source, cue.language))
+            {
+                continue;
+            }
+            let raw_start = (cue.start_ms as f64 - take_start_ms as f64) / 1000.0;
+            let cue_end = cue.speech_end_ms.unwrap_or(cue.end_ms);
+            let raw_end = (cue_end as f64 - take_start_ms as f64) / 1000.0;
+            let start = map_pause(raw_start.max(0.0), &manifest.pauses);
+            let end = map_pause(raw_end.max(0.0), &manifest.pauses);
+            if end <= 0.0 || start >= duration {
+                continue;
+            }
+            let start_ms = (start.min(duration) * 1000.0).round() as u64;
+            let end_ms = (end.min(duration) * 1000.0).round() as u64;
+            if end_ms <= start_ms {
+                continue;
+            }
+            if !seen.insert((
+                cue.source.clone(),
+                cue.language,
+                cue.speaker,
+                start_ms,
+                end_ms,
+                cue.text.clone(),
+            )) {
+                continue;
+            }
+            artifact.cues.push(SpeechArtifactCue {
+                source: pipelines
+                    .iter()
+                    .find(|pipeline| pipeline.pipeline == cue.source)
+                    .map(|pipeline| pipeline.source.clone())
+                    .unwrap_or_default(),
+                pipeline: cue.source.clone(),
+                language: cue.language.code().to_string(),
+                speaker: cue.speaker,
+                start_ms,
+                end_ms,
+                speech_end_ms: end_ms,
+                text: cue.text.clone(),
+                translated: cue.translated,
+            });
+        }
+        artifact
+            .cues
+            .sort_by_key(|cue| (cue.start_ms, cue.pipeline.clone()));
+        for (index, clip) in clips.iter().enumerate() {
+            if !clips_overlap_take(clip, take_start_ms, duration, &manifest.pauses) {
+                continue;
+            }
+            let start_seconds = map_pause(
+                ((clip.speech_start_ms as f64 - take_start_ms as f64) / 1000.0).max(0.0),
+                &manifest.pauses,
+            );
+            let end_seconds = map_pause(
+                ((clip.speech_end_ms as f64 - take_start_ms as f64) / 1000.0).max(0.0),
+                &manifest.pauses,
+            );
+            let start_ms = (start_seconds.min(duration) * 1000.0).round() as u64;
+            let end_ms = (end_seconds.min(duration) * 1000.0).round() as u64;
+            if end_ms < start_ms {
+                continue;
+            }
+            std::fs::create_dir_all(&clip_dir)?;
+            let filename = format!("{stem}-{index:03}.wav");
+            let clip_path = clip_dir.join(&filename);
+            isocast_speech::write_wav_mono(&clip_path, 48_000, &clip.samples)?;
+            let relative = clip_path
+                .strip_prefix(folder)
+                .unwrap_or(&clip_path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            artifact.dub_clips.push(SpeechArtifactClip {
+                track_id: clip.track_id.clone(),
+                source: clip.source.clone(),
+                pipeline: clip.pipeline.clone(),
+                language: clip.target_language.clone(),
+                engine: clip.engine.clone(),
+                voice: clip.voice.clone(),
+                speech_start_ms: start_ms,
+                speech_end_ms: end_ms.max(start_ms),
+                duration_ms: clip.audio_ms,
+                file: relative,
+                playback_start_ms: clip.playback_start_ms,
+            });
+        }
+        if artifact.cues.is_empty() && artifact.dub_clips.is_empty() {
+            continue;
+        }
+        let path = recording.with_extension("speech.json");
+        let partial = path.with_extension("speech.json.part");
+        std::fs::write(&partial, serde_json::to_vec_pretty(&artifact)?)?;
+        std::fs::rename(&partial, &path)?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
+fn clips_overlap_take(
+    clip: &crate::dub::DubClip,
+    take_start_ms: i64,
+    duration: f64,
+    pauses: &[Pause],
+) -> bool {
+    let start = map_pause(
+        ((clip.speech_start_ms as f64 - take_start_ms as f64) / 1000.0).max(0.0),
+        pauses,
+    );
+    let end = map_pause(
+        ((clip.speech_end_ms as f64 - take_start_ms as f64) / 1000.0).max(0.0),
+        pauses,
+    );
+    end > 0.0 && start < duration
 }

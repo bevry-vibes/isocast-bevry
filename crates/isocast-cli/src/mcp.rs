@@ -37,6 +37,7 @@ use isocast_protocol::speech::{
     SpeechDiarization, SpeechDiarizeParams, SpeechSpeakParams, SpeechSpoken,
     SpeechTranscribeParams, SpeechTranscription, SpeechTranslateParams, SpeechTranslation,
 };
+use isocast_protocol::speech::{TakeRenderVodParams, VodRendered};
 use isocast_protocol::stream::StreamService;
 use isocast_protocol::vst3::{
     Vst3EditorStatus, Vst3ListParams, Vst3ParamInfo, Vst3ParamsInfo, Vst3Plugins,
@@ -1017,6 +1018,17 @@ impl Isocast {
     }
 
     #[tool(
+        description = "Render an audience-aligned offline VOD export from a finished take and its speech artifacts: copies the program movie, embeds timed-text subtitle tracks, writes SRT sidecars and an aligned alternate dub WAV. Live streams stay clean by default.",
+        annotations(read_only_hint = false)
+    )]
+    async fn render_take_vod(
+        &self,
+        Parameters(Strict(params)): Parameters<Strict<TakeRenderVodParams>>,
+    ) -> Result<Json<VodRendered>, String> {
+        self.call(Method::TakeRenderVod(params)).await
+    }
+
+    #[tool(
         description = "Go live: stream the program (canvas and program mix) as H.264/AAC over \
                        RTMP or RTMPS to the live setup's [stream] destinations (twitch, youtube, \
                        kick, facebook or custom servers; every enabled one, or `only` those \
@@ -1701,7 +1713,7 @@ impl Isocast {
     }
 
     #[tool(
-        description = "Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, or Parakeet. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.",
+        description = "Transcribe a WAV file offline with Whisper, TinyASR, Peel, Kirinki, Cohere, Parakeet, or Parakeet Redux. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.",
         annotations(read_only_hint = true)
     )]
     async fn speech_transcribe(

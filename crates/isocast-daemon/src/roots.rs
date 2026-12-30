@@ -988,6 +988,10 @@ impl Daemon {
                 resolve_opt("params.folder", &mut params.folder, Access::Write)?;
                 resolve_opt("params.path", &mut params.path, Access::Write)
             }
+            Method::TakeRenderVod(params) => {
+                resolve_buf("params.take", &mut params.take, Access::Read)?;
+                resolve_opt("params.output", &mut params.output, Access::Write)
+            }
             Method::BugReport(params) if !params.preview => {
                 // Where the report would go by default is checked too.
                 let out = params

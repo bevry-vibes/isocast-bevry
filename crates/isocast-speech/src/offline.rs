@@ -245,9 +245,21 @@ pub fn transcribe_file_with_engine(
             let asr = crate::parakeet::ParakeetAsr::load(registry)?;
             asr.transcribe(&pcm, prompt)
         }
+        "parakeet_redux" | "parakeet-redux" => {
+            if translate {
+                bail!(
+                    "Parakeet Redux does not support translate; transcribe and use speech translate"
+                );
+            }
+            let prompt = crate::parakeet::prompt_language(language)?;
+            let (rate, mono) = read_wav_mono(path)?;
+            let pcm = resample(&mono, rate, 16_000);
+            let asr = crate::parakeet::ParakeetAsr::load_model(registry, "parakeet-redux")?;
+            asr.transcribe(&pcm, prompt)
+        }
         other => {
             bail!(
-                "unknown ASR engine {other:?}; choose whisper, tiny_asr, peel, kirinki, cohere, or parakeet"
+                "unknown ASR engine {other:?}; choose whisper, tiny_asr, peel, kirinki, cohere, parakeet, or parakeet_redux"
             )
         }
     }

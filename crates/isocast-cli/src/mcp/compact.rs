@@ -1144,6 +1144,7 @@ fn person_only_method(method: &Method) -> Option<&'static str> {
         | Method::Hello
         | Method::FolderRoots
         | Method::TakeExportNle(_)
+        | Method::TakeRenderVod(_)
         | Method::FilesRoots
         | Method::FilesList(_)
         | Method::WhepOffer(_)
@@ -1179,6 +1180,7 @@ fn all_tools_name(method: &str) -> &str {
         "library_import_obs" => "import_obs_collection_or_profile",
         "speed_test" => "test_upload_speed",
         "take_export_nle" => "export_take_nle",
+        "take_render_vod" => "render_take_vod",
         other => other,
     }
 }

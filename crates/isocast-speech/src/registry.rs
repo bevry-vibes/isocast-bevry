@@ -98,6 +98,27 @@ pub static EXTRA_FILES: &[(&str, &[ModelAsset])] = &[
         ],
     ),
     (
+        "parakeet-redux",
+        &[
+            ModelAsset {
+                filename: "decoder_joint-model.int8.onnx",
+                url: Some(
+                    "https://huggingface.co/Discourse/Discourse-STT/resolve/adea09a3f301fb6f057b3911541789a700d3a25f/redux-w2a8/decoder_joint-model.int8.onnx",
+                ),
+                sha256: Some("c729ceaebd43ef6581890079505d04ab5b40c0b7a87ca1f78ad6054c1eae3144"),
+                size: Some(18_203_490),
+            },
+            ModelAsset {
+                filename: "vocab.txt",
+                url: Some(
+                    "https://huggingface.co/Discourse/Discourse-STT/resolve/adea09a3f301fb6f057b3911541789a700d3a25f/redux-w2a8/vocab.txt",
+                ),
+                sha256: Some("d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+                size: Some(93_939),
+            },
+        ],
+    ),
+    (
         "parakeet-ultra",
         &[
             ModelAsset {
@@ -471,6 +492,19 @@ pub const MODELS: &[ModelSpec] = &[
         ),
         sha256: Some("54c4b2730e5ab9d4aa07fe8fe5f2c12d6119be672cfe2fab8a3dab5e4caff162"),
         size: Some(863_923),
+    },
+    ModelSpec {
+        id: "parakeet-redux",
+        name: "Parakeet Redux (2-bit ONNX, 25 European languages)",
+        kind: ModelKind::Asr,
+        license: "CC-BY-4.0",
+        subdir: "parakeet-redux",
+        filename: "encoder-model.onnx",
+        url: Some(
+            "https://huggingface.co/Discourse/Discourse-STT/resolve/adea09a3f301fb6f057b3911541789a700d3a25f/redux-w2a8/encoder-model.onnx",
+        ),
+        sha256: Some("24abd7ae5e82a3328de6c780ea21010460d14bc1c8a17e5c9c3bc031c381a712"),
+        size: Some(189_998_739),
     },
     ModelSpec {
         id: "parakeet-ultra",

@@ -177,7 +177,7 @@ fn speech_properties_show_subtitles_dubbing_and_disable_translator_for_none() {
     desk.settle();
     desk.shows("Subtitles Generation");
     desk.shows("Dub Generation");
-    desk.shows("Embed inside the streaming container");
+    desk.hides("Embed inside the streaming container");
     desk.shows("Embed inside the recording container");
     desk.shows("Save as files alongside the recording");
     desk.shows("None / Do not translate");
@@ -832,7 +832,7 @@ fn speech_properties_offer_original_language_autodetect_generation_groups_and_mo
     desk.shows("Subtitles Generation");
     desk.shows("Dub Generation");
     desk.shows("Enabled");
-    desk.shows("Embed inside the streaming container");
+    desk.hides("Embed inside the streaming container");
     desk.shows("Embed inside the recording container");
     desk.shows("Save as files alongside the recording");
     desk.hides("Embed container");
@@ -869,7 +869,7 @@ fn speech_properties_offer_original_language_autodetect_generation_groups_and_mo
     desk.click("properties/source/subtitles");
     desk.hides("Embed inside the streaming container");
     desk.click("properties/source/subtitles");
-    desk.shows("Embed inside the streaming container");
+    desk.hides("Embed inside the streaming container");
     desk.click("properties/source/dubbing");
     desk.hides("TTS engine");
     desk.click("properties/source/dubbing");

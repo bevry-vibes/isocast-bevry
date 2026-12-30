@@ -465,6 +465,7 @@ pub fn result(method: &str, g: &mut SchemaGenerator) -> Option<(String, Schema)>
         "projector_open" | "projector_place" => of::<projector::Projector>(g),
         "projector_close" | "projector_list" => of::<projector::Projectors>(g),
         "take_export_nle" => of::<nle::NleExported>(g),
+        "take_render_vod" => of::<crate::speech::VodRendered>(g),
         "machine_profile" | "machine_calibrate" | "machine_cancel" => {
             of::<machine::MachineStatus>(g)
         }

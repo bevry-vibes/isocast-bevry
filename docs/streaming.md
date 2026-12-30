@@ -127,17 +127,7 @@ mixer track. Twitch's VOD archive track (`leave_out_of_vod`)
 still works as described above, and the main program mix includes dub
 speech according to each speech source's dubbing output.
 
-Subtitles are rendered into the program through `subtitles` textbox sources
-and dubbing is mixed into program audio; enhanced-RTMP timed-text subtitle
-embedding (`embed_stream_container`) is still an open item. Delaying the
-finished RTMP output (for example by 20 s) would delay speech, rendered
-captions and mixed dub together, so it would not reduce their lag relative
-to each other. True alignment for slow captions or dubbing would require
-delaying source audio/video before composition and mix, or sending captions
-and dub as separate timed tracks. The live pipeline instead targets under
-3 s latency (measured on M1 2026-12-26 installed build: final captions
-average 1.9 s and max 2.33 s, dub average 2.19 s and max 2.74 s; partial
-captions average 1.2 s), so no stream-delay setting is implemented. The revised 2026-12-31 plan in `.plans/1798211543046-isocast-speech-latency-and-stream-delay.md` drops burned-in live subtitles as a realtime audience goal, scopes live alignment to optional pre-composition delay, and documents that a platform VOD of a stream inherits the live stream and cannot be repaired retroactively.
+By default live streams carry clean program video and audio: `subtitles` textbox sources have `burn_in = false` (they render nothing live; captions are in the dock, SRT/tx3g tracks and offline VOD exports), and `[sources.dubbing] live = false` archives synthesized dub clips for offline VOD instead of mixing late dub into program audio. `embed_stream_container` is retired and hidden in Rune: RTMP/FLV has no standard timed-text track, so it is ignored. Delaying the finished RTMP output (for example by 20 s) would delay speech, rendered captions and mixed dub together and cannot align them; true live alignment needs source audio/video delayed before composition/mix, which is not enabled here. A platform VOD generated from a stream inherits whatever the live stream emitted; use `isocast project render-vod` on the local recording for an aligned VOD upload. The live pipeline keeps under 3 s preview/dock latency (measured on M1 2026-12-26 installed build: final captions average 1.9 s and max 2.33 s, partial captions average 1.2 s). The revised 2026-12-31 plan in `.plans/1798211543046-isocast-speech-latency-and-stream-delay.md` records these decisions.
 
 ## Several destinations at once
 

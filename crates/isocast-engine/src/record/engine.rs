@@ -3052,6 +3052,7 @@ impl<P: Platform> Engine<P> {
         *inner.audio_stops.lock() = Some(Vec::new());
         let setup = inner.state.read().setup.clone();
         let cues = inner.speech.cues().clone();
+        let dub = inner.dub.clone();
         let engine_epoch_ns = inner
             .epoch()
             .map(|epoch| epoch.as_nanos())
@@ -3090,6 +3091,23 @@ impl<P: Platform> Engine<P> {
                     }
                     Err(error) => {
                         isocast_diagnostics::diagnostic!("warn"; "subtitles: output failed: {error:#}");
+                    }
+                }
+                match crate::subtitles::write_speech_artifacts(
+                    folder,
+                    manifest,
+                    &setup,
+                    &cues,
+                    &dub.clips(),
+                    engine_epoch_ns,
+                ) {
+                    Ok(paths) => {
+                        for path in paths {
+                            isocast_diagnostics::diagnostic!("info"; "speech: wrote artifacts {}", path.display());
+                        }
+                    }
+                    Err(error) => {
+                        isocast_diagnostics::diagnostic!("warn"; "speech: artifacts failed: {error:#}");
                     }
                 }
                 if let Some(callback) = user_on_take {

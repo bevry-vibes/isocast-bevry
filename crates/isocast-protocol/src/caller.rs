@@ -182,6 +182,7 @@ pub fn local_only_reason(method: &Method) -> Option<&'static str> {
         Method::BugReport(_)
         | Method::SpeedTest(_)
         | Method::TakeExportNle(_)
+        | Method::TakeRenderVod(_)
         | Method::Status
         | Method::Devices
         | Method::Get(_)
