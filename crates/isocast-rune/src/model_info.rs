@@ -11,6 +11,15 @@ pub fn summary(field: &str, value: &str) -> Option<String> {
         ("asr_engine", "trelis") => {
             "Maker: Trelis · License: proprietary streaming service · Cloud model, not bundled or open-weight · Slower model load and needs connectivity; not included in this build."
         }
+        ("asr_engine", "tiny_asr") => {
+            "Maker: TinyASR · License: Apache-2.0 (Silero VAD MIT) · Runs locally and offline in-process via the native Rust tinyasr crate · English and Indonesian packs (about 35 MB each); measured 46-74x realtime on M1, accuracy below Whisper on Indonesian/shared-mic fixtures."
+        }
+        ("asr_engine", "peel") => {
+            "Maker: BananaPeelLabs Peel Listen 1 · License: Apache-2.0 · Runs locally and offline in-process via ONNX Runtime · English only, 71 MB weights; measured 11-38x realtime on M1."
+        }
+        ("asr_engine", "kirinki") => {
+            "Maker: Feanor Labs Kirinki-110M · License: CC-BY-4.0 (ASR weights) and Apache-2.0 (bundled tools) · Runs locally and offline in-process via ONNX Runtime · English only, 73-190x realtime measured on M1; raw ASR without the Edit-14M cleanup pass."
+        }
         ("asr_engine", "desert_ant") => {
             "Maker: Desert Ant · License: open-weight via the installed desertant model · Runs locally and offline through the desertant CLI after a model pull · 25 languages with auto-detect; slower CLI calls, performance unmeasured."
         }
@@ -23,6 +32,12 @@ pub fn summary(field: &str, value: &str) -> Option<String> {
         ("tts_engine", "arbo") => {
             "Maker: ARBO-TEAM ArboTTS · License: Apache-2.0 · Runs locally and offline in-process via ONNX · Nina/Omar fp32 voices (~64 MB); CPU load depends on synthesis length, performance unmeasured."
         }
+        ("tts_engine", "echo_air") => {
+            "Maker: webAI (Echo-Air, a 4-bit build of Gradium Phonon 31m) · Model license: webAI Non-Commercial License 1.0 · Runtime: ptts CLI (native backend, no PyTorch; MIT OR Apache-2.0) · Runs locally and offline on CPU; English only (about 55 MB). Measured about 5.5 s for 4.1 s audio including load on M1."
+        }
+        ("tts_engine", "zonos3") => {
+            "Maker: Zyphra ZONOS3-Mini · License: Apache-2.0 · Native C++ zonos3-server helper (MIT runtime) with GGUF weights (~1.16 GB), runs locally and offline on Apple silicon Metal · 43 languages including English and Indonesian, zero-shot voice cloning; 16-30 s server startup on M1, conditioned 1.56-2.39x realtime."
+        }
         ("tts_engine", "say") => {
             "Maker: Apple macOS say voices · License: bundled macOS system voices · Runs locally and offline through the system voice engine · Quality and availability vary by installed voice; performance unmeasured."
         }
@@ -34,6 +49,9 @@ pub fn summary(field: &str, value: &str) -> Option<String> {
         }
         ("voice", "omar") => {
             "ArboTTS Omar v3.1.0 · Maker: ARBO-TEAM · License: Apache-2.0 · Local/offline ONNX voice, about 64 MB · Performance unmeasured."
+        }
+        ("voice", "default") => {
+            "Default voice · For Echo-Air: webAI/Gradium, webAI Non-Commercial License 1.0, local GGUF, English only. For ZONOS3-Mini: Zyphra, Apache-2.0, unconditional/default speaker via local zonos3-server."
         }
         ("voice", "Samantha") => {
             "macOS Samantha system voice · Maker: Apple · License: bundled macOS voice · Local/offline system TTS; performance unmeasured."

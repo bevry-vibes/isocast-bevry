@@ -151,6 +151,9 @@ pub struct SpeechTranscribeParams {
     /// Ask Whisper for an English translation of the speech.
     #[serde(default)]
     pub translate: bool,
+    /// ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`.
+    #[serde(default = "speech_asr_engine")]
+    pub engine: String,
 }
 
 /// Parameters of `speech_translate`: text to translate locally.
@@ -173,7 +176,10 @@ pub struct SpeechSpeakParams {
     pub text: String,
     /// Output WAV path (48 kHz mono 16-bit PCM).
     pub output: std::path::PathBuf,
-    /// ArboTTS voice: `nina` (default) or `omar`.
+    /// TTS engine: `arbo` (default), `echo_air`, or `zonos3`.
+    #[serde(default = "speech_tts_engine")]
+    pub engine: String,
+    /// Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini.
     #[serde(default = "speech_voice")]
     pub voice: String,
     /// Speaking speed multiplier (default 1.0).
@@ -201,6 +207,14 @@ fn speech_language() -> String {
 
 fn speech_target_language() -> String {
     "id".into()
+}
+
+fn speech_asr_engine() -> String {
+    "whisper".into()
+}
+
+fn speech_tts_engine() -> String {
+    "arbo".into()
 }
 
 fn speech_voice() -> String {
@@ -875,6 +889,43 @@ program = { enabled = false, encoder = { codec = "hevc" } }
             issues
                 .iter()
                 .any(|i| i.path.ends_with(".spectra") && i.message.contains("at least one")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn english_only_models_reject_indonesian_outputs() {
+        let setup = subtitle_setup(
+            "source_language = \"id\"\nasr_engine = \"peel\"\n[sources.subtitles]\ntarget_language = \"none\"",
+            "source = \"speech\"\nlanguage = \"id\"",
+        );
+        let issues = setup.validate();
+        assert!(
+            issues.iter().any(
+                |i| i.path == "sources.speech.asr_engine" && i.message.contains("English only")
+            ),
+            "{issues:?}"
+        );
+        let kirinki = subtitle_setup(
+            "source_language = \"id\"\nasr_engine = \"kirinki\"\n[sources.subtitles]\ntarget_language = \"none\"",
+            "source = \"speech\"\nlanguage = \"id\"",
+        );
+        let issues = kirinki.validate();
+        assert!(
+            issues.iter().any(|i| i.path == "sources.speech.asr_engine"
+                && i.message.contains("Kirinki-110M understands English only")),
+            "{issues:?}"
+        );
+        let dubbing = subtitle_setup(
+            "source_language = \"en\"\n[sources.dubbing]\ntarget_language = \"id\"\ntts_engine = \"echo_air\"\nvoice = \"default\"",
+            "source = \"speech\"\nlanguage = \"id\"",
+        );
+        let issues = dubbing.validate();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.path == "sources.speech.dubbing.tts_engine"
+                    && i.message.contains("Echo-Air speaks English only")),
             "{issues:?}"
         );
     }

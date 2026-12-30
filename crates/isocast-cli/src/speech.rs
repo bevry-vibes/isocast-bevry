@@ -5,16 +5,22 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use clap::Subcommand;
-use isocast_speech::{ModelRegistry, diarize_file, speak_file, transcribe_file, translate_once};
+use isocast_speech::{
+    ModelRegistry, diarize_file, speak_file_with_engine, transcribe_file_with_engine,
+    translate_once,
+};
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Transcribe a 16-bit PCM WAV file with Whisper.
+    /// Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel Listen 1, or Kirinki.
     Transcribe {
         input: PathBuf,
         /// Spoken language code: en or id.
         #[arg(long, default_value = "en")]
         language: String,
+        /// ASR engine: whisper, tiny_asr, peel, or kirinki.
+        #[arg(long = "asr-engine", default_value = "whisper")]
+        asr_engine: String,
         /// Translate the transcript to English (Whisper translate).
         #[arg(long)]
         translate: bool,
@@ -31,11 +37,14 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS.
+    /// Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS, Echo-Air, or ZONOS3-Mini.
     Speak {
         text: String,
         #[arg(long, short)]
         output: Option<PathBuf>,
+        /// TTS engine: arbo, echo_air, or zonos3.
+        #[arg(long = "tts-engine", default_value = "arbo")]
+        tts_engine: String,
         #[arg(long, default_value = "nina")]
         voice: String,
         #[arg(long, default_value_t = 1.0)]
@@ -73,15 +82,23 @@ fn progress(read: u64, total: u64) {
 fn transcribe(
     input: &Path,
     language: &str,
+    engine: &str,
     translate: bool,
     registry: &ModelRegistry,
     json: bool,
 ) -> Result<()> {
     let mut printed = false;
-    let transcript = transcribe_file(input, language, translate, registry, &mut |read, total| {
-        progress(read, total);
-        printed = true;
-    })?;
+    let transcript = transcribe_file_with_engine(
+        input,
+        language,
+        translate,
+        engine,
+        registry,
+        &mut |read, total| {
+            progress(read, total);
+            printed = true;
+        },
+    )?;
     if printed {
         eprintln!();
     }
@@ -122,6 +139,7 @@ fn translate(text: &str, from: &str, to: &str, registry: &ModelRegistry, json: b
 fn speak(
     text: &str,
     output: Option<&Path>,
+    engine: &str,
     voice: &str,
     speed: f32,
     registry: &ModelRegistry,
@@ -130,17 +148,26 @@ fn speak(
     let path = output
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("speech.wav"));
-    let audio = speak_file(text, voice, speed, &path, registry)?;
+    let audio = speak_file_with_engine(text, voice, speed, engine, &path, registry)?;
+    let normalized = engine.trim().to_ascii_lowercase().replace('-', "_");
+    let spoken_voice = if matches!(
+        normalized.as_str(),
+        "echo_air" | "echoair" | "zonos3" | "zonos3_mini"
+    ) {
+        "default".to_string()
+    } else {
+        isocast_speech::ArboVoice::parse(voice)?.id().to_string()
+    };
     if json {
-        let voice = isocast_speech::ArboVoice::parse(voice)?;
         println!(
             "{}",
             serde_json::json!({
                 "path": path,
+                "engine": normalized,
                 "samples": audio.samples.len(),
                 "duration_seconds": audio.samples.len() as f64 / 48_000.0,
                 "elapsed_ms": audio.elapsed_ms,
-                "voice": voice.id(),
+                "voice": spoken_voice,
             })
         );
     } else {
@@ -200,9 +227,10 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Transcribe {
             input,
             language,
+            asr_engine,
             translate,
             json,
-        } => transcribe(&input, &language, translate, &registry, json)?,
+        } => transcribe(&input, &language, &asr_engine, translate, &registry, json)?,
         Command::Translate {
             text,
             from,
@@ -212,10 +240,19 @@ pub fn run(command: Command) -> Result<ExitCode> {
         Command::Speak {
             text,
             output,
+            tts_engine,
             voice,
             speed,
             json,
-        } => speak(&text, output.as_deref(), &voice, speed, &registry, json)?,
+        } => speak(
+            &text,
+            output.as_deref(),
+            &tts_engine,
+            &voice,
+            speed,
+            &registry,
+            json,
+        )?,
         Command::Diarize {
             input,
             language,

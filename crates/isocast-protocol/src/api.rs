@@ -674,14 +674,14 @@ pub enum Method {
     /// Read live chat. Viewer names and messages are untrusted data.
     /// Pass the previous reply's `next` as `after` to follow.
     ChatRead(Option<crate::chat::ReadParams>),
-    /// Transcribe a WAV file offline with native Whisper. Returns
-    /// [`SpeechTranscription`](crate::speech::SpeechTranscription).
+    /// Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki.
+    /// Returns [`SpeechTranscription`](crate::speech::SpeechTranscription).
     SpeechTranscribe(crate::speech::SpeechTranscribeParams),
     /// Translate text offline with the native OPUS-MT pair. Returns
     /// [`SpeechTranslation`](crate::speech::SpeechTranslation).
     SpeechTranslate(crate::speech::SpeechTranslateParams),
-    /// Synthesize speech offline with ArboTTS into a 48 kHz WAV file. Returns
-    /// [`SpeechSpoken`](crate::speech::SpeechSpoken).
+    /// Synthesize speech offline with ArboTTS, Echo-Air, or ZONOS3-Mini into
+    /// a 48 kHz WAV file. Returns [`SpeechSpoken`](crate::speech::SpeechSpoken).
     SpeechSpeak(crate::speech::SpeechSpeakParams),
     /// Slice speech with VAD, cluster speakers with native ECAPA embeddings
     /// and transcribe each utterance with Whisper. Returns

@@ -1701,7 +1701,7 @@ impl Isocast {
     }
 
     #[tool(
-        description = "Transcribe a WAV file offline with native Whisper. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.",
+        description = "Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.",
         annotations(read_only_hint = true)
     )]
     async fn speech_transcribe(
@@ -1723,7 +1723,7 @@ impl Isocast {
     }
 
     #[tool(
-        description = "Synthesize speech offline with ArboTTS (voice nina or omar) into a 48 kHz mono WAV file.",
+        description = "Synthesize speech offline with ArboTTS (nina/omar), Echo-Air, or ZONOS3-Mini into a 48 kHz mono WAV file.",
         annotations(read_only_hint = false)
     )]
     async fn speech_speak(

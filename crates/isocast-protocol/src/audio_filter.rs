@@ -713,8 +713,11 @@ macro_rules! audio_filter_kinds {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Subtitles {
     /// Speech recognition engine: `whisper` (default; local open-weight
-    /// Whisper), `trelis` (Trelis streaming-transcription-1), or
-    /// `desert_ant` (Desert Ant Voz through the installed desertant CLI).
+    /// Whisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`
+    /// (local TinyASR English/Indonesian Rust models), `peel` (local Peel
+    /// Listen 1 English ONNX transducer), `kirinki` (local Kirinki-110M
+    /// English ONNX recogniser), or `desert_ant` (Desert Ant Voz through
+    /// the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: SubtitlesAsr,
     /// Translation engine: `opus` (default; local OPUS-MT) or
@@ -760,8 +763,9 @@ pub struct Subtitles {
 /// recognition and translation with the source's subtitles output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Dubbing {
-    /// Speech recognition engine: `whisper` (default), `trelis`, or
-    /// `desert_ant` (Desert Ant Voz through the installed desertant CLI).
+    /// Speech recognition engine: `whisper` (default), `trelis`, `tiny_asr`,
+    /// `peel`, `kirinki`, or `desert_ant` (Desert Ant Voz through the
+    /// installed desertant CLI).
     #[serde(default)]
     pub asr_engine: SubtitlesAsr,
     /// Translation engine: `opus` (default) or `foundation`.
@@ -775,8 +779,10 @@ pub struct Dubbing {
     #[serde(default = "dubbing_target_language")]
     pub target_language: SubtitlesLanguage,
     /// Speech synthesis engine: `arbo` (default; local open-weight
-    /// ArboTTS), `say` (optional macOS voice), or `siri` (optional
-    /// macOS voice).
+    /// ArboTTS), `say` (optional macOS voice), `echo_air` (optional
+    /// English Echo-Air through the installed ptts helper), `zonos3` (optional
+    /// multilingual ZONOS3-Mini through the native zonos3-server helper), or
+    /// `siri` (optional macOS voice).
     #[serde(default)]
     pub tts_engine: DubbingTts,
     /// Voice name for the selected synthesis engine, such as `nina` or
@@ -809,6 +815,10 @@ pub enum DubbingTts {
     Arbo,
     /// Optional macOS `say` voice adapter.
     Say,
+    /// Optional Echo-Air English GGUF model through the installed ptts helper.
+    EchoAir,
+    /// Optional ZONOS3-Mini multilingual GGUF model through the native zonos3-server helper.
+    Zonos3,
     /// Optional macOS Siri voice adapter.
     Siri,
 }
@@ -822,6 +832,12 @@ pub enum SubtitlesAsr {
     Whisper,
     /// Trelis streaming-transcription-1 (20 languages, slow model load).
     Trelis,
+    /// TinyASR native Rust models (English/Indonesian; tinylid autodetects language).
+    TinyAsr,
+    /// Peel Listen 1 English-only ONNX transducer (ONNX Runtime in-process).
+    Peel,
+    /// Kirinki-110M English-only ONNX TDT recogniser (ONNX Runtime in-process).
+    Kirinki,
     /// Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).
     DesertAnt,
 }

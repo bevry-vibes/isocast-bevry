@@ -853,21 +853,23 @@ Diarize a WAV file offline: VAD slices utterances, ECAPA ONNX embeddings cluster
 
 ## speech_speak
 
-Synthesize speech offline with ArboTTS (voice nina or omar) into a 48 kHz mono WAV file.
+Synthesize speech offline with ArboTTS (nina/omar), Echo-Air, or ZONOS3-Mini into a 48 kHz mono WAV file.
 
 | Argument | Type | Description |
 |---|---|---|
+| `engine` | string | TTS engine: `arbo` (default), `echo_air`, or `zonos3`. |
 | `output` (required) | string | Output WAV path (48 kHz mono 16-bit PCM). |
 | `speed` | number | Speaking speed multiplier (default 1.0). |
 | `text` (required) | string |  |
-| `voice` | string | ArboTTS voice: `nina` (default) or `omar`. |
+| `voice` | string | Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini. |
 
 ## speech_transcribe
 
-Transcribe a WAV file offline with native Whisper. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.
+Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki. Language en/id; translate asks Whisper for English. Returns text, segments, elapsed_ms.
 
 | Argument | Type | Description |
 |---|---|---|
+| `engine` | string | ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`. |
 | `language` | string | Spoken language code: `en` (default) or `id`. |
 | `path` (required) | string | WAV file path (16-bit PCM or 32-bit float, any channel count). |
 | `translate` | boolean | Ask Whisper for an English translation of the speech. |

@@ -322,6 +322,24 @@ app, verified by SHA-256 by isocast-speech's registry):
 - ECAPA-TDNN VoxCeleb speaker embeddings (SpeechBrain Apache-2.0 base;
   kenrunio/transcriber-speaker-onnx Apache-2.0 ONNX conversion,
   https://huggingface.co/kenrunio/transcriber-speaker-onnx)
+- TinyASR English pack (en/es/it/pt) and Indonesian pack (id/ms), Silero VAD
+  and tinylid language identification (TinyASR Apache-2.0, Silero VAD MIT;
+  https://huggingface.co/TelegramMessenger/TinyASR; native runtime is the
+  Apache-2.0 tinyasr Rust crate)
+- Peel Listen 1 71 MB English Zipformer transducer ONNX files and tokens
+  (Apache-2.0; https://huggingface.co/BananaPeelLabs/peel-listen-1)
+- Kirinki-110M INT8 ONNX encoder, decoder, joint, mel frontend inputs and
+  vocabulary (ASR weights CC-BY-4.0, tools Apache-2.0;
+  https://huggingface.co/FeanorLabs/Kirinki-110M; the Edit-14M pass is not
+  bundled)
+- Echo-Air 4-bit GGUF, config, tokenizer and default voice (model weights
+  webAI Non-Commercial License 1.0, https://huggingface.co/webAI-Official/Echo-Air;
+  requires the separately installed ptts CLI (native backend, no PyTorch),
+  MIT OR Apache-2.0, https://github.com/gradium-ai/xn-ptts)
+- ZONOS3-Mini backbone, decoder and speaker-encoder GGUF files
+  (Apache-2.0; https://huggingface.co/Zyphra/ZONOS3-Mini; requires the
+  separately built native zonos3-server helper from
+  https://github.com/Zyphra/ZONOS3, MIT)
 Optional macOS voices use the operating system's /usr/bin/say voices and ship
 no model weights with Isocast.
 """)

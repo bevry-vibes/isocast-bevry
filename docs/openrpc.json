@@ -6859,7 +6859,7 @@
               }
             ],
             "default": "arbo",
-            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), or `siri` (optional macOS\nvoice)."
+            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), `echo_air` (optional\nEnglish Echo-Air through the installed ptts helper), `zonos3` (optional\nmultilingual ZONOS3-Mini through the native zonos3-server helper), or\n`siri` (optional macOS voice)."
           },
           "voice": {
             "default": "nina",
@@ -6898,7 +6898,7 @@
               }
             ],
             "default": "arbo",
-            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), or `siri` (optional macOS\nvoice)."
+            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), `echo_air` (optional\nEnglish Echo-Air through the installed ptts helper), `zonos3` (optional\nmultilingual ZONOS3-Mini through the native zonos3-server helper), or\n`siri` (optional macOS voice)."
           },
           "voice": {
             "default": "nina",
@@ -6924,6 +6924,16 @@
           {
             "const": "say",
             "description": "Optional macOS `say` voice adapter.",
+            "type": "string"
+          },
+          {
+            "const": "echo_air",
+            "description": "Optional Echo-Air English GGUF model through the installed ptts helper.",
+            "type": "string"
+          },
+          {
+            "const": "zonos3",
+            "description": "Optional ZONOS3-Mini multilingual GGUF model through the native zonos3-server helper.",
             "type": "string"
           },
           {
@@ -25910,7 +25920,7 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), or\n`desert_ant` (Desert Ant Voz through the installed desertant CLI)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), or `desert_ant` (Desert Ant Voz through\nthe installed desertant CLI)."
           },
           "diarize": {
             "default": false,
@@ -25991,7 +26001,7 @@
               }
             ],
             "default": "whisper",
-            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), or\n`desert_ant` (Desert Ant Voz through the installed desertant CLI)."
+            "description": "Speech recognition engine: `whisper` (default; local open-weight\nWhisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`\n(local TinyASR English/Indonesian Rust models), `peel` (local Peel\nListen 1 English ONNX transducer), `kirinki` (local Kirinki-110M\nEnglish ONNX recogniser), or `desert_ant` (Desert Ant Voz through\nthe installed desertant CLI)."
           },
           "diarize": {
             "default": false,
@@ -26072,6 +26082,11 @@
         "additionalProperties": false,
         "description": "Parameters of `speech_speak`: synthesize text into a WAV file.",
         "properties": {
+          "engine": {
+            "default": "arbo",
+            "description": "TTS engine: `arbo` (default), `echo_air`, or `zonos3`.",
+            "type": "string"
+          },
           "output": {
             "description": "Output WAV path (48 kHz mono 16-bit PCM).",
             "type": "string"
@@ -26087,7 +26102,7 @@
           },
           "voice": {
             "default": "nina",
-            "description": "ArboTTS voice: `nina` (default) or `omar`.",
+            "description": "Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini.",
             "type": "string"
           }
         },
@@ -26160,6 +26175,11 @@
         "additionalProperties": false,
         "description": "Parameters of `speech_transcribe`: a WAV file to recognize with Whisper.",
         "properties": {
+          "engine": {
+            "default": "whisper",
+            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`.",
+            "type": "string"
+          },
           "language": {
             "default": "en",
             "description": "Spoken language code: `en` (default) or `id`.",
@@ -28263,6 +28283,21 @@
           {
             "const": "trelis",
             "description": "Trelis streaming-transcription-1 (20 languages, slow model load).",
+            "type": "string"
+          },
+          {
+            "const": "tiny_asr",
+            "description": "TinyASR native Rust models (English/Indonesian; tinylid autodetects language).",
+            "type": "string"
+          },
+          {
+            "const": "peel",
+            "description": "Peel Listen 1 English-only ONNX transducer (ONNX Runtime in-process).",
+            "type": "string"
+          },
+          {
+            "const": "kirinki",
+            "description": "Kirinki-110M English-only ONNX TDT recogniser (ONNX Runtime in-process).",
             "type": "string"
           },
           {
@@ -38236,10 +38271,19 @@
       }
     },
     {
-      "description": "Transcribe a WAV file offline with native Whisper. Returns\n[`SpeechTranscription`](crate::speech::SpeechTranscription).",
+      "description": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki.\nReturns [`SpeechTranscription`](crate::speech::SpeechTranscription).",
       "name": "speech_transcribe",
       "paramStructure": "by-name",
       "params": [
+        {
+          "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`.",
+          "name": "engine",
+          "schema": {
+            "default": "whisper",
+            "description": "ASR engine: `whisper` (default), `tiny_asr`, `peel`, or `kirinki`.",
+            "type": "string"
+          }
+        },
         {
           "description": "Spoken language code: `en` (default) or `id`.",
           "name": "language",
@@ -38274,7 +38318,7 @@
           "$ref": "#/components/schemas/SpeechTranscription"
         }
       },
-      "summary": "Transcribe a WAV file offline with native Whisper.",
+      "summary": "Transcribe a WAV file offline with Whisper, TinyASR, Peel, or Kirinki.",
       "x-isocast-params": {
         "$ref": "#/components/schemas/SpeechTranscribeParams"
       }
@@ -38322,10 +38366,19 @@
       }
     },
     {
-      "description": "Synthesize speech offline with ArboTTS into a 48 kHz WAV file. Returns\n[`SpeechSpoken`](crate::speech::SpeechSpoken).",
+      "description": "Synthesize speech offline with ArboTTS, Echo-Air, or ZONOS3-Mini into\na 48 kHz WAV file. Returns [`SpeechSpoken`](crate::speech::SpeechSpoken).",
       "name": "speech_speak",
       "paramStructure": "by-name",
       "params": [
+        {
+          "description": "TTS engine: `arbo` (default), `echo_air`, or `zonos3`.",
+          "name": "engine",
+          "schema": {
+            "default": "arbo",
+            "description": "TTS engine: `arbo` (default), `echo_air`, or `zonos3`.",
+            "type": "string"
+          }
+        },
         {
           "description": "Output WAV path (48 kHz mono 16-bit PCM).",
           "name": "output",
@@ -38353,11 +38406,11 @@
           }
         },
         {
-          "description": "ArboTTS voice: `nina` (default) or `omar`.",
+          "description": "Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini.",
           "name": "voice",
           "schema": {
             "default": "nina",
-            "description": "ArboTTS voice: `nina` (default) or `omar`.",
+            "description": "Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini.",
             "type": "string"
           }
         }
@@ -38368,7 +38421,7 @@
           "$ref": "#/components/schemas/SpeechSpoken"
         }
       },
-      "summary": "Synthesize speech offline with ArboTTS into a 48 kHz WAV file.",
+      "summary": "Synthesize speech offline with ArboTTS, Echo-Air, or ZONOS3-Mini into a 48 kHz WAV file.",
       "x-isocast-params": {
         "$ref": "#/components/schemas/SpeechSpeakParams"
       }

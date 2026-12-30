@@ -15,9 +15,9 @@ use isocast_protocol::{
     SubtitlesTargetLanguage, SubtitlesTranslator,
 };
 use isocast_speech::{
-    ArboTts, ArboVoice, Direction, EcapaEmbedder, EnergyVad, ModelRegistry, OnlineDiarizer, OpusMt,
-    Transcript, TranscriptSegment, VadConfig, VadEvent, WhisperAsr, clean_transcript,
-    whisper_available,
+    ArboTts, ArboVoice, Direction, EcapaEmbedder, EnergyVad, KirinkiAsr, ModelRegistry,
+    OnlineDiarizer, OpusMt, PeelAsr, TinyAsr, TinyLanguageId, Transcript, TranscriptSegment,
+    VadConfig, VadEvent, WhisperAsr, clean_transcript, whisper_available,
 };
 use std::sync::Condvar;
 
@@ -580,6 +580,29 @@ fn whisper_model_id(language: SpeechLanguage) -> &'static str {
     }
 }
 
+fn tinyasr_ready(registry: &ModelRegistry, language: SpeechLanguage) -> bool {
+    isocast_speech::tiny_asr::ready(registry, language.language().map(|l| l.code()))
+}
+
+fn tinyasr_models(language: SpeechLanguage) -> Vec<String> {
+    isocast_speech::tiny_asr::model_ids(language.language().map(|l| l.code()))
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn peel_ready(registry: &ModelRegistry) -> bool {
+    ModelRegistry::spec("peel-listen-1")
+        .map(|spec| registry.status(spec).installed)
+        .unwrap_or(false)
+}
+
+fn kirinki_ready(registry: &ModelRegistry) -> bool {
+    ModelRegistry::spec("kirinki-110m")
+        .map(|spec| registry.status(spec).installed)
+        .unwrap_or(false)
+}
+
 #[derive(Default)]
 struct DubbingDock {
     clips: u64,
@@ -614,6 +637,11 @@ struct Shared {
     registry: ModelRegistry,
     epoch: Arc<AtomicI64>,
     asr: Mutex<Option<(PathBuf, Arc<WhisperAsr>)>>,
+    tiny_asr: Mutex<HashMap<&'static str, Arc<Mutex<TinyAsr>>>>,
+    tiny_lid: Mutex<Option<Arc<Mutex<TinyLanguageId>>>>,
+    peel: Mutex<Option<Arc<PeelAsr>>>,
+    kirinki: Mutex<Option<Arc<KirinkiAsr>>>,
+    zonos3: Mutex<Option<Arc<Mutex<isocast_speech::zonos3::Zonos3>>>>,
     translators: Mutex<HashMap<(String, String), Arc<OpusMt>>>,
     tts: Mutex<Option<(ArboVoice, Arc<Mutex<ArboTts>>)>>,
     ecapa: Mutex<Option<Arc<Mutex<EcapaEmbedder>>>>,
@@ -703,6 +731,84 @@ impl Shared {
         asr
     }
 
+    fn tiny_asr(&self, language: &'static str) -> anyhow::Result<Arc<Mutex<TinyAsr>>> {
+        let mut guard = self.tiny_asr.lock();
+        if let Some(existing) = guard.get(language) {
+            return Ok(existing.clone());
+        }
+        let loaded = Arc::new(Mutex::new(TinyAsr::load(language, &self.registry)?));
+        guard.insert(language, loaded.clone());
+        Ok(loaded)
+    }
+
+    fn tiny_lid(&self) -> anyhow::Result<Arc<Mutex<TinyLanguageId>>> {
+        let mut guard = self.tiny_lid.lock();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let loaded = Arc::new(Mutex::new(TinyLanguageId::load(&self.registry)?));
+        *guard = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    fn peel(&self) -> anyhow::Result<Arc<PeelAsr>> {
+        let mut guard = self.peel.lock();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let loaded = Arc::new(PeelAsr::load(&self.registry)?);
+        *guard = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    fn kirinki(&self) -> anyhow::Result<Arc<KirinkiAsr>> {
+        let mut guard = self.kirinki.lock();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let loaded = Arc::new(KirinkiAsr::load(&self.registry)?);
+        *guard = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    fn zonos3(&self) -> anyhow::Result<Arc<Mutex<isocast_speech::zonos3::Zonos3>>> {
+        let mut guard = self.zonos3.lock();
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let loaded = Arc::new(Mutex::new(isocast_speech::zonos3::Zonos3::start(
+            &self.registry,
+        )?));
+        *guard = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    fn tiny_asr_transcribe(
+        &self,
+        requested: SpeechLanguage,
+        samples: &[f32],
+    ) -> anyhow::Result<Transcript> {
+        let code: &'static str = match requested.language() {
+            Some(language) => language.code(),
+            None => {
+                let lid = self.tiny_lid()?;
+                let detected = lid.lock().detect(samples);
+                let Some((detected, _)) = detected else {
+                    anyhow::bail!(
+                        "TinyASR language detection found no English or Indonesian speech"
+                    );
+                };
+                match detected.as_str() {
+                    "en" => "en",
+                    "id" => "id",
+                    other => anyhow::bail!("TinyASR cannot transcribe detected language {other:?}"),
+                }
+            }
+        };
+        let model = self.tiny_asr(code)?;
+        model.lock().transcribe(samples)
+    }
+
     fn ecapa(&self) -> anyhow::Result<Arc<Mutex<EcapaEmbedder>>> {
         let mut guard = self.ecapa.lock();
         if let Some(existing) = guard.as_ref() {
@@ -790,6 +896,21 @@ impl Shared {
             engines.push(pair);
             if matches!(pair.1, SubtitlesAsr::Whisper | SubtitlesAsr::Trelis) {
                 let _ = self.asr(pair.0).warm();
+            } else if pair.1 == SubtitlesAsr::TinyAsr {
+                match pair.0.language() {
+                    Some(language) => {
+                        let _ = self.tiny_asr(language.code());
+                    }
+                    None => {
+                        let _ = self.tiny_lid();
+                        let _ = self.tiny_asr("en");
+                        let _ = self.tiny_asr("id");
+                    }
+                }
+            } else if pair.1 == SubtitlesAsr::Peel {
+                let _ = self.peel();
+            } else if pair.1 == SubtitlesAsr::Kirinki {
+                let _ = self.kirinki();
             }
         }
         let targets = config
@@ -825,10 +946,19 @@ impl Shared {
             }
         }
         for pipeline in &config.dubbing {
-            if pipeline.settings.tts_engine == DubbingTts::Arbo
-                && let Ok(voice) = ArboVoice::parse(&pipeline.settings.voice)
-            {
-                let _ = self.arbo(voice);
+            match pipeline.settings.tts_engine {
+                DubbingTts::Arbo => {
+                    if let Ok(voice) = ArboVoice::parse(&pipeline.settings.voice) {
+                        let _ = self.arbo(voice);
+                    }
+                }
+                DubbingTts::EchoAir => {
+                    let _ = isocast_speech::echo_air_tts::ensure_model(&self.registry);
+                }
+                DubbingTts::Zonos3 => {
+                    let _ = self.zonos3();
+                }
+                DubbingTts::Say | DubbingTts::Siri => {}
             }
         }
     }
@@ -936,6 +1066,11 @@ impl SpeechRuntime {
                 registry,
                 epoch,
                 asr: Mutex::new(None),
+                tiny_asr: Mutex::new(HashMap::new()),
+                tiny_lid: Mutex::new(None),
+                peel: Mutex::new(None),
+                kirinki: Mutex::new(None),
+                zonos3: Mutex::new(None),
                 translators: Mutex::new(HashMap::new()),
                 tts: Mutex::new(None),
                 ecapa: Mutex::new(None),
@@ -1108,6 +1243,20 @@ impl SpeechRuntime {
                         config.source, pipeline.pipeline
                     ));
                 }
+                if pipeline.settings.tts_engine == DubbingTts::EchoAir {
+                    if !isocast_speech::echo_air_tts::available() {
+                        self.shared.warn(format!(
+                            "speech: {} ({}): Echo-Air needs the ptts CLI installed or ISOCAST_PTTS_BIN set",
+                            config.source, pipeline.pipeline
+                        ));
+                    }
+                    if pipeline.settings.target_language != SubtitlesLanguage::English {
+                        self.shared.warn(format!(
+                            "speech: {} ({}): Echo-Air speaks English only; choose English or ArboTTS",
+                            config.source, pipeline.pipeline
+                        ));
+                    }
+                }
             }
         }
         let mut statuses = Vec::new();
@@ -1119,12 +1268,21 @@ impl SpeechRuntime {
                 .is_some_and(|handle| handle.alive.load(Ordering::SeqCst));
             for pipeline in &config.subtitles {
                 let desert = pipeline.settings.asr_engine == SubtitlesAsr::DesertAnt;
+                let tiny = pipeline.settings.asr_engine == SubtitlesAsr::TinyAsr;
+                let peel = pipeline.settings.asr_engine == SubtitlesAsr::Peel;
+                let kirinki = pipeline.settings.asr_engine == SubtitlesAsr::Kirinki;
                 let model_id = whisper_model_id(pipeline.settings.source_language);
                 let model = ModelRegistry::spec(model_id)
                     .map(|spec| self.shared.registry.status(spec))
                     .ok();
                 let installed = if desert {
                     crate::desertant::available()
+                } else if tiny {
+                    tinyasr_ready(&self.shared.registry, pipeline.settings.source_language)
+                } else if peel {
+                    peel_ready(&self.shared.registry)
+                } else if kirinki {
+                    kirinki_ready(&self.shared.registry)
                 } else {
                     model.as_ref().is_some_and(|m| m.installed)
                 };
@@ -1142,6 +1300,42 @@ impl SpeechRuntime {
                         "listening; diarizing with Desert Ant Voz".to_string()
                     } else {
                         "listening; using Desert Ant Voz".to_string()
+                    }
+                } else if tiny && !installed {
+                    "waiting for TinyASR models: not cached".to_string()
+                } else if tiny {
+                    if !running {
+                        "source audio is not running yet".to_string()
+                    } else if diarizes && !ecapa_ready {
+                        "listening; waiting for ECAPA speaker model".to_string()
+                    } else if diarizes {
+                        "listening; diarizing with TinyASR".to_string()
+                    } else {
+                        "listening; using TinyASR".to_string()
+                    }
+                } else if peel && !installed {
+                    "waiting for Peel Listen 1 models: not cached".to_string()
+                } else if peel {
+                    if !running {
+                        "source audio is not running yet".to_string()
+                    } else if diarizes && !ecapa_ready {
+                        "listening; waiting for ECAPA speaker model".to_string()
+                    } else if diarizes {
+                        "listening; diarizing with Peel Listen 1".to_string()
+                    } else {
+                        "listening; using Peel Listen 1".to_string()
+                    }
+                } else if kirinki && !installed {
+                    "waiting for Kirinki-110M models: not cached".to_string()
+                } else if kirinki {
+                    if !running {
+                        "source audio is not running yet".to_string()
+                    } else if diarizes && !ecapa_ready {
+                        "listening; waiting for ECAPA speaker model".to_string()
+                    } else if diarizes {
+                        "listening; diarizing with Kirinki-110M".to_string()
+                    } else {
+                        "listening; using Kirinki-110M".to_string()
                     }
                 } else if !whisper_available() {
                     "whisper.cpp is not linked in this build".to_string()
@@ -1166,6 +1360,24 @@ impl SpeechRuntime {
                 let mut models = if desert {
                     if installed {
                         vec!["desert-ant-voz".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                } else if tiny {
+                    if installed {
+                        tinyasr_models(pipeline.settings.source_language)
+                    } else {
+                        Vec::new()
+                    }
+                } else if peel {
+                    if installed {
+                        vec!["peel-listen-1".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                } else if kirinki {
+                    if installed {
+                        vec!["kirinki-110m".to_string()]
                     } else {
                         Vec::new()
                     }
@@ -1206,12 +1418,21 @@ impl SpeechRuntime {
             }
             for pipeline in &config.dubbing {
                 let desert = pipeline.settings.asr_engine == SubtitlesAsr::DesertAnt;
+                let tiny = pipeline.settings.asr_engine == SubtitlesAsr::TinyAsr;
+                let peel = pipeline.settings.asr_engine == SubtitlesAsr::Peel;
+                let kirinki = pipeline.settings.asr_engine == SubtitlesAsr::Kirinki;
                 let model_id = whisper_model_id(pipeline.settings.source_language);
                 let model = ModelRegistry::spec(model_id)
                     .map(|spec| self.shared.registry.status(spec))
                     .ok();
                 let installed = if desert {
                     crate::desertant::available()
+                } else if tiny {
+                    tinyasr_ready(&self.shared.registry, pipeline.settings.source_language)
+                } else if peel {
+                    peel_ready(&self.shared.registry)
+                } else if kirinki {
+                    kirinki_ready(&self.shared.registry)
                 } else {
                     model.as_ref().is_some_and(|m| m.installed)
                 };
@@ -1225,11 +1446,27 @@ impl SpeechRuntime {
                         target,
                     );
                 let arbo_ready = arbo_model_ready(&self.shared.registry, &pipeline.settings.voice);
+                let echo = pipeline.settings.tts_engine == DubbingTts::EchoAir;
+                let echo_model_ready = ModelRegistry::spec("echo-air")
+                    .map(|spec| self.shared.registry.status(spec).installed)
+                    .unwrap_or(false);
+                let echo_ready =
+                    echo && echo_model_ready && isocast_speech::echo_air_tts::available();
+                let zonos = pipeline.settings.tts_engine == DubbingTts::Zonos3;
+                let zonos_ready = zonos
+                    && isocast_speech::zonos3::model_ready(&self.shared.registry)
+                    && isocast_speech::zonos3::available();
                 let diarizes = pipeline.settings.diarize;
                 let ecapa_ready = ecapa_model_ready(&self.shared.registry);
                 let mut detail = if desert && !installed {
                     "waiting for the desertant CLI: install Desert Ant or choose Whisper"
                         .to_string()
+                } else if tiny && !installed {
+                    "waiting for TinyASR models: not cached".to_string()
+                } else if peel && !installed {
+                    "waiting for Peel Listen 1 models: not cached".to_string()
+                } else if kirinki && !installed {
+                    "waiting for Kirinki-110M models: not cached".to_string()
                 } else if !installed {
                     format!("waiting for {}: not cached", model_id)
                 } else if !running {
@@ -1238,7 +1475,11 @@ impl SpeechRuntime {
                     "listening; waiting for ECAPA speaker model".to_string()
                 } else if needs_translation && !translation_ready {
                     "listening; waiting for OPUS-MT models".to_string()
-                } else if !arbo_ready {
+                } else if echo && !echo_ready {
+                    "listening; waiting for Echo-Air model or ptts CLI".to_string()
+                } else if zonos && !zonos_ready {
+                    "listening; waiting for ZONOS3-Mini model or zonos3-server".to_string()
+                } else if !echo && !zonos && !arbo_ready {
                     "listening; waiting for ArboTTS model".to_string()
                 } else if desert {
                     if diarizes {
@@ -1246,17 +1487,69 @@ impl SpeechRuntime {
                     } else {
                         "listening; dubbing with Desert Ant Voz".to_string()
                     }
+                } else if tiny {
+                    if diarizes {
+                        "listening; diarizing and dubbing with TinyASR".to_string()
+                    } else {
+                        "listening; dubbing with TinyASR".to_string()
+                    }
+                } else if peel {
+                    if diarizes {
+                        "listening; diarizing and dubbing with Peel Listen 1".to_string()
+                    } else {
+                        "listening; dubbing with Peel Listen 1".to_string()
+                    }
+                } else if kirinki {
+                    if diarizes {
+                        "listening; diarizing and dubbing with Kirinki-110M".to_string()
+                    } else {
+                        "listening; dubbing with Kirinki-110M".to_string()
+                    }
+                } else if echo {
+                    if diarizes {
+                        "listening; diarizing and dubbing with Echo-Air".to_string()
+                    } else {
+                        "listening; dubbing with Echo-Air".to_string()
+                    }
+                } else if zonos {
+                    if diarizes {
+                        "listening; diarizing and dubbing with ZONOS3-Mini".to_string()
+                    } else {
+                        "listening; dubbing with ZONOS3-Mini".to_string()
+                    }
                 } else if diarizes {
                     "listening; diarizing and dubbing".to_string()
                 } else {
                     "listening; dubbing".to_string()
                 };
-                if !arbo_ready {
+                if echo && !echo_ready {
+                    detail.push_str(" (Echo-Air model or ptts CLI missing)");
+                } else if zonos && !zonos_ready {
+                    detail.push_str(" (ZONOS3-Mini model or zonos3-server missing)");
+                } else if !echo && !zonos && !arbo_ready {
                     detail.push_str(" (ArboTTS weights not cached)");
                 }
                 let mut models = if desert {
                     if installed {
                         vec!["desert-ant-voz".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                } else if tiny {
+                    if installed {
+                        tinyasr_models(pipeline.settings.source_language)
+                    } else {
+                        Vec::new()
+                    }
+                } else if peel {
+                    if installed {
+                        vec!["peel-listen-1".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                } else if kirinki {
+                    if installed {
+                        vec!["kirinki-110m".to_string()]
                     } else {
                         Vec::new()
                     }
@@ -1273,8 +1566,27 @@ impl SpeechRuntime {
                 {
                     models.push(prefix.to_string());
                 }
-                if arbo_ready && let Ok(voice) = ArboVoice::parse(&pipeline.settings.voice) {
+                if pipeline.settings.tts_engine == DubbingTts::Arbo
+                    && arbo_ready
+                    && let Ok(voice) = ArboVoice::parse(&pipeline.settings.voice)
+                {
                     models.push(voice.id().to_string());
+                }
+                if echo {
+                    if echo_model_ready {
+                        models.push("echo-air".to_string());
+                    }
+                    if isocast_speech::echo_air_tts::available() {
+                        models.push("ptts".to_string());
+                    }
+                }
+                if zonos {
+                    if isocast_speech::zonos3::model_ready(&self.shared.registry) {
+                        models.push("zonos3-mini".to_string());
+                    }
+                    if isocast_speech::zonos3::available() {
+                        models.push("zonos3-server".to_string());
+                    }
                 }
                 statuses.push(SpeechPipelineStatus {
                     source: config.source.clone(),
@@ -1682,6 +1994,19 @@ fn process_speech_job(
                     .asr(requested_language)
                     .transcribe_live(samples, code, false)
             }
+            SubtitlesAsr::TinyAsr => shared.tiny_asr_transcribe(requested_language, samples),
+            SubtitlesAsr::Peel => match requested_language.language() {
+                Some(SubtitlesLanguage::Indonesian) => {
+                    Err(anyhow::anyhow!("Peel Listen 1 understands English only"))
+                }
+                _ => shared.peel().and_then(|asr| asr.transcribe(samples)),
+            },
+            SubtitlesAsr::Kirinki => match requested_language.language() {
+                Some(SubtitlesLanguage::Indonesian) => {
+                    Err(anyhow::anyhow!("Kirinki-110M understands English only"))
+                }
+                _ => shared.kirinki().and_then(|asr| asr.transcribe(samples)),
+            },
             SubtitlesAsr::DesertAnt => shared.desert_ant_transcribe(samples),
         };
         let transcript = match transcript {
@@ -1980,6 +2305,92 @@ fn process_speech_job(
                             )),
                         }
                     }
+                    DubbingTts::EchoAir => {
+                        if target != SubtitlesLanguage::English {
+                            shared.warn(format!(
+                                "speech: {} ({}): Echo-Air speaks English only; choose English or ArboTTS",
+                                config.source, pipeline.pipeline
+                            ));
+                            continue;
+                        }
+                        match isocast_speech::echo_air_tts::synthesize(&dub_text, &shared.registry)
+                        {
+                            Ok(audio) if !audio.samples.is_empty() => {
+                                let synth_ms = audio.elapsed_ms.round() as u64;
+                                let requested_ms = shared.cues.now_ms().saturating_add(40);
+                                let audio_ms = audio.samples.len() as u64 * 1000 / 48_000;
+                                let start = shared.dub.schedule(
+                                    &crate::dub::dub_track_id(&config.source, &pipeline.pipeline),
+                                    (requested_ms as i64) * 48,
+                                    audio.samples,
+                                );
+                                let playback_ms = (start.max(0) as u64) / 48;
+                                let delay_ms = playback_ms.saturating_sub(job.start_ms);
+                                shared.record_dub(&DubRecord {
+                                    source: &config.source,
+                                    pipeline: &pipeline.pipeline,
+                                    engine: "echo_air",
+                                    target: target.code(),
+                                    voice: "default",
+                                    synth_ms,
+                                    audio_ms,
+                                    delay_ms,
+                                    time_ms: job.start_ms,
+                                    playback_ms,
+                                    text: &dub_text,
+                                });
+                            }
+                            Ok(_) => {}
+                            Err(err) => shared.warn(format!(
+                                "speech: {} ({}): Echo-Air unavailable: {err:#}",
+                                config.source, pipeline.pipeline
+                            )),
+                        }
+                    }
+                    DubbingTts::Zonos3 => match shared.zonos3() {
+                        Ok(server) => {
+                            let synthesized = server.lock().synthesize(&dub_text);
+                            match synthesized {
+                                Ok(audio) if !audio.samples.is_empty() => {
+                                    let synth_ms = audio.elapsed_ms.round() as u64;
+                                    let requested_ms = shared.cues.now_ms().saturating_add(40);
+                                    let audio_ms = audio.samples.len() as u64 * 1000 / 48_000;
+                                    let start = shared.dub.schedule(
+                                        &crate::dub::dub_track_id(
+                                            &config.source,
+                                            &pipeline.pipeline,
+                                        ),
+                                        (requested_ms as i64) * 48,
+                                        audio.samples,
+                                    );
+                                    let playback_ms = (start.max(0) as u64) / 48;
+                                    let delay_ms = playback_ms.saturating_sub(job.start_ms);
+                                    shared.record_dub(&DubRecord {
+                                        source: &config.source,
+                                        pipeline: &pipeline.pipeline,
+                                        engine: "zonos3",
+                                        target: target.code(),
+                                        voice: "default",
+                                        synth_ms,
+                                        audio_ms,
+                                        delay_ms,
+                                        time_ms: job.start_ms,
+                                        playback_ms,
+                                        text: &dub_text,
+                                    });
+                                }
+                                Ok(_) => {}
+                                Err(err) => shared.warn(format!(
+                                    "speech: {} ({}): ZONOS3-Mini synthesis failed: {err:#}",
+                                    config.source, pipeline.pipeline
+                                )),
+                            }
+                        }
+                        Err(err) => shared.warn(format!(
+                            "speech: {} ({}): ZONOS3-Mini unavailable: {err:#}",
+                            config.source, pipeline.pipeline
+                        )),
+                    },
                     DubbingTts::Siri => {
                         shared.warn(format!(
                             "speech: {} ({}): optional Siri voice adapter is not available",

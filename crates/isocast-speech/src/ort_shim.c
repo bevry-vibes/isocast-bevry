@@ -142,8 +142,8 @@ int isocast_ort_run(
     if (error) {
         *error = NULL;
     }
-    if (n_inputs < 2 || n_inputs > 8) {
-        set_error(error, "between 2 and 8 inputs are supported");
+    if (n_inputs < 1 || n_inputs > 8) {
+        set_error(error, "between 1 and 8 inputs are supported");
         return 0;
     }
     struct isocast_ort *handle = raw;
@@ -234,6 +234,138 @@ int isocast_ort_run(
         }
     }
     api->ReleaseValue(output);
+    return ok;
+}
+
+// Run a session with several outputs. Input types use the ONNX element type
+// codes: 1 = float32, 6 = int32, 7 = int64. Output shapes use a fixed stride
+// of 8 int64s per output; output buffers are allocated with malloc and must
+// be freed with isocast_ort_free.
+int isocast_ort_run_many(
+    void *raw,
+    int n_inputs,
+    const char **names,
+    const int *types,
+    const int *ranks,
+    const int64_t *shapes,
+    const void **datas,
+    const size_t *byte_lens,
+    int n_outputs,
+    const char **output_names,
+    int *out_types,
+    int *out_ranks,
+    int64_t *out_shapes,
+    void **out_datas,
+    size_t *out_bytes,
+    char **error
+) {
+    if (error) *error = NULL;
+    if (n_inputs < 1 || n_inputs > 8) {
+        set_error(error, "between 1 and 8 inputs are supported");
+        return 0;
+    }
+    if (n_outputs < 1 || n_outputs > 8) {
+        set_error(error, "between 1 and 8 outputs are supported");
+        return 0;
+    }
+    struct isocast_ort *handle = raw;
+    const OrtApi *api = handle->api;
+    OrtValue *values[8] = {0};
+    for (int i = 0; i < n_inputs; i++) {
+        ONNXTensorElementDataType element_type;
+        if (types[i] == 7) {
+            element_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64;
+        } else if (types[i] == 6) {
+            element_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32;
+        } else if (types[i] == 1) {
+            element_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+        } else {
+            set_error(error, "unsupported input tensor element type");
+            for (int j = 0; j < i; j++) api->ReleaseValue(values[j]);
+            return 0;
+        }
+        OrtStatus *status = api->CreateTensorWithDataAsOrtValue(
+            handle->memory,
+            (void *) datas[i],
+            byte_lens[i],
+            shapes + i * 8,
+            (size_t) ranks[i],
+            element_type,
+            &values[i]
+        );
+        if (!check(api, status, error, "CreateTensorWithDataAsOrtValue")) {
+            for (int j = 0; j < i; j++) api->ReleaseValue(values[j]);
+            return 0;
+        }
+    }
+    OrtValue *outputs[8] = {0};
+    OrtStatus *status = api->Run(
+        handle->session,
+        NULL,
+        names,
+        (const OrtValue *const *) values,
+        (size_t) n_inputs,
+        output_names,
+        (size_t) n_outputs,
+        outputs
+    );
+    for (int i = 0; i < n_inputs; i++) api->ReleaseValue(values[i]);
+    if (!check(api, status, error, "Run")) {
+        return 0;
+    }
+    int ok = 1;
+    for (int i = 0; i < n_outputs && ok; i++) {
+        OrtTensorTypeAndShapeInfo *info = NULL;
+        if (!check(api, api->GetTensorTypeAndShape(outputs[i], &info), error, "GetTensorTypeAndShape")) {
+            ok = 0;
+            break;
+        }
+        enum ONNXTensorElementDataType element_type;
+        size_t rank = 0;
+        size_t count = 0;
+        size_t bytes = 0;
+        const void *data = NULL;
+        ok = check(api, api->GetTensorElementType(info, &element_type), error, "GetTensorElementType")
+            && check(api, api->GetDimensionsCount(info, &rank), error, "GetDimensionsCount")
+            && rank <= 8
+            && check(api, api->GetDimensions(info, out_shapes + i * 8, rank), error, "GetDimensions")
+            && check(api, api->GetTensorShapeElementCount(info, &count), error, "GetTensorShapeElementCount")
+            && check(api, api->GetTensorData(outputs[i], &data), error, "GetTensorData");
+        api->ReleaseTensorTypeAndShapeInfo(info);
+        if (!ok) break;
+        size_t element_size = 0;
+        switch (element_type) {
+            case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT: element_size = 4; break;
+            case ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE: element_size = 8; break;
+            case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64: element_size = 8; break;
+            case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32: element_size = 4; break;
+            default: element_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED; break;
+        }
+        if (element_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED) {
+            set_error(error, "unsupported output tensor element type");
+            ok = 0;
+            break;
+        }
+        bytes = count * element_size;
+        void *copy = malloc(bytes ? bytes : 1);
+        if (!copy) {
+            set_error(error, "out of memory");
+            ok = 0;
+            break;
+        }
+        if (bytes) memcpy(copy, data, bytes);
+        out_types[i] = (int) element_type;
+        out_ranks[i] = (int) rank;
+        out_datas[i] = copy;
+        out_bytes[i] = bytes;
+    }
+    for (int i = 0; i < n_outputs; i++) {
+        if (outputs[i]) api->ReleaseValue(outputs[i]);
+        if (!ok && out_datas[i]) {
+            free(out_datas[i]);
+            out_datas[i] = NULL;
+        }
+    }
     return ok;
 }
 

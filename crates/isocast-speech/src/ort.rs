@@ -7,11 +7,13 @@ use anyhow::{Context, Result, anyhow, bail};
 
 /// ONNX tensor element type codes used by the shim.
 pub const TYPE_FLOAT: i32 = 1;
+pub const TYPE_INT32: i32 = 6;
 pub const TYPE_INT64: i32 = 7;
 
 /// One input tensor.
 pub enum OrtInput {
     F32 { shape: Vec<i64>, data: Vec<f32> },
+    I32 { shape: Vec<i64>, data: Vec<i32> },
     I64 { shape: Vec<i64>, data: Vec<i64> },
 }
 
@@ -40,6 +42,15 @@ impl OrtOutput {
             std::slice::from_raw_parts(self.bytes.as_ptr() as *const i64, self.bytes.len() / 8)
         })
     }
+
+    pub fn as_i32(&self) -> Result<&[i32]> {
+        if self.kind != TYPE_INT32 {
+            bail!("ONNX output is not int32");
+        }
+        Ok(unsafe {
+            std::slice::from_raw_parts(self.bytes.as_ptr() as *const i32, self.bytes.len() / 4)
+        })
+    }
 }
 
 unsafe extern "C" {
@@ -64,6 +75,24 @@ unsafe extern "C" {
         out_rank: *mut c_int,
         out_shape: *mut i64,
         out_data: *mut *mut c_void,
+        out_bytes: *mut usize,
+        error: *mut *mut c_char,
+    ) -> c_int;
+    fn isocast_ort_run_many(
+        handle: *mut c_void,
+        n_inputs: c_int,
+        names: *const *const c_char,
+        types: *const c_int,
+        ranks: *const c_int,
+        shapes: *const i64,
+        datas: *const *const c_void,
+        byte_lens: *const usize,
+        n_outputs: c_int,
+        output_names: *const *const c_char,
+        out_types: *mut c_int,
+        out_ranks: *mut c_int,
+        out_shapes: *mut i64,
+        out_datas: *mut *mut c_void,
         out_bytes: *mut usize,
         error: *mut *mut c_char,
     ) -> c_int;
@@ -186,6 +215,7 @@ impl OrtSession {
         // Keep owned tensor buffers alive until the call returns.
         enum Buffer {
             F32(Vec<f32>),
+            I32(Vec<i32>),
             I64(Vec<i64>),
         }
         let mut buffers = Vec::new();
@@ -199,6 +229,15 @@ impl OrtSession {
                     byte_lens.push(data.len() * 4);
                     data_ptrs.push(std::ptr::null());
                     buffers.push(Buffer::F32(data.clone()));
+                }
+                OrtInput::I32 { shape, data } => {
+                    types.push(TYPE_INT32);
+                    ranks.push(shape.len() as c_int);
+                    shapes_flat.extend_from_slice(&shape[..]);
+                    shapes_flat.resize(ranks.len() * 8, 0);
+                    byte_lens.push(data.len() * 4);
+                    data_ptrs.push(std::ptr::null());
+                    buffers.push(Buffer::I32(data.clone()));
                 }
                 OrtInput::I64 { shape, data } => {
                     types.push(TYPE_INT64);
@@ -214,6 +253,7 @@ impl OrtSession {
         for (i, buffer) in buffers.iter().enumerate() {
             data_ptrs[i] = match buffer {
                 Buffer::F32(data) => data.as_ptr() as *const c_void,
+                Buffer::I32(data) => data.as_ptr() as *const c_void,
                 Buffer::I64(data) => data.as_ptr() as *const c_void,
             };
         }
@@ -258,6 +298,120 @@ impl OrtSession {
             kind: out_type,
             bytes,
         })
+    }
+
+    /// Run a session and return several named outputs in order.
+    pub fn run_many(
+        &self,
+        inputs: &[(&str, OrtInput)],
+        output_names: &[&str],
+    ) -> Result<Vec<OrtOutput>> {
+        let _guard = self.inner.lock();
+        let names: Vec<CString> = inputs
+            .iter()
+            .map(|(name, _)| CString::new(*name).map_err(|_| anyhow!("input name contains NUL")))
+            .collect::<Result<_>>()?;
+        let name_ptrs: Vec<*const c_char> = names.iter().map(|n| n.as_ptr()).collect();
+        let mut types = Vec::new();
+        let mut ranks = Vec::new();
+        let mut shapes_flat = Vec::new();
+        let mut data_ptrs: Vec<*const c_void> = Vec::new();
+        let mut byte_lens = Vec::new();
+        enum Buffer {
+            F32(Vec<f32>),
+            I32(Vec<i32>),
+            I64(Vec<i64>),
+        }
+        let mut buffers = Vec::new();
+        for (_, input) in inputs {
+            match input {
+                OrtInput::F32 { shape, data } => {
+                    types.push(TYPE_FLOAT);
+                    ranks.push(shape.len() as c_int);
+                    shapes_flat.extend_from_slice(&shape[..]);
+                    shapes_flat.resize(ranks.len() * 8, 0);
+                    byte_lens.push(data.len() * 4);
+                    data_ptrs.push(std::ptr::null());
+                    buffers.push(Buffer::F32(data.clone()));
+                }
+                OrtInput::I32 { shape, data } => {
+                    types.push(TYPE_INT32);
+                    ranks.push(shape.len() as c_int);
+                    shapes_flat.extend_from_slice(&shape[..]);
+                    shapes_flat.resize(ranks.len() * 8, 0);
+                    byte_lens.push(data.len() * 4);
+                    data_ptrs.push(std::ptr::null());
+                    buffers.push(Buffer::I32(data.clone()));
+                }
+                OrtInput::I64 { shape, data } => {
+                    types.push(TYPE_INT64);
+                    ranks.push(shape.len() as c_int);
+                    shapes_flat.extend_from_slice(&shape[..]);
+                    shapes_flat.resize(ranks.len() * 8, 0);
+                    byte_lens.push(data.len() * 8);
+                    data_ptrs.push(std::ptr::null());
+                    buffers.push(Buffer::I64(data.clone()));
+                }
+            }
+        }
+        for (i, buffer) in buffers.iter().enumerate() {
+            data_ptrs[i] = match buffer {
+                Buffer::F32(data) => data.as_ptr() as *const c_void,
+                Buffer::I32(data) => data.as_ptr() as *const c_void,
+                Buffer::I64(data) => data.as_ptr() as *const c_void,
+            };
+        }
+        let outputs: Vec<CString> = output_names
+            .iter()
+            .map(|name| CString::new(*name).map_err(|_| anyhow!("output name contains NUL")))
+            .collect::<Result<_>>()?;
+        let output_ptrs: Vec<*const c_char> = outputs.iter().map(|n| n.as_ptr()).collect();
+        let n_outputs = outputs.len();
+        let mut out_types = vec![0i32; n_outputs];
+        let mut out_ranks = vec![0i32; n_outputs];
+        let mut out_shapes = vec![0i64; n_outputs * 8];
+        let mut out_datas = vec![std::ptr::null_mut::<c_void>(); n_outputs];
+        let mut out_bytes = vec![0usize; n_outputs];
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let ok = unsafe {
+            isocast_ort_run_many(
+                self.raw,
+                inputs.len() as c_int,
+                name_ptrs.as_ptr(),
+                types.as_ptr(),
+                ranks.as_ptr(),
+                shapes_flat.as_ptr(),
+                data_ptrs.as_ptr(),
+                byte_lens.as_ptr(),
+                n_outputs as c_int,
+                output_ptrs.as_ptr(),
+                out_types.as_mut_ptr(),
+                out_ranks.as_mut_ptr(),
+                out_shapes.as_mut_ptr(),
+                out_datas.as_mut_ptr(),
+                out_bytes.as_mut_ptr(),
+                &mut error,
+            )
+        };
+        if ok == 0 {
+            bail!("ONNX Runtime run failed: {}", take_error(error));
+        }
+        let mut result = Vec::with_capacity(n_outputs);
+        for i in 0..n_outputs {
+            let bytes = unsafe {
+                let slice = std::slice::from_raw_parts(out_datas[i] as *const u8, out_bytes[i]);
+                let vec = slice.to_vec();
+                isocast_ort_free(out_datas[i]);
+                vec
+            };
+            let rank = out_ranks[i].max(0) as usize;
+            result.push(OrtOutput {
+                shape: out_shapes[i * 8..i * 8 + rank].to_vec(),
+                kind: out_types[i],
+                bytes,
+            });
+        }
+        Ok(result)
     }
 }
 

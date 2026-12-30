@@ -7,15 +7,17 @@ use isocast_protocol::speech::{
     SpeechTranslateParams, SpeechTranslation,
 };
 use isocast_speech::{
-    ArboVoice, ModelRegistry, diarize_file, speak_file, transcribe_file, translate_once,
+    ArboVoice, ModelRegistry, diarize_file, speak_file_with_engine, transcribe_file_with_engine,
+    translate_once,
 };
 
 pub(crate) fn transcribe(params: SpeechTranscribeParams) -> Result<SpeechTranscription> {
     let registry = ModelRegistry::default();
-    let transcript = transcribe_file(
+    let transcript = transcribe_file_with_engine(
         &params.path,
         &params.language,
         params.translate,
+        &params.engine,
         &registry,
         &mut |_, _| {},
     )
@@ -51,17 +53,26 @@ pub(crate) fn speak(params: SpeechSpeakParams) -> Result<SpeechSpoken> {
         anyhow::bail!("speed must be a positive number");
     }
     let registry = ModelRegistry::default();
-    let audio = speak_file(
+    let audio = speak_file_with_engine(
         &params.text,
         &params.voice,
         params.speed,
+        &params.engine,
         &params.output,
         &registry,
     )?;
-    let voice = ArboVoice::parse(&params.voice)?;
+    let engine = params.engine.trim().to_ascii_lowercase().replace('-', "_");
+    let voice = if matches!(
+        engine.as_str(),
+        "echo_air" | "echoair" | "zonos3" | "zonos3_mini"
+    ) {
+        "default".to_string()
+    } else {
+        ArboVoice::parse(&params.voice)?.id().to_string()
+    };
     Ok(SpeechSpoken {
         path: params.output,
-        voice: voice.id().to_string(),
+        voice,
         samples: audio.samples.len(),
         duration_seconds: audio.samples.len() as f64 / 48_000.0,
         elapsed_ms: audio.elapsed_ms,

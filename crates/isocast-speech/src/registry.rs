@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
+use flate2::read::GzDecoder;
 use isocast_protocol::SpeechModelStatus;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -46,6 +47,144 @@ pub struct ModelSpec {
     pub sha256: Option<&'static str>,
     pub size: Option<u64>,
 }
+
+/// One additional file in a multi-file model directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelAsset {
+    pub filename: &'static str,
+    pub url: Option<&'static str>,
+    pub sha256: Option<&'static str>,
+    pub size: Option<u64>,
+}
+
+/// Additional files required alongside a model's primary file, keyed by model
+/// id. Models without an entry are a single file.
+pub static EXTRA_FILES: &[(&str, &[ModelAsset])] = &[
+    (
+        "peel-listen-1",
+        &[
+            ModelAsset {
+                filename: "decoder.int8.onnx",
+                url: Some(
+                    "https://huggingface.co/BananaPeelLabs/peel-listen-1/resolve/main/71mb/decoder.int8.onnx",
+                ),
+                sha256: Some("f563130651337cc46c051b1610feca10c546efe0831d4a9e4add25b896543baa"),
+                size: Some(1_317_934),
+            },
+            ModelAsset {
+                filename: "joiner.int8.onnx",
+                url: Some(
+                    "https://huggingface.co/BananaPeelLabs/peel-listen-1/resolve/main/71mb/joiner.int8.onnx",
+                ),
+                sha256: Some("7aa80a0f34fc9892ced0786ca352e479462386dba265788535a198fa718b2cb7"),
+                size: Some(261_395),
+            },
+            ModelAsset {
+                filename: "tokens.txt",
+                url: Some(
+                    "https://huggingface.co/BananaPeelLabs/peel-listen-1/resolve/main/71mb/tokens.txt",
+                ),
+                sha256: Some("a238b7a0fa67aa6be998ca13dd129d69c50639970583e32232dd149e5448210a"),
+                size: Some(5_180),
+            },
+        ],
+    ),
+    (
+        "zonos3-mini",
+        &[
+            ModelAsset {
+                filename: "zac-keep2.gguf",
+                url: Some(
+                    "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/zac-keep2.gguf",
+                ),
+                sha256: Some("834e5b70b88294afc3c702a478487e0664dcc6b574c16fc6167d72444aabeafd"),
+                size: Some(452_325_440),
+            },
+            ModelAsset {
+                filename: "spk-encoder.gguf",
+                url: Some(
+                    "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/spk-encoder.gguf",
+                ),
+                sha256: Some("9539f340b70be246005403b9c254732e180e85e0b3c57fb1973f0d6bc6c59bdc"),
+                size: Some(45_385_728),
+            },
+        ],
+    ),
+    (
+        "kirinki-110m",
+        &[
+            ModelAsset {
+                filename: "decoder.onnx",
+                url: Some(
+                    "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/main/onnx/decoder.onnx",
+                ),
+                sha256: Some("0964f9de80f622876d210517de9f8a232a4266ad94dae4e47d2a75b8305f1788"),
+                size: Some(15_752_956),
+            },
+            ModelAsset {
+                filename: "joint_decision.onnx",
+                url: Some(
+                    "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/main/onnx/joint_decision.onnx",
+                ),
+                sha256: Some("6ed23fbb62b9856145b44e12e4035db1270907e768c129546decf0200ecc14ab"),
+                size: Some(5_598_716),
+            },
+            ModelAsset {
+                filename: "fb.bin",
+                url: Some(
+                    "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/main/onnx/fb.bin",
+                ),
+                sha256: Some("d3f0cf738c16426a00527ccc43eaa6e705f8d9ee5ea3066f7d598e26528e4cd8"),
+                size: Some(82_240),
+            },
+            ModelAsset {
+                filename: "window.bin",
+                url: Some(
+                    "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/main/onnx/window.bin",
+                ),
+                sha256: Some("fe7adea534011c430ed2130bc0dd3595d1fe8f6a21a24ed0be5ef48043401f98"),
+                size: Some(1_600),
+            },
+            ModelAsset {
+                filename: "parakeet_vocab.json",
+                url: Some(
+                    "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/main/onnx/parakeet_vocab.json",
+                ),
+                sha256: Some("e98fcf64e05e1e2d67941a35e8034034b672773f33a28e6d1414a304ced5ecad"),
+                size: Some(11_054),
+            },
+        ],
+    ),
+    (
+        "echo-air",
+        &[
+            ModelAsset {
+                filename: "config.json",
+                url: Some(
+                    "https://huggingface.co/webAI-Official/Echo-Air/resolve/main/config.json",
+                ),
+                sha256: Some("b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85"),
+                size: Some(4_634),
+            },
+            ModelAsset {
+                filename: "tokenizer.json",
+                url: Some(
+                    "https://huggingface.co/webAI-Official/Echo-Air/resolve/main/tokenizer.json",
+                ),
+                sha256: Some("691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936"),
+                size: Some(277_967),
+            },
+            ModelAsset {
+                filename: "default-voice.safetensors",
+                url: Some(
+                    "https://huggingface.co/webAI-Official/Echo-Air/resolve/main/default-voice.safetensors",
+                ),
+                sha256: Some("dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a"),
+                size: Some(256_136),
+            },
+        ],
+    ),
+];
 
 /// The models the native speech subsystem knows about.
 pub const MODELS: &[ModelSpec] = &[
@@ -197,6 +336,106 @@ pub const MODELS: &[ModelSpec] = &[
         sha256: Some("5069a5e306b9f5e9f4f2b0360264c9f8ea13b257c7c39943c7cf6a2ec3a102ae"),
         size: Some(25_969_398),
     },
+    ModelSpec {
+        id: "tinyasr-en",
+        name: "TinyASR English pack (en/es/it/pt)",
+        kind: ModelKind::Asr,
+        license: "Apache-2.0",
+        subdir: "tinyasr",
+        filename: "en-es-it-pt.tzf",
+        url: Some(
+            "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-es-it-pt.tzf.gz",
+        ),
+        sha256: Some("93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3"),
+        size: Some(36_923_569),
+    },
+    ModelSpec {
+        id: "tinyasr-id",
+        name: "TinyASR Indonesian pack (id/ms)",
+        kind: ModelKind::Asr,
+        license: "Apache-2.0",
+        subdir: "tinyasr",
+        filename: "id-ms.tzf",
+        url: Some(
+            "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/id-ms.tzf.gz",
+        ),
+        sha256: Some("6cf71c6dff66da4e56b82cba4aa1b2042674cd3da3ba599e84e9fdf9b3533b3b"),
+        size: Some(37_020_915),
+    },
+    ModelSpec {
+        id: "tinyasr-vad",
+        name: "Silero VAD for TinyASR",
+        kind: ModelKind::Asr,
+        license: "Apache-2.0 AND MIT",
+        subdir: "tinyasr",
+        filename: "silero_vad.onnx",
+        url: Some(
+            "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz",
+        ),
+        sha256: Some("f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"),
+        size: Some(2_204_103),
+    },
+    ModelSpec {
+        id: "tinyasr-lid",
+        name: "tinylid spoken language identification",
+        kind: ModelKind::Asr,
+        license: "Apache-2.0",
+        subdir: "tinyasr",
+        filename: "tinylid.bin",
+        url: Some(
+            "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/tinylid.bin.gz",
+        ),
+        sha256: Some("fd4535843d26625a3267b5ca269e145007c62188da718672930bb409653e64bc"),
+        size: Some(4_443_098),
+    },
+    ModelSpec {
+        id: "peel-listen-1",
+        name: "Peel Listen 1 English ASR (71 MB)",
+        kind: ModelKind::Asr,
+        license: "Apache-2.0",
+        subdir: "peel-listen-1",
+        filename: "encoder.int8.onnx",
+        url: Some(
+            "https://huggingface.co/BananaPeelLabs/peel-listen-1/resolve/main/71mb/encoder.int8.onnx",
+        ),
+        sha256: Some("1d4aebf88769c32a29b0c57a27b66cb6e857b2816a42543f44715a92bb903299"),
+        size: Some(69_150_050),
+    },
+    ModelSpec {
+        id: "zonos3-mini",
+        name: "ZONOS3-Mini multilingual TTS (GGUF)",
+        kind: ModelKind::Tts,
+        license: "Apache-2.0",
+        subdir: "zonos3-mini",
+        filename: "backbone-ptq.gguf",
+        url: Some("https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/gguf/backbone-ptq.gguf"),
+        sha256: Some("66fceb6d73a8c30bde80249e4112bb308380ab7f3384fa11c8e4048115e4ceec"),
+        size: Some(663_150_624),
+    },
+    ModelSpec {
+        id: "kirinki-110m",
+        name: "Kirinki-110M English ASR (INT8 ONNX)",
+        kind: ModelKind::Asr,
+        license: "CC-BY-4.0 AND Apache-2.0",
+        subdir: "kirinki-110m",
+        filename: "encoder.int8.onnx",
+        url: Some(
+            "https://huggingface.co/FeanorLabs/Kirinki-110M/resolve/main/onnx/encoder.int8.onnx",
+        ),
+        sha256: Some("30301478ed2c0f911c72f721bfd4d6adef471f22714bd3ef6a8bf56a1b356cb7"),
+        size: Some(171_686_196),
+    },
+    ModelSpec {
+        id: "echo-air",
+        name: "Echo-Air English TTS (GGUF)",
+        kind: ModelKind::Tts,
+        license: "webAI-Non-Commercial-License-1.0",
+        subdir: "echo-air",
+        filename: "model.q4k.gguf",
+        url: Some("https://huggingface.co/webAI-Official/Echo-Air/resolve/main/model.q4k.gguf"),
+        sha256: Some("ef1b486d7072d3dbd4634b6f846cd818e6fa129a819e928da23e7287b0920fba"),
+        size: Some(55_075_168),
+    },
 ];
 
 /// Locate a model in the cache.
@@ -231,12 +470,51 @@ impl ModelRegistry {
         MODELS
     }
 
-    /// The expected path of a model in the cache.
-    pub fn path(&self, spec: &ModelSpec) -> PathBuf {
-        self.root.join(spec.subdir).join(spec.filename)
+    fn extra_files(spec: &ModelSpec) -> &'static [ModelAsset] {
+        EXTRA_FILES
+            .iter()
+            .find(|(id, _)| *id == spec.id)
+            .map_or(&[], |(_, files)| *files)
     }
 
-    /// Whether the model file exists and matches its recorded size.
+    /// Every file that makes up a model: its primary file plus any extras.
+    pub fn assets(spec: &ModelSpec) -> Vec<ModelAsset> {
+        let mut out = vec![ModelAsset {
+            filename: spec.filename,
+            url: spec.url,
+            sha256: spec.sha256,
+            size: spec.size,
+        }];
+        out.extend_from_slice(Self::extra_files(spec));
+        out
+    }
+
+    /// The cache directory for a model.
+    pub fn dir(&self, spec: &ModelSpec) -> PathBuf {
+        self.root.join(spec.subdir)
+    }
+
+    /// The expected path of one file of a model in the cache.
+    pub fn file_path(&self, spec: &ModelSpec, filename: &str) -> PathBuf {
+        self.dir(spec).join(filename)
+    }
+
+    /// The expected path of a model's primary file in the cache.
+    pub fn path(&self, spec: &ModelSpec) -> PathBuf {
+        self.file_path(spec, spec.filename)
+    }
+
+    fn verify_file(path: &Path, expected: Option<&str>) -> Result<bool> {
+        let Some(expected) = expected else {
+            return Ok(path.is_file());
+        };
+        if !path.is_file() {
+            return Ok(false);
+        }
+        Ok(sha256_file(path)?.eq_ignore_ascii_case(expected))
+    }
+
+    /// Whether the model files exist and match their recorded sizes.
     pub fn status(&self, spec: &ModelSpec) -> SpeechModelStatus {
         // The matte model is compiled into isocast-engine rather than
         // downloaded into the cache; it is ready without a cache file.
@@ -252,19 +530,31 @@ impl ModelRegistry {
                 error: None,
             };
         }
-        let path = self.path(spec);
-        let meta = fs::metadata(&path).ok();
-        let installed = meta
-            .as_ref()
-            .is_some_and(|meta| spec.size.is_none_or(|size| meta.len() == size));
-        let error = match (&meta, installed) {
-            (None, _) => Some(format!("model not cached: {}", path.display())),
-            (Some(meta), false) if spec.size.is_some() => Some(format!(
-                "model size is {} bytes, expected {}",
-                meta.len(),
-                spec.size.unwrap_or_default()
-            )),
-            _ => None,
+        let assets = Self::assets(spec);
+        let mut error = None;
+        for asset in &assets {
+            let path = self.file_path(spec, asset.filename);
+            let meta = fs::metadata(&path).ok();
+            if meta.is_none() {
+                error = Some(format!("model not cached: {}", path.display()));
+                break;
+            }
+            if let (Some(meta), Some(size)) = (&meta, asset.size)
+                && meta.len() != size
+            {
+                error = Some(format!(
+                    "model size is {} bytes, expected {}",
+                    meta.len(),
+                    size
+                ));
+                break;
+            }
+        }
+        let installed = error.is_none();
+        let shown_path = if assets.len() > 1 {
+            self.dir(spec)
+        } else {
+            self.path(spec)
         };
         SpeechModelStatus {
             id: spec.id.into(),
@@ -272,7 +562,7 @@ impl ModelRegistry {
             kind: spec.kind.label().into(),
             license: spec.license.into(),
             installed,
-            path: installed.then(|| path.to_string_lossy().into_owned()),
+            path: installed.then(|| shown_path.to_string_lossy().into_owned()),
             progress: None,
             error,
         }
@@ -282,16 +572,15 @@ impl ModelRegistry {
         MODELS.iter().map(|spec| self.status(spec)).collect()
     }
 
-    /// Verify a file's SHA-256 against the registry record.
+    /// Verify all model files' SHA-256 against the registry records.
     pub fn verify(&self, spec: &ModelSpec) -> Result<bool> {
-        let path = self.path(spec);
-        let Some(expected) = spec.sha256 else {
-            return Ok(path.is_file());
-        };
-        if !path.is_file() {
-            return Ok(false);
+        for asset in Self::assets(spec) {
+            let path = self.file_path(spec, asset.filename);
+            if !Self::verify_file(&path, asset.sha256)? {
+                return Ok(false);
+            }
         }
-        Ok(sha256_file(&path)?.eq_ignore_ascii_case(expected))
+        Ok(true)
     }
 
     /// Ensure the model is cached and verified; download it when missing or
@@ -301,68 +590,93 @@ impl ModelRegistry {
         spec: &ModelSpec,
         on_progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf> {
-        let path = self.path(spec);
-        if path.is_file() && self.verify(spec).unwrap_or(false) {
-            on_progress(
-                fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-                spec.size.unwrap_or(0),
-            );
-            return Ok(path);
+        let assets = Self::assets(spec);
+        let total: u64 = assets.iter().map(|asset| asset.size.unwrap_or(0)).sum();
+        let all_cached = assets.iter().all(|asset| {
+            let path = self.file_path(spec, asset.filename);
+            path.is_file() && Self::verify_file(&path, asset.sha256).unwrap_or(false)
+        });
+        if all_cached {
+            let done = if assets.len() == 1 {
+                fs::metadata(self.path(spec))
+                    .map(|meta| meta.len())
+                    .unwrap_or(total)
+            } else {
+                total
+            };
+            on_progress(done, total.max(done));
+            return Ok(self.path(spec));
         }
-        let Some(url) = spec.url else {
-            bail!(
-                "{} is not cached at {} and has no download URL",
-                spec.name,
-                path.display()
-            );
-        };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-        }
-        let partial = path.with_extension(format!(
-            "{}.part",
-            path.extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-        ));
-        let mut response = ureq::get(url)
-            .call()
-            .map_err(|err| anyhow!("downloading {}: {err}", spec.name))?;
-        let mut reader = response.body_mut().as_reader();
-        let mut file =
-            File::create(&partial).with_context(|| format!("creating {}", partial.display()))?;
-        let mut hasher = Sha256::new();
-        let mut buffer = [0u8; 64 * 1024];
-        let mut read = 0u64;
-        let total = spec.size.unwrap_or(0);
-        loop {
-            let n = reader
-                .read(&mut buffer)
-                .map_err(|err| anyhow!("downloading {}: {err}", spec.name))?;
-            if n == 0 {
-                break;
+        let mut completed = 0u64;
+        for asset in assets {
+            let path = self.file_path(spec, asset.filename);
+            if path.is_file() && Self::verify_file(&path, asset.sha256).unwrap_or(false) {
+                completed += asset
+                    .size
+                    .unwrap_or_else(|| fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0));
+                continue;
             }
-            hasher.update(&buffer[..n]);
-            file.write_all(&buffer[..n])
-                .with_context(|| format!("writing {}", partial.display()))?;
-            read += n as u64;
-            on_progress(read, total);
+            let Some(url) = asset.url else {
+                bail!(
+                    "{} is not cached at {} and has no download URL",
+                    spec.name,
+                    path.display()
+                );
+            };
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            let partial = path.with_extension(format!(
+                "{}.part",
+                path.extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+            ));
+            let mut response = ureq::get(url)
+                .call()
+                .map_err(|err| anyhow!("downloading {}: {err}", spec.name))?;
+            let mut reader: Box<dyn Read + '_> = if url.ends_with(".gz") {
+                Box::new(GzDecoder::new(response.body_mut().as_reader()))
+            } else {
+                Box::new(response.body_mut().as_reader())
+            };
+            let mut file = File::create(&partial)
+                .with_context(|| format!("creating {}", partial.display()))?;
+            let mut hasher = Sha256::new();
+            let mut buffer = [0u8; 64 * 1024];
+            let mut read = 0u64;
+            loop {
+                let n = reader
+                    .read(&mut buffer)
+                    .map_err(|err| anyhow!("downloading {}: {err}", spec.name))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..n]);
+                file.write_all(&buffer[..n])
+                    .with_context(|| format!("writing {}", partial.display()))?;
+                read += n as u64;
+                on_progress(completed + read, total.max(completed + read));
+            }
+            file.sync_all()
+                .with_context(|| format!("syncing {}", partial.display()))?;
+            drop(file);
+            let actual = hex(&hasher.finalize());
+            if let Some(expected) = asset.sha256
+                && !actual.eq_ignore_ascii_case(expected)
+            {
+                let _ = fs::remove_file(&partial);
+                bail!(
+                    "{} checksum mismatch: got {actual}, expected {expected}",
+                    spec.name
+                );
+            }
+            fs::rename(&partial, &path)
+                .with_context(|| format!("installing {}", path.display()))?;
+            completed += read;
         }
-        file.sync_all()
-            .with_context(|| format!("syncing {}", partial.display()))?;
-        drop(file);
-        let actual = hex(&hasher.finalize());
-        if let Some(expected) = spec.sha256
-            && !actual.eq_ignore_ascii_case(expected)
-        {
-            let _ = fs::remove_file(&partial);
-            bail!(
-                "{} checksum mismatch: got {actual}, expected {expected}",
-                spec.name
-            );
-        }
-        fs::rename(&partial, &path).with_context(|| format!("installing {}", path.display()))?;
-        Ok(path)
+        Ok(self.path(spec))
     }
 }
 

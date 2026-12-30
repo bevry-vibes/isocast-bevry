@@ -1832,7 +1832,7 @@ Audio Subtitles & Dubbing: captions and dubbing for an existing audio source, sh
 
 | Field | Type | Description |
 |---|---|---|
-| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper), `trelis` (Trelis streaming-transcription-1), or `desert_ant` (Desert Ant Voz through the installed desertant CLI). Default `"whisper"`. |
+| `asr_engine` | [SubtitlesAsr](#subtitlesasr) | Speech recognition engine: `whisper` (default; local open-weight Whisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr` (local TinyASR English/Indonesian Rust models), `peel` (local Peel Listen 1 English ONNX transducer), `kirinki` (local Kirinki-110M English ONNX recogniser), or `desert_ant` (Desert Ant Voz through the installed desertant CLI). Default `"whisper"`. |
 | `diarize` | boolean | Identify speakers on a shared microphone with ECAPA embeddings and publish per-speaker caption keys (`caption.<source>.s<N>.<lang>`). Default `false`. |
 | `diarizer_threshold` | number | Cosine similarity threshold for diarizer clustering (0 to 1); 0.45 matches the shared-mic baseline. Default `0.45`. |
 | `dubbing` | [DubbingOptions](#dubbingoptions) (optional) | Enable synthesized dubbing into the native dub bus and track. |
@@ -1850,6 +1850,9 @@ One of:
 
 - `"whisper"`: Local whisper.cpp `small.en` (fast, default).
 - `"trelis"`: Trelis streaming-transcription-1 (20 languages, slow model load).
+- `"tiny_asr"`: TinyASR native Rust models (English/Indonesian; tinylid autodetects language).
+- `"peel"`: Peel Listen 1 English-only ONNX transducer (ONNX Runtime in-process).
+- `"kirinki"`: Kirinki-110M English-only ONNX TDT recogniser (ONNX Runtime in-process).
 - `"desert_ant"`: Desert Ant Voz via the installed `desertant` CLI (25 languages, auto-detected language).
 
 ## DubbingOptions
@@ -1860,7 +1863,7 @@ Dubbing output settings of an Audio Subtitles & Dubbing source.
 |---|---|---|
 | `speaker` | integer (optional) | When diarizing, only synthesize this speaker slot (1-based); absent synthesizes every speaker on this dub track. Max 255. |
 | `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the dub speaks: `id` (default) or `en`. Default `"id"`. |
-| `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), or `siri` (optional macOS voice). Default `"arbo"`. |
+| `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), `echo_air` (optional English Echo-Air through the installed ptts helper), `zonos3` (optional multilingual ZONOS3-Mini through the native zonos3-server helper), or `siri` (optional macOS voice). Default `"arbo"`. |
 | `voice` | string | Voice name for the selected synthesis engine, such as `nina` or `omar` for ArboTTS. Default `"nina"`. |
 
 ## DubbingTts
@@ -1871,6 +1874,8 @@ One of:
 
 - `"arbo"`: Local open-weight ArboTTS (default).
 - `"say"`: Optional macOS `say` voice adapter.
+- `"echo_air"`: Optional Echo-Air English GGUF model through the installed ptts helper.
+- `"zonos3"`: Optional ZONOS3-Mini multilingual GGUF model through the native zonos3-server helper.
 - `"siri"`: Optional macOS Siri voice adapter.
 
 ## SpeechLanguage

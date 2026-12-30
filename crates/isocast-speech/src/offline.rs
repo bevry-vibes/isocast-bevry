@@ -166,6 +166,65 @@ pub fn say_voice(_text: &str, _voice: &str) -> Result<Vec<f32>> {
     bail!("macOS say voices are only available on macOS")
 }
 
+/// Transcribe a WAV file with the selected ASR engine.
+pub fn transcribe_file_with_engine(
+    path: &Path,
+    language: &str,
+    translate: bool,
+    engine: &str,
+    registry: &ModelRegistry,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Transcript> {
+    let engine = engine.trim().to_ascii_lowercase().replace('-', "_");
+    match engine.as_str() {
+        "" | "whisper" => {
+            let model = ensure_whisper(language, translate, registry, progress)?;
+            let (rate, mono) = read_wav_mono(path)?;
+            let pcm = resample(&mono, rate, 16_000);
+            let asr = WhisperAsr::new(model, 6, cfg!(target_os = "macos"));
+            asr.transcribe(&pcm, language, translate)
+        }
+        "tiny_asr" | "tinyasr" => {
+            if translate {
+                bail!("TinyASR does not support translate; transcribe and use speech translate");
+            }
+            let (rate, mono) = read_wav_mono(path)?;
+            let pcm = resample(&mono, rate, 16_000);
+            let asr = crate::tiny_asr::TinyAsr::load(language, registry)?;
+            asr.transcribe(&pcm)
+        }
+        "peel" | "peel_listen_1" => {
+            if translate {
+                bail!(
+                    "Peel Listen 1 does not support translate; transcribe and use speech translate"
+                );
+            }
+            if !language.trim().to_ascii_lowercase().starts_with("en") {
+                bail!("Peel Listen 1 understands English only");
+            }
+            let (rate, mono) = read_wav_mono(path)?;
+            let pcm = resample(&mono, rate, 16_000);
+            let asr = crate::peel::PeelAsr::load(registry)?;
+            asr.transcribe(&pcm)
+        }
+        "kirinki" | "kirinki_110m" => {
+            if translate {
+                bail!(
+                    "Kirinki-110M does not support translate; transcribe and use speech translate"
+                );
+            }
+            if !language.trim().to_ascii_lowercase().starts_with("en") {
+                bail!("Kirinki-110M understands English only");
+            }
+            let (rate, mono) = read_wav_mono(path)?;
+            let pcm = resample(&mono, rate, 16_000);
+            let asr = crate::kirinki::KirinkiAsr::load(registry)?;
+            asr.transcribe(&pcm)
+        }
+        other => bail!("unknown ASR engine {other:?}; choose whisper, tiny_asr, peel, or kirinki"),
+    }
+}
+
 /// Transcribe a WAV file with Whisper; `translate` asks Whisper for English.
 pub fn transcribe_file(
     path: &Path,
@@ -174,11 +233,7 @@ pub fn transcribe_file(
     registry: &ModelRegistry,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Transcript> {
-    let model = ensure_whisper(language, translate, registry, progress)?;
-    let (rate, mono) = read_wav_mono(path)?;
-    let pcm = resample(&mono, rate, 16_000);
-    let asr = WhisperAsr::new(model, 6, cfg!(target_os = "macos"));
-    asr.transcribe(&pcm, language, translate)
+    transcribe_file_with_engine(path, language, translate, "whisper", registry, progress)
 }
 
 /// Translate text with the local OPUS-MT pair.
@@ -191,6 +246,45 @@ pub fn translate_once(
     translate_text(from, to, text, registry)
 }
 
+/// Synthesize text to a 48 kHz mono WAV file with the selected TTS engine.
+pub fn speak_file_with_engine(
+    text: &str,
+    voice: &str,
+    speed: f32,
+    engine: &str,
+    output: &Path,
+    registry: &ModelRegistry,
+) -> Result<TtsAudio> {
+    let engine = engine.trim().to_ascii_lowercase().replace('-', "_");
+    match engine.as_str() {
+        "" | "arbo" => {
+            let voice = ArboVoice::parse(voice)?;
+            let mut tts = ArboTts::load(voice, registry)?;
+            let audio = tts.synthesize(text, speed)?;
+            write_wav_mono(output, 48_000, &audio.samples)?;
+            Ok(audio)
+        }
+        "echo_air" | "echoair" => {
+            if (speed - 1.0).abs() > 1e-6 {
+                bail!("Echo-Air does not support speed control");
+            }
+            let audio = crate::echo_air::synthesize(text, registry)?;
+            write_wav_mono(output, 48_000, &audio.samples)?;
+            Ok(audio)
+        }
+        "zonos3" | "zonos3_mini" | "zonos3-mini" => {
+            if (speed - 1.0).abs() > 1e-6 {
+                bail!("ZONOS3-Mini does not support speed control");
+            }
+            let server = crate::zonos3::Zonos3::start(registry)?;
+            let audio = server.synthesize(text)?;
+            write_wav_mono(output, 48_000, &audio.samples)?;
+            Ok(audio)
+        }
+        other => bail!("unknown TTS engine {other:?}; choose arbo, echo_air, or zonos3"),
+    }
+}
+
 /// Synthesize text to a 48 kHz mono WAV file with ArboTTS.
 pub fn speak_file(
     text: &str,
@@ -199,11 +293,7 @@ pub fn speak_file(
     output: &Path,
     registry: &ModelRegistry,
 ) -> Result<TtsAudio> {
-    let voice = ArboVoice::parse(voice)?;
-    let mut tts = ArboTts::load(voice, registry)?;
-    let audio = tts.synthesize(text, speed)?;
-    write_wav_mono(output, 48_000, &audio.samples)?;
-    Ok(audio)
+    speak_file_with_engine(text, voice, speed, "arbo", output, registry)
 }
 
 /// One diarized utterance from a batch file.

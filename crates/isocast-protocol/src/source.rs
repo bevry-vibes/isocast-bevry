@@ -1045,8 +1045,11 @@ pub struct SpeechSource {
     /// Existing audio source whose sound is captioned and dubbed.
     pub source: String,
     /// Speech recognition engine: `whisper` (default; local open-weight
-    /// Whisper), `trelis` (Trelis streaming-transcription-1), or
-    /// `desert_ant` (Desert Ant Voz through the installed desertant CLI).
+    /// Whisper), `trelis` (Trelis streaming-transcription-1), `tiny_asr`
+    /// (local TinyASR English/Indonesian Rust models), `peel` (local Peel
+    /// Listen 1 English ONNX transducer), `kirinki` (local Kirinki-110M
+    /// English ONNX recogniser), or `desert_ant` (Desert Ant Voz through
+    /// the installed desertant CLI).
     #[serde(default)]
     pub asr_engine: crate::SubtitlesAsr,
     /// Translation engine: `opus` (default; local OPUS-MT) or
@@ -1141,8 +1144,10 @@ pub struct DubbingOptions {
     #[serde(default = "speech_dubbing_target")]
     pub target_language: crate::SubtitlesLanguage,
     /// Speech synthesis engine: `arbo` (default; local open-weight
-    /// ArboTTS), `say` (optional macOS voice), or `siri` (optional macOS
-    /// voice).
+    /// ArboTTS), `say` (optional macOS voice), `echo_air` (optional
+    /// English Echo-Air through the installed ptts helper), `zonos3` (optional
+    /// multilingual ZONOS3-Mini through the native zonos3-server helper), or
+    /// `siri` (optional macOS voice).
     #[serde(default)]
     pub tts_engine: crate::DubbingTts,
     /// Voice name for the selected synthesis engine, such as `nina` or
@@ -1245,8 +1250,31 @@ impl Kind for SpeechSource {
                 "enable Subtitles, Dubbing, or both; otherwise this source has no output",
             );
         }
+        if matches!(
+            self.asr_engine,
+            crate::SubtitlesAsr::Peel | crate::SubtitlesAsr::Kirinki
+        ) && self.source_language.language() == Some(crate::SubtitlesLanguage::Indonesian)
+        {
+            let engine = match self.asr_engine {
+                crate::SubtitlesAsr::Peel => "Peel Listen 1",
+                crate::SubtitlesAsr::Kirinki => "Kirinki-110M",
+                _ => unreachable!(),
+            };
+            issues.add(
+                format!("{path}.asr_engine"),
+                format!("{engine} understands English only; choose English or another engine"),
+            );
+        }
         if let Some(dubbing) = &self.dubbing {
             let dubbing_path = format!("{path}.dubbing");
+            if dubbing.tts_engine == crate::DubbingTts::EchoAir
+                && dubbing.target_language != crate::SubtitlesLanguage::English
+            {
+                issues.add(
+                    format!("{dubbing_path}.tts_engine"),
+                    "Echo-Air speaks English only; select English or ArboTTS for Indonesian",
+                );
+            }
             if dubbing.voice.trim().is_empty() {
                 issues.add(format!("{dubbing_path}.voice"), "give a voice name");
             }

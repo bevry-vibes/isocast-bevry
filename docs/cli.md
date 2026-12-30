@@ -3435,9 +3435,9 @@ Native speech operations (transcribe, translate, speak) using the in-process ope
 Usage: isocast speech [OPTIONS] <COMMAND>
 
 Commands:
-  transcribe  Transcribe a 16-bit PCM WAV file with Whisper
+  transcribe  Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel Listen 1, or Kirinki
   translate   Translate text with the local OPUS-MT model (en/id directions)
-  speak       Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS
+  speak       Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS, Echo-Air, or ZONOS3-Mini
   diarize     Slice speech with VAD, cluster speakers with ECAPA embeddings, and transcribe each utterance with Whisper
   models      List the native speech models and whether they are cached and ready
   help        Print this message or the help of the given subcommand(s)
@@ -3450,7 +3450,7 @@ Options:
 ## isocast speech transcribe
 
 ```text
-Transcribe a 16-bit PCM WAV file with Whisper
+Transcribe a 16-bit PCM WAV file with Whisper, TinyASR, Peel Listen 1, or Kirinki
 
 Usage: isocast speech transcribe [OPTIONS] <INPUT>
 
@@ -3458,11 +3458,12 @@ Arguments:
   <INPUT>  
 
 Options:
-      --engine <ENGINE>      Engine to control: local, a paired name/id, or host[:port]. Also ISOCAST_ENGINE
-      --language <LANGUAGE>  Spoken language code: en or id [default: en]
-      --translate            Translate the transcript to English (Whisper translate)
-      --json                 
-  -h, --help                 Print help
+      --engine <ENGINE>          Engine to control: local, a paired name/id, or host[:port]. Also ISOCAST_ENGINE
+      --language <LANGUAGE>      Spoken language code: en or id [default: en]
+      --asr-engine <ASR_ENGINE>  ASR engine: whisper, tiny_asr, peel, or kirinki [default: whisper]
+      --translate                Translate the transcript to English (Whisper translate)
+      --json                     
+  -h, --help                     Print help
 ```
 
 ## isocast speech translate
@@ -3486,7 +3487,7 @@ Options:
 ## isocast speech speak
 
 ```text
-Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS
+Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS, Echo-Air, or ZONOS3-Mini
 
 Usage: isocast speech speak [OPTIONS] <TEXT>
 
@@ -3494,12 +3495,13 @@ Arguments:
   <TEXT>  
 
 Options:
-      --engine <ENGINE>  Engine to control: local, a paired name/id, or host[:port]. Also ISOCAST_ENGINE
-  -o, --output <OUTPUT>  
-      --voice <VOICE>    [default: nina]
-      --speed <SPEED>    [default: 1]
-      --json             
-  -h, --help             Print help
+      --engine <ENGINE>          Engine to control: local, a paired name/id, or host[:port]. Also ISOCAST_ENGINE
+  -o, --output <OUTPUT>          
+      --tts-engine <TTS_ENGINE>  TTS engine: arbo, echo_air, or zonos3 [default: arbo]
+      --voice <VOICE>            [default: nina]
+      --speed <SPEED>            [default: 1]
+      --json                     
+  -h, --help                     Print help
 ```
 
 ## isocast speech diarize
