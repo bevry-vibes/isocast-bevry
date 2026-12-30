@@ -587,7 +587,13 @@ fn takes_long(method: &Method) -> bool {
         | Method::SpeechSpeak(_)
         | Method::SpeechDiarize(_)
         | Method::ApplyChecked(_)
-        | Method::PluginAdd(_) => true,
+        | Method::PluginAdd(_)
+        // A plugin's own process answers, once it has started, and can hang.
+        | Method::Vst3List(_)
+        | Method::Vst3Params(_)
+        | Method::Vst3SetParam(_)
+        | Method::Vst3OpenEditor(_)
+        | Method::Vst3CloseEditor(_) => true,
         Method::Status
         | Method::Get(_)
         | Method::Plan(_)
@@ -1021,6 +1027,7 @@ mod tests {
             Method::Devices,
             Method::ShutdownIfIdle,
             Method::ObsDiscover(None),
+            Method::Vst3List(None),
             Method::RemoteEnable(None),
             Method::StreamKeySet(Box::new(StreamKeyParams {
                 key: "k".into(),

@@ -54,6 +54,7 @@ pub mod trace;
 pub mod transition;
 pub mod tune;
 pub mod vision;
+pub mod vst3;
 pub mod wasm;
 mod ycbcr;
 pub mod zoom;
@@ -83,6 +84,9 @@ pub struct SystemAudioMode {
     pub captures_monitor: bool,
     pub warning: Option<String>,
 }
+
+/// Looks up a source's probed or planned video format by source id.
+pub type SourceFormatLookup<'a> = &'a dyn Fn(&str) -> Option<(u32, u32, u32)>;
 
 /// The video encoders found by [`Platform::video_encoders`], by name, in
 /// the order a recording tries them.
@@ -528,6 +532,17 @@ pub trait Platform: Clone + Send + Sync + 'static {
     /// decoders the system provides (Linux's GStreamer plugins).
     fn doctor_checks(&self) -> Vec<isocast_protocol::api::Check> {
         Vec::new()
+    }
+
+    /// Platform-specific recording format checks for Doctor and the recording
+    /// preflight. When supplied, they replace the generic ISO hardware encoder
+    /// warning. `source_format` gives each source's video format when known.
+    fn recording_format_checks(
+        &self,
+        _setup: &isocast_protocol::Setup,
+        _source_format: SourceFormatLookup<'_>,
+    ) -> Option<Vec<isocast_protocol::api::Check>> {
+        None
     }
 
     /// Optional real recording encoder check, without creating a file.

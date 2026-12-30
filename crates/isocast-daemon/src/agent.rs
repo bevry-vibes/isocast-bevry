@@ -29,8 +29,7 @@ use isocast_protocol::api::{
 };
 use isocast_protocol::change::{Change, merge_patch, missing_removals};
 use isocast_protocol::devices::{
-    Camera, Devices, Display, Microphone, Permission, PermissionKind, Permissions,
-    PermissionsReport,
+    Camera, Devices, Display, Permission, PermissionKind, Permissions, PermissionsReport,
 };
 use isocast_protocol::stream::{StreamState, StreamStatus};
 use isocast_protocol::{
@@ -916,6 +915,10 @@ impl Daemon {
             if !source.kind.has_video() {
                 continue;
             }
+            if source.kind.is_disabled() {
+                notes.push(format!("{id}: omitted from picture (camera is turned off)"));
+                continue;
+            }
             if let Some(frame) = control.and_then(|c| c.newest_frame::<crate::platform::Frame>(id))
                 && let Some(retained) =
                     crate::NativePlatform::retain_frame(&frame, isocast_engine::FrameUse::Auxiliary)
@@ -934,6 +937,11 @@ impl Daemon {
                             .error
                             .as_deref()
                             .unwrap_or("permission not granted yet");
+                        notes.push(format!("{id}: omitted from picture ({reason})"));
+                        continue;
+                    }
+                    SourceRun::Off => {
+                        let reason = live.detail.as_deref().unwrap_or("off");
                         notes.push(format!("{id}: omitted from picture ({reason})"));
                         continue;
                     }
@@ -1031,6 +1039,10 @@ impl Daemon {
                             .error
                             .as_deref()
                             .unwrap_or("permission not granted yet");
+                        notes.push(format!("{id}: omitted from picture ({reason})"));
+                    }
+                    SourceRun::Off => {
+                        let reason = live.detail.as_deref().unwrap_or("off");
                         notes.push(format!("{id}: omitted from picture ({reason})"));
                     }
                     _ => {}
@@ -1742,7 +1754,34 @@ fn analyze_problems(
                         });
                     }
                 }
+                SourceRun::Off => {}
             }
+        }
+        if source.kind.is_disabled()
+            && setup.recording.iso.enabled
+            && setup.recording.iso.sources.contains(&source.id)
+        {
+            problems.push(Problem {
+                severity: ProblemSeverity::Warning,
+                location: "recording.iso.sources".into(),
+                what: format!(
+                    "camera {:?} is turned off while listed in recording.iso.sources; recording \
+                     won't start until it is turned on or removed from the ISO list",
+                    source.id
+                ),
+                fix: if is_mcp {
+                    format!(
+                        "apply {{\"patch\":{{\"sources\":[{{\"id\":{:?},\"enabled\":true}}]}}}}, \
+                         or remove it from recording.iso.sources",
+                        source.id
+                    )
+                } else {
+                    format!(
+                        "set sources[id={}].enabled = true, or remove it from recording.iso.sources",
+                        source.id
+                    )
+                },
+            });
         }
 
         // Missing local files for image / media sources (fast stat check).
@@ -2220,6 +2259,7 @@ fn check_source_device(
     // A device at a new port is still found by its saved name.
     let running = live.is_some_and(|l| l.state == SourceRun::Running);
     match &source.kind {
+        SourceKind::Camera(cam) if !cam.enabled => None,
         SourceKind::Camera(cam) => {
             let moved = running
                 || devs
@@ -2289,12 +2329,9 @@ fn check_source_device(
         }
         SourceKind::Microphone(mic) => {
             let matched = if mic.device.eq_ignore_ascii_case("default") {
-                !devs.microphones.is_empty()
+                devs.voice_microphones().next().is_some()
             } else {
-                match_named(&devs.microphones, &mic.device, |m: &Microphone| {
-                    (&m.id, &m.name)
-                })
-                .is_some()
+                (!mic.device.is_empty() && devs.find_microphone(&mic.device).is_some())
                     || running
                     || devs
                         .microphones
@@ -2303,7 +2340,7 @@ fn check_source_device(
             };
             if !matched {
                 let connected = format_device_list(&devs.microphones, |m| (&m.id, &m.name));
-                let first = devs.microphones.first().map(|m| m.name.as_str());
+                let first = devs.voice_microphones().next().map(|m| m.name.as_str());
                 return Some(Problem {
                     severity: ProblemSeverity::Error,
                     location: loc,
@@ -2571,7 +2608,7 @@ fn check_permissions_problems(
             SourceKind::ApplicationAudio(_) | SourceKind::SystemAudio(_)
         )
     });
-    let camera_srcs = sources_for(|k| matches!(k, SourceKind::Camera(_)));
+    let camera_srcs = sources_for(|k| matches!(k, SourceKind::Camera(c) if c.enabled));
     let mic_srcs = sources_for(|k| matches!(k, SourceKind::Microphone(_)));
 
     let ok_perm = |p: Permission| matches!(p, Permission::Granted | Permission::Unknown);
@@ -2989,7 +3026,7 @@ fn scene_references_any(scene: &Scene, targets: &HashSet<String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use isocast_protocol::devices::{AudioOutput, CameraKind};
+    use isocast_protocol::devices::{AudioOutput, CameraKind, Microphone};
     use isocast_protocol::stream::StreamService;
 
     fn sample_devices() -> Devices {

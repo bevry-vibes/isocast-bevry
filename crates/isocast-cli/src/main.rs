@@ -51,6 +51,7 @@ mod show;
 mod speech;
 mod template;
 mod virtual_camera;
+mod vst3;
 mod websocket;
 mod zoom;
 
@@ -244,6 +245,12 @@ enum Command {
     Plugin {
         #[command(subcommand)]
         command: plugin::PluginCommand,
+    },
+    /// Native VST3 audio effect plugins: list installed effects, inspect or
+    /// set parameters, and open or close a filter's native editor window.
+    Vst3 {
+        #[command(subcommand)]
+        command: vst3::Vst3Command,
     },
     /// Read live chat. Add a channel with `chat add twitch CHANNEL`.
     /// Use --follow to keep reading and --after to resume from next.
@@ -1861,6 +1868,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Template { command } => template::run(command),
         Command::Plugin { command } => plugin::run(command),
+        Command::Vst3 { command } => vst3::run(command),
         Command::Chat(args) => chat::run(args),
         Command::Data { command } => data::run(command),
         Command::Project { command } => project::run(command),
@@ -4870,6 +4878,11 @@ fn print_engine(engine: &EngineInfo) {
                 println!("  {}  {error}", source.source)
             }
             (SourceRun::Failed, Some(error)) => println!("  {}  failed: {error}", source.source),
+            (SourceRun::Off, _) => println!(
+                "  {}  {}",
+                source.source,
+                source.detail.as_deref().unwrap_or("off")
+            ),
             (state, _) => println!("  {}  {state:?} {what}", source.source),
         }
         if let Some(mode) = &source.capture_mode {

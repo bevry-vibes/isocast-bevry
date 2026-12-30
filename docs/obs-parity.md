@@ -24,7 +24,7 @@ publisher alone does not register a camera.
 | macOS Screen Capture: window | `window` | done (4.6) |
 | macOS Screen Capture: application | `application` | done (4.6) |
 | Display Capture, Window Capture (pre-macOS 13) | same as above | covered by ScreenCaptureKit |
-| Video Capture Device (webcams, capture cards, iPhone) | `camera` | done (1.4) |
+| Video Capture Device (webcams, capture cards, iPhone) | `camera`: `enabled` and `shutdown_when_hidden` | done (1.4) |
 | Audio Input Capture | `microphone` | done (1.5) |
 | Audio Output Capture (desktop audio) | `system_audio` | done (1.5) |
 | Application Audio Capture | `application_audio` | done (4.6) |
@@ -114,6 +114,7 @@ before the mix (done, 4.10a), and in ISO files only with
 | Invert Polarity | `invert_polarity` (done, 4.10a) |
 | Video Delay (Async) / sync offset | `audio.offset_ms` (done, 3.4) |
 | VST 2.x Plugin | Experimental Linux x86-64 and arm64 helper for approved stereo effects with no internal latency. OBS paths and preset state are never imported. |
+| VST 3 Plugin (with sidechain) | `vst3` with optional `sidechain_source`. The isolated `isocast-vst3` helper runs effects from the standard OS VST3 folders or `ISOCAST_VST3_PATH`. Adjust parameters or open the plugin’s native editor window when available. OBS paths and preset state are never imported. |
 
 ## Transitions, task 4.11
 

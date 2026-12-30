@@ -130,6 +130,7 @@ mod store;
 mod streams;
 mod templates;
 mod virtual_camera;
+mod vst3;
 mod websocket;
 mod whep;
 mod zoom;
@@ -368,6 +369,10 @@ fn main() -> ExitCode {
             diagnostics::start(&daemon);
             daemon.recover_cues(isocast_protocol::api::setup_path().with_extension("cues.json"));
             start_plugins(&daemon);
+            daemon.vst3.start(
+                &daemon,
+                isocast_protocol::api::setup_path().with_extension("vst3-cache.json"),
+            );
             daemon.websocket.load(&daemon);
             daemon.remote.load(&daemon);
             let saver = daemon.clone();
@@ -1774,6 +1779,8 @@ struct Daemon {
     cpu: Mutex<CpuMeter>,
     /// Installed plugins and their processes.
     plugins: plugins::Registry,
+    /// Native VST3 audio effect discovery and isolated helper processes.
+    vst3: vst3::Manager,
     /// The data store bound text shows (`data_*`).
     data: data::Data,
     chat: chat::Chat,
@@ -2678,6 +2685,7 @@ impl Daemon {
         self.stop_active_streams();
         self.clear_all_live_streams();
         self.stop_engine();
+        self.vst3.stop_all();
         self.on_air.stop();
         self.flush_live_save();
         self.show_log.stop();
@@ -3251,6 +3259,11 @@ impl Daemon {
             Method::PluginAdd(params) => self.plugins.add(*params).and_then(to_json),
             Method::PluginRemove(target) => self.plugin_remove(&target).and_then(to_json),
             Method::PluginSetEnabled(params) => self.plugins.set_enabled(params).and_then(to_json),
+            Method::Vst3List(params) => to_json(self.vst3_list(params.unwrap_or_default())),
+            Method::Vst3Params(target) => self.vst3_params(target).and_then(to_json),
+            Method::Vst3SetParam(params) => self.vst3_set_param(params).and_then(to_json),
+            Method::Vst3OpenEditor(target) => self.vst3_open_editor(target).and_then(to_json),
+            Method::Vst3CloseEditor(target) => self.vst3_close_editor(target).and_then(to_json),
             Method::ChatRead(params) => self.chat_read(params.unwrap_or_default(), connection).and_then(to_json),
             Method::SpeechTranscribe(params) => crate::speech::transcribe(params).map_err(failed).and_then(to_json),
             Method::SpeechTranslate(params) => crate::speech::translate(params).map_err(failed).and_then(to_json),
@@ -3324,6 +3337,7 @@ impl Daemon {
             self.refresh_hotkeys();
             // `recording.folder` may name a new recordings folder.
             self.plugins.refresh_sandboxes();
+            self.sync_vst3();
             debug::sync(self, "setup changed");
         }
         diagnostics::event(&event);
@@ -3601,6 +3615,8 @@ impl Daemon {
             if !is_local {
                 self.check_setup(new, old.as_ref())?;
             }
+            self.vst3
+                .check_new_setup_paths(new, old.as_ref(), restore.is_some())?;
             // Pre-warm the bounded WGSL validation cache outside `state.lock()`
             // so the locked `plan` below hits the cache instead of running
             // `naga` synchronously while holding the state lock.
@@ -5249,9 +5265,7 @@ impl Daemon {
     fn stream_key_set(&self, params: StreamKeyParams) -> Result<StreamKey, RpcError> {
         let key = params.key.trim();
         if key.is_empty() {
-            return Err(failed(anyhow::anyhow!(
-                "the stream key is empty; paste the key from the service's dashboard"
-            )));
+            return Err(failed(anyhow::anyhow!(EMPTY_STREAM_KEY_MESSAGE)));
         }
         if key.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err(failed(anyhow::anyhow!(
@@ -7815,10 +7829,10 @@ fn forget_key_problem() {
     *KEY_CHECKED.lock() = None;
 }
 
-/// "twitch", or "custom (rtmp://host/app)".
+/// "twitch", or `custom server "rtmp://host/app"`.
 fn key_label(service: StreamService, account: &str) -> String {
     match service {
-        StreamService::Custom => format!("custom ({account})"),
+        StreamService::Custom => format!("custom server \"{account}\""),
         service => service.id().to_string(),
     }
 }
@@ -8908,6 +8922,17 @@ fn check_cameras(
     ids: &[String],
     recording: Option<&SessionControl>,
 ) -> Result<(), RpcError> {
+    for id in ids {
+        if setup.source(id).is_some_and(|s| s.kind.is_disabled()) {
+            return Err(RpcError {
+                code: RpcError::WRONG_STATE,
+                message: format!(
+                    "source {id:?} is turned off; set sources[id={id}].enabled = true to take a \
+                     snapshot of it"
+                ),
+            });
+        }
+    }
     let Some(control) = recording else {
         return Ok(());
     };
@@ -9374,9 +9399,22 @@ fn to_json(value: impl serde::Serialize) -> Result<serde_json::Value, RpcError> 
     isocast_protocol::to_json(value).map_err(|err| failed(err.into()))
 }
 
+/// Missing-key validation error avoids prose "key is ..." so the diagnostic
+/// credential scrubber keeps the reason readable.
+const EMPTY_STREAM_KEY_MESSAGE: &str =
+    "the stream key cannot be empty; paste the key from the service's dashboard";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_stream_key_error_survives_diagnostic_redaction() {
+        let shown = isocast_diagnostics::redact::Redactor::default().text(EMPTY_STREAM_KEY_MESSAGE);
+        assert_eq!(shown, EMPTY_STREAM_KEY_MESSAGE);
+        assert!(shown.contains("cannot be empty"), "{shown}");
+        assert!(!shown.contains("[redacted]"), "{shown}");
+    }
 
     #[test]
     fn a_tilde_folder_that_expand_home_keeps_relative_is_refused() {
@@ -11007,6 +11045,7 @@ encoder = { codec = "hevc", quality = 70 }
             r#"{"method":"library_import_obs","params":{"profile":"Default","stream_key":true}}"#,
             r#"{"method":"speed_test","params":{"allow_live":true}}"#,
             r#"{"method":"take_export_nle","params":{"format":"otio","take":"/tmp/t.session.json","replace":true}}"#,
+            r#"{"method":"vst3_list","params":{"rescan":true}}"#,
         ];
         for (i, raw) in person_only.iter().enumerate() {
             let method: Method = serde_json::from_str(raw).expect(raw);

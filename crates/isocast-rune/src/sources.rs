@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use crate::palette::Item;
 use crate::{App, engine, kit, model, properties, scenes};
 use isocast_protocol::{
-    CanvasId, Scene, SceneItem, Setup,
+    CanvasId, Scene, SceneItem, Setup, SourceKind,
     api::{Method, ScreenPickParams, SourceRun},
 };
 use rune::{El, Key, KeyEvent, Mods, Phase, Tx, col, el, row};
@@ -35,6 +35,17 @@ pub struct State {
     drop_at: Option<usize>,
     narrow: bool,
     estimating: Option<String>,
+}
+
+/// An ISO toggle first waits for capacity, then for the setup edit to land.
+pub(crate) fn iso_pending(s: &App) -> bool {
+    s.sources.estimating.is_some()
+        || (s.session.editing()
+            && s.session
+                .setup
+                .as_ref()
+                .zip(s.session.confirmed_setup())
+                .is_some_and(|(shown, saved)| shown.recording.iso != saved.recording.iso))
 }
 
 fn current(s: &App) -> Option<(&Setup, &Scene)> {
@@ -783,13 +794,25 @@ fn layer_row(s: &App, setup: &Setup, layer: &Layer<'_>, index: usize, count: usi
     if item.source.is_some() && source.is_none() {
         label.push_str(" · Missing");
     }
-    if let Some(run) = source.and_then(|src| s.session.running.get(&src.id)) {
+    let is_camera = source.is_some_and(|src| matches!(src.kind, SourceKind::Camera(_)));
+    let run = source.and_then(|src| s.session.running.get(&src.id));
+    let camera_off = match run {
+        Some(run) => run.state == SourceRun::Off,
+        None => source.is_some_and(|src| src.kind.is_disabled()),
+    };
+    if let Some(run) = run {
         if run.state == SourceRun::Paused {
             label.push_str(" · Paused");
+        } else if run.state == SourceRun::Off {
+            label.push_str(" · Off");
+        } else if is_camera && !item.visible && run.state == SourceRun::Running {
+            label.push_str(" · On");
         } else if let Some(detail) = &run.detail {
             label.push_str(" · ");
             label.push_str(detail);
         }
+    } else if camera_off {
+        label.push_str(" · Off");
     }
     let face = scenes::list_row(selected)
         .key(format!("source:row:{path}"))
@@ -837,7 +860,11 @@ fn layer_row(s: &App, setup: &Setup, layer: &Layer<'_>, index: usize, count: usi
                 move |s| fold(s, &p),
             )
         };
-        let opacity = if item.visible { 1. } else { 0.55 };
+        let opacity = if item.visible && !camera_off {
+            1.
+        } else {
+            0.55
+        };
         face.push_child(icon.size(20., 22.).opacity(opacity));
         face.push_child(
             kit::label(&label)

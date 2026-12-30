@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::schema::{self, Field, FieldType};
 use super::{
-    Options, State, Tab, choice, choice_noted, devices, filters, form, input, line, section,
+    Options, State, Tab, choice, choice_noted, devices, filters, form, input, line, section, vst3,
 };
 use crate::{App, engine, kit, model, model_info, zoom};
 
@@ -17,7 +17,7 @@ pub(super) fn text(value: &Value) -> String {
     }
 }
 
-fn set(obj: &mut Value, path: &str, value: Value) {
+pub(super) fn set(obj: &mut Value, path: &str, value: Value) {
     if let Some((parent, child)) = path.split_once('.') {
         set(&mut obj[parent], child, value);
     } else if value.is_null() {
@@ -185,6 +185,9 @@ pub(super) fn properties(s: &App) -> El {
     ));
     body = devices::append(s, body);
     body = append(s, body, &p.source, &p.fields);
+    if p.kind() == "camera" {
+        body = devices::camera_power(s, body);
+    }
     let screen = s.session.setup.as_deref().and_then(|x| x.source(&s.arg));
     if screen.is_some_and(zoom::able) {
         body = mouse_zoom(s, body);
@@ -331,6 +334,8 @@ fn visible(s: &App, obj: &Value, key: &str) -> bool {
         ) => obj["spectrum"].as_bool() != Some(false),
         ("background_processing", "blur") => obj["mode"] == "blur",
         ("face_crop", "face_fraction") => obj["zoom"].as_str().is_none_or(|zoom| zoom == "custom"),
+        // The rest has controls of its own, or is the plugin's alone to read.
+        (vst3::KIND, key) => key == "sidechain_source" && vst3::takes_sidechain(s, obj),
         (_, "animations") => false,
         _ => true,
     }

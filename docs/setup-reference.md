@@ -1554,6 +1554,7 @@ Plus one of these, chosen by its tag:
 - `kind = "expander"`: [Expander](#expander)
 - `kind = "upward_compressor"`: [UpwardCompressor](#upwardcompressor)
 - `kind = "equalizer"`: [Equalizer](#equalizer)
+- `kind = "vst3"`: [Vst3Filter](#vst3filter)
 
 ## Gain
 
@@ -1654,6 +1655,19 @@ Turns the lows, mids and highs up or down (OBS's 3-Band Equalizer). The bands me
 | `low_db` | number | −20 to 20 dB below 250 Hz. Default `0.0`. |
 | `mid_db` | number | −20 to 20 dB from 250 Hz to 4 kHz. Default `0.0`. |
 
+## Vst3Filter
+
+A native VST3 audio effect plugin, hosted in an isolated `isocast-vst3` helper process. Run `isocast vst3 list` (or `vst3_list`) to see installed effects in the machine's standard VST3 folders.
+
+| Field | Type | Description |
+|---|---|---|
+| `class_id` | string (optional) | Canonical 32-character hex VST3 class id (from `vst3_list`). Required when a bundle contains more than one audio effect; optional when it contains only one. |
+| `controller_state` | string (optional) | Base64-encoded VST3 edit-controller state (`IEditController::getState`), when separate from `state`, at most 1 MiB decoded. |
+| `plugin` | string (optional) | Path to the `.vst3` bundle inside a standard VST3 folder (or `ISOCAST_VST3_PATH`). Omitted: the filter passes audio through until a plugin is chosen. |
+| `plugin_name` | string (optional) | Display name recorded when the plugin was picked, shown if the bundle is missing on another machine. Never used to locate or load code. |
+| `sidechain_source` | string (optional) | The id of another audio source routed into the plugin's auxiliary (sidechain) input bus, for plugins that expose one (for example, ducking music under a microphone). |
+| `state` | string (optional) | Base64-encoded VST3 component state (`IComponent::getState`), at most 1 MiB decoded. |
+
 ## SourceEncoder
 
 A video source's own ISO file encoding, over `recording.iso.encoder`.
@@ -1693,7 +1707,7 @@ An app a display source leaves out of its picture.
 
 ## WindowSource
 
-One window (OBS's macOS Screen Capture, window mode), matched by its app and optionally its title; the largest match wins. It keeps its size if the window is resized, scaling the window to fit. On Linux the desktop's sharing dialog chooses the window instead, with `isocast screen pick` (method `screen_pick`); until then the source waits (`needs_pick` in `status`). It reopens the window by its id; `app` and `title` only name it there. On Hyprland, xdg-desktop-portal-hyprland 1.4.1 does not report a closed window. Its source keeps the last picture until the take stops.
+One window (OBS's macOS Screen Capture, window mode), matched by its app and optionally its title; the largest match wins. It keeps its size if the window is resized, scaling the window to fit. On Linux the desktop's sharing dialog chooses the window instead, with `isocast screen pick` (method `screen_pick`); until then the source waits (`needs_pick` in `status`). It reopens the window by its id; `app` and `title` only name it there. On Hyprland, xdg-desktop-portal-hyprland 1.4.1 and 1.5.0 do not report a closed window. Its source keeps the last picture until the take stops; a stalled picture is not treated as closure, since a static window can legitimately stop producing frames. Pick the window again, or choose a different one, after closing it.
 
 | Field | Type | Description |
 |---|---|---|
@@ -1728,8 +1742,10 @@ A camera, capture card, Continuity Camera, or an iPhone or iPad screen over USB.
 | `device` (required) | string | An id from `isocast devices`, a name, or part of a name (the shortest name containing it wins). |
 | `device_model` | string (optional) | Remembered model id of the camera, paired with `device_name` when falling back after a port change. |
 | `device_name` | string (optional) | Remembered display name of the camera, used as a fallback if its USB port or cable changes and gives it a new id. |
+| `enabled` | boolean | Keep the camera on when the setup uses it. Set to `false` to close the device without removing the source, its layout or its filters. |
 | `fps` | integer (optional) | |
 | `height` | integer (optional) | |
+| `shutdown_when_hidden` | boolean | Close the camera while no visible item shows it on any program canvas, studio mode preview, multiview, projector, virtual camera or active ISO recording, and open it again when one does. |
 | `width` | integer (optional) | |
 
 ## MicrophoneSource
@@ -1739,7 +1755,7 @@ A microphone or audio interface input.
 | Field | Type | Description |
 |---|---|---|
 | `channels` | list of integer (optional) | Which of the device's input channels to record, numbered from 1 as `isocast devices` lists them: one (`[1]`, a mic on input 1) is recorded as centred mono at full level; two (`[1, 2]`, `[3, 4]`) as left and right. Absent records inputs 1 and 2 as left and right (a 1-input device's input as one channel), on larger interfaces too; pick other inputs here. |
-| `device` | string | "default", or an id, name or part of a name from `isocast devices`. Default `"default"`. |
+| `device` | string | "default", or an id, name or part of a name from `isocast devices`. An iPhone or iPad connected over USB (its screen's sound) goes by its id or whole name. Default `"default"`. |
 | `device_model` | string (optional) | Remembered model id of the microphone, paired with `device_name` when falling back after a port change. |
 | `device_name` | string (optional) | Remembered display name of the microphone, used as a fallback if its USB port or cable changes and gives it a new id. |
 

@@ -1,8 +1,8 @@
 # Fork differences and upstreaming map
 
-Status: 2026-12-29 · fork of [anomalyco/isocast](https://github.com/anomalyco/isocast) · fork repo [bevry-vibes/isocast-bevry](https://github.com/bevry-vibes/isocast-bevry)
+Status: 2026-12-31 · fork of [anomalyco/isocast](https://github.com/anomalyco/isocast) · fork repo [bevry-vibes/isocast-bevry](https://github.com/bevry-vibes/isocast-bevry)
 
-This fork syncs against upstream Isocast 0.0.18 (`06998bc`). It keeps inherited upstream code under MIT OR Apache-2.0 and adds fork work under RPL-1.5.
+This fork syncs against upstream Isocast `main` (`dbf9397`, after 0.0.18). It keeps inherited upstream code under MIT OR Apache-2.0 and adds fork work under RPL-1.5.
 
 Each table below is a direct comparison with upstream `anomalyco/isocast`:
 

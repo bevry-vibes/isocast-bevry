@@ -328,6 +328,29 @@ pub enum Method {
     /// Turn a plugin off (its process stops) or on again. Returns
     /// [`PluginChange`](crate::plugin::PluginChange).
     PluginSetEnabled(PluginEnableParams),
+    /// Installed native VST3 audio effect plugins in the machine's standard
+    /// VST3 folders (or `ISOCAST_VST3_PATH`), probed in an isolated helper
+    /// process. Params are optional: `{"method": "vst3_list"}` uses cached
+    /// results for unchanged bundles. Returns
+    /// [`Vst3Plugins`](crate::vst3::Vst3Plugins).
+    Vst3List(Option<crate::vst3::Vst3ListParams>),
+    /// Parameters, latency and editor state of a `kind = "vst3"` audio filter
+    /// in the live setup. Returns
+    /// [`Vst3ParamsInfo`](crate::vst3::Vst3ParamsInfo).
+    Vst3Params(crate::vst3::Vst3Target),
+    /// Set one normalized (`0.0..=1.0`) parameter on a `kind = "vst3"` audio
+    /// filter and save its updated plugin state to the live setup. Returns
+    /// [`Vst3ParamInfo`](crate::vst3::Vst3ParamInfo).
+    Vst3SetParam(crate::vst3::Vst3SetParamParams),
+    /// Open (or focus) a `kind = "vst3"` audio filter's native plugin window
+    /// on the engine's display. Local callers only. Returns
+    /// [`Vst3EditorStatus`](crate::vst3::Vst3EditorStatus).
+    Vst3OpenEditor(crate::vst3::Vst3Target),
+    /// Close a `kind = "vst3"` audio filter's native plugin window, saving any
+    /// pending state changes while keeping audio processing running. Local
+    /// callers only. Returns
+    /// [`Vst3EditorStatus`](crate::vst3::Vst3EditorStatus).
+    Vst3CloseEditor(crate::vst3::Vst3Target),
     /// Values from the data store (every key, the `keys` named, or those
     /// under a `prefix`) and its revision. Its params are optional:
     /// `{"method": "data_get"}` reads every key. Returns
@@ -779,6 +802,11 @@ define_method_names! {
     PluginAdd(_) => "plugin_add",
     PluginRemove(_) => "plugin_remove",
     PluginSetEnabled(_) => "plugin_set_enabled",
+    Vst3List(_) => "vst3_list",
+    Vst3Params(_) => "vst3_params",
+    Vst3SetParam(_) => "vst3_set_param",
+    Vst3OpenEditor(_) => "vst3_open_editor",
+    Vst3CloseEditor(_) => "vst3_close_editor",
     DataGet(_) => "data_get",
     DataSet(_) => "data_set",
     DataDelete(_) => "data_delete",
@@ -2337,14 +2365,27 @@ pub fn is_engine_executable(name: &std::ffi::OsStr) -> bool {
     name == ENGINE_EXECUTABLE || name == OLD_ENGINE_EXECUTABLE
 }
 
-/// Where the daemon listens: `$ISOCAST_SOCKET`, or else
+/// The path in environment variable `name`, or `None` when it is unset or
+/// empty. Path overrides (`ISOCAST_SOCKET`, `ISOCAST_SETUP`,
+/// `ISOCAST_PLUGINS`, `ISOCAST_DAEMON`, `ISOCAST_LOG_DIR`) treat an empty
+/// value as unset so every process shares the same defaults.
+pub fn path_env(name: &str) -> Option<PathBuf> {
+    path_env_value(std::env::var_os(name).as_deref())
+}
+
+/// [`path_env`] for an already-read value.
+pub fn path_env_value(value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    value.filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+/// Where the daemon listens: a non-empty `$ISOCAST_SOCKET`, or else
 /// `~/Library/Application Support/Isocast/isocastd.sock` on macOS,
 /// `$XDG_RUNTIME_DIR/isocast/isocastd.sock` on Linux (in the support
 /// folder without a runtime directory), and in the support folder
 /// elsewhere.
 pub fn socket_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("ISOCAST_SOCKET") {
-        return PathBuf::from(path);
+    if let Some(path) = path_env("ISOCAST_SOCKET") {
+        return path;
     }
     default_socket_path()
 }
@@ -2385,7 +2426,7 @@ fn linux_socket_path(
 /// in the support folder. A socket of its own (`$ISOCAST_SOCKET`) keeps
 /// its files beside it.
 pub fn daemon_file(extension: &str) -> PathBuf {
-    if cfg!(target_os = "linux") && std::env::var_os("ISOCAST_SOCKET").is_none() {
+    if cfg!(target_os = "linux") && path_env("ISOCAST_SOCKET").is_none() {
         return support_folder().join("isocastd").with_extension(extension);
     }
     socket_path().with_extension(extension)
@@ -2406,11 +2447,10 @@ pub fn lock_path() -> PathBuf {
 /// named after this file (`setup.toml` → `setup/`); the file itself is the
 /// whole setup as earlier versions kept it, taken in from there.
 pub fn setup_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("ISOCAST_SETUP") {
-        return PathBuf::from(path);
+    if let Some(path) = path_env("ISOCAST_SETUP") {
+        return path;
     }
-    if let Some(socket) = std::env::var_os("ISOCAST_SOCKET") {
-        let socket = PathBuf::from(socket);
+    if let Some(socket) = path_env("ISOCAST_SOCKET") {
         let stem = socket
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -2426,11 +2466,10 @@ pub fn setup_path() -> PathBuf {
 /// daemons never touch the real one; else `plugins` beside the default
 /// socket.
 pub fn plugins_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("ISOCAST_PLUGINS") {
-        return PathBuf::from(path);
+    if let Some(path) = path_env("ISOCAST_PLUGINS") {
+        return path;
     }
-    if let Some(socket) = std::env::var_os("ISOCAST_SOCKET") {
-        let socket = PathBuf::from(socket);
+    if let Some(socket) = path_env("ISOCAST_SOCKET") {
         let stem = socket
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -3455,7 +3494,7 @@ pub struct CanvasEngineInfo {
 pub struct PluginFilterInfo {
     /// Where the setup has it, like `sources[2].audio_filters[1]`.
     pub path: String,
-    /// `<plugin id>/<kind id>`.
+    /// `<plugin id>/<kind id>`, or `"vst3"` for a native VST3 filter.
     pub kind: String,
     /// What it filters for: `mix` (the program mix) or `iso` (a source's
     /// filtered ISO file).
@@ -3639,6 +3678,14 @@ pub const DISPLAY_ASLEEP: &str = "is asleep or the Mac is locked; its picture co
 pub const NO_VIDEO_FRAMES: &str =
     "no video frames received for 5 s; check the source or device connection";
 
+/// The `detail` of a [`SourceRun::Off`] source turned off explicitly
+/// (`enabled = false`).
+pub const SOURCE_OFF_MANUAL: &str = "turned off";
+
+/// The `detail` of a [`SourceRun::Off`] source closed while nothing shows it
+/// (`shutdown_when_hidden = true`).
+pub const SOURCE_OFF_HIDDEN: &str = "off while not shown";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceRun {
@@ -3646,6 +3693,10 @@ pub enum SourceRun {
     Running,
     /// Still open, holding its last picture until capture resumes.
     Paused,
+    /// Closed on purpose: turned off (`enabled = false`), or closed while
+    /// nothing shows it (`shutdown_when_hidden = true`). The device is
+    /// released and holds no picture.
+    Off,
     /// It couldn't open, or its device went away; retried when the setup
     /// next changes.
     Failed,
@@ -4560,6 +4611,19 @@ mod tests {
         assert_eq!(
             linux_socket_path(Some(OsStr::new("run")), exists, support),
             fallback
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn empty_path_env_values_count_as_unset() {
+        use std::ffi::OsStr;
+        let path = |value: Option<&str>| path_env_value(value.map(OsStr::new));
+        assert_eq!(path(None), None);
+        assert_eq!(path(Some("")), None);
+        assert_eq!(
+            path(Some("/tmp/custom.sock")),
+            Some(PathBuf::from("/tmp/custom.sock"))
         );
     }
 

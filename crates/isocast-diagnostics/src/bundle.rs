@@ -970,6 +970,7 @@ const LINUX_EXECUTABLES: &[&str] = &[
     "isocast-browser",
     "isocast-media",
     "isocast-vst2",
+    "isocast-vst3",
 ];
 
 /// `coredumpctl info` fields kept before `Message:`, which comes last and is
@@ -1100,7 +1101,9 @@ fn coredump_tool_omission(version: Ran) -> Option<&'static str> {
 #[cfg(target_os = "linux")]
 fn run_until(program: &str, args: &[&str], limit: std::time::Duration) -> Ran {
     use std::process::{Command, Stdio};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+    let deadline = Instant::now() + limit;
     let Ok(mut child) = Command::new(program)
         .args(args)
         .env("SYSTEMD_COLORS", "0")
@@ -1113,12 +1116,12 @@ fn run_until(program: &str, args: &[&str], limit: std::time::Duration) -> Ran {
     };
     // Read while waiting: a full pipe would hold the child until the limit.
     let mut stdout = child.stdout.take().expect("stdout is piped");
-    let reader = std::thread::spawn(move || {
+    let (send, received) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
         let mut text = Vec::new();
         let _ = (&mut stdout).take(MAX_FILE + 1).read_to_end(&mut text);
-        text
+        let _ = send.send(text);
     });
-    let deadline = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -1131,14 +1134,18 @@ fn run_until(program: &str, args: &[&str], limit: std::time::Duration) -> Ran {
             }
         }
     };
-    // After a kill the reader isn't joined: a process the command started
-    // can keep the pipe open; the thread ends when the pipe closes.
     let Some(status) = status else {
         let _ = child.kill();
         let _ = child.wait();
         return Ran::TimedOut;
     };
-    let text = reader.join().unwrap_or_default();
+    // A subprocess can inherit stdout and keep the pipe open after the
+    // command exits. Wait for the reader only within the same deadline.
+    let text = match received.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(text) => text,
+        Err(mpsc::RecvTimeoutError::Timeout) => return Ran::TimedOut,
+        Err(mpsc::RecvTimeoutError::Disconnected) => return Ran::Failed,
+    };
     // Output over the cap ends the command with SIGPIPE; the caller reports
     // the size limit.
     if status.success() || text.len() as u64 > MAX_FILE {
@@ -1385,7 +1392,7 @@ fn marker_name(path: &Path) -> Option<(&str, &str, u32)> {
 fn report_process(process: &str) -> bool {
     matches!(
         process,
-        "isocastd" | "isocast" | "isocast-ui" | "isocast-rune" | "isocast-app"
+        "isocastd" | "isocast" | "isocast-ui" | "isocast-rune" | "isocast-app" | "isocast-vst3"
     )
 }
 
@@ -1478,6 +1485,7 @@ mod tests {
             "Isocast Engine-2026-12-23-000000.ips",
             "Isocast Engine_2026-12-23.ips",
             "isocast-rune-2026-12-23.ips",
+            "isocast-vst3-2026-12-23.ips",
             "IsocastCamera-2026-12-23.ips",
             "isocastd-2026-12-23.ips",
         ] {
@@ -1494,6 +1502,11 @@ mod tests {
         assert_eq!(
             super::marker_name(rune).map(|(_, name, pid)| (name, pid)),
             Some(("isocast-rune", 42))
+        );
+        let vst3 = std::path::Path::new("20261223T010203.000000000Z-43-isocast-vst3.run");
+        assert_eq!(
+            super::marker_name(vst3).map(|(_, name, pid)| (name, pid)),
+            Some(("isocast-vst3", 43))
         );
         assert!(super::safe_plugin_id("my-plugin-1"));
         assert!(!super::safe_plugin_id("../escape"));
@@ -1627,11 +1640,13 @@ mod linux_tests {
             {"time":6,"pid":15,"uid":1000,"exe":"/opt/isocast/isocast-ui"},
             {"time":7,"pid":16,"uid":1000,"exe":"/usr/bin/isocast-media"},
             {"time":8,"pid":17,"uid":1000,"exe":"/usr/bin/isocast-vst2"},
-            {"time":9,"pid":18,"uid":1000,"exe":"/opt/isocast/isocast-rune"}
+            {"time":9,"pid":18,"uid":1000,"exe":"/opt/isocast/isocast-rune"},
+            {"time":10,"pid":19,"uid":1000,"exe":"/usr/bin/isocast-vst3"}
         ]);
         assert_eq!(
             coredump_entries(entries.as_array().unwrap(), 1000),
             vec![
+                (10, 19, "isocast-vst3", "/usr/bin/isocast-vst3"),
                 (9, 18, "isocast-rune", "/opt/isocast/isocast-rune"),
                 (8, 17, "isocast-vst2", "/usr/bin/isocast-vst2"),
                 (7, 16, "isocast-media", "/usr/bin/isocast-media"),
@@ -1667,6 +1682,20 @@ mod linux_tests {
             ),
             Ran::Failed
         );
+    }
+
+    #[test]
+    fn run_until_times_out_when_a_subprocess_keeps_stdout_open() {
+        let started = std::time::Instant::now();
+        assert_eq!(
+            run_until(
+                "sh",
+                &["-c", "sleep 5 & exit 0"],
+                std::time::Duration::from_millis(100),
+            ),
+            Ran::TimedOut
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

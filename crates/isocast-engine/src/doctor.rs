@@ -7,7 +7,7 @@ use isocast_protocol::devices::{Permission, PermissionKind};
 use isocast_protocol::{Codec, FilterKind, Setup, SourceKind, TransitionKind};
 
 use crate::record::{any_recording, expand_home, interrupted_note, interrupted_sessions};
-use crate::{AudioTrackSpec, Platform, VideoTrackSpec, WriterSpec, space};
+use crate::{AudioTrackSpec, NotChosen, Platform, VideoTrackSpec, WriterSpec, space};
 
 /// Recording time a disk should hold before it gets a warning.
 const COMFORTABLE_HOURS: f64 = 1.0;
@@ -20,6 +20,20 @@ type Delivers<'a> = (&'a str, Option<(u32, u32, u32)>, Option<u32>);
 /// encoders, the setup's devices and the recording disk.
 pub fn doctor<P: Platform>(platform: &P, setup: Option<&Setup>, folder: Option<&Path>) -> Doctor {
     doctor_writing(platform, setup, folder, &|_| true)
+}
+
+/// The video format of source `id` for its ISO file: probed when known, and
+/// resized by filters when ISO files record them filtered.
+fn source_format(setup: &Setup, formats: &[Delivers<'_>], id: &str) -> Option<(u32, u32, u32)> {
+    let (width, height, fps) = formats
+        .iter()
+        .find(|(source, ..)| *source == id)
+        .and_then(|(_, video, _)| *video)?;
+    let (width, height) = match setup.source(id).filter(|_| setup.recording.iso.filtered) {
+        Some(source) => crate::filter::output_size(&source.filters, (width, height)),
+        None => (width, height),
+    };
+    Some((width, height, fps))
 }
 
 /// [`doctor`], with the disk write test only where `may_write` allows (the
@@ -74,7 +88,7 @@ pub fn doctor_writing<P: Platform>(
             let played_missing = played
                 && !either(PermissionKind::ScreenRecording)
                 && !either(PermissionKind::SystemAudio);
-            let camera = uses(|k| matches!(k, SourceKind::Camera(_)));
+            let camera = uses(|k| matches!(k, SourceKind::Camera(c) if c.enabled));
             let microphone = uses(|k| matches!(k, SourceKind::Microphone(_)));
             for detail in &report.details {
                 let needed = match detail.permission {
@@ -257,20 +271,6 @@ pub fn doctor_writing<P: Platform>(
             ),
         ));
     }
-    let codec = setup.recording.iso.encoder.codec;
-    let hardware = match codec {
-        Codec::Hevc => has("HEVC"),
-        Codec::H264 => has("H.264"),
-        _ => has("ProRes"),
-    };
-    if !hardware {
-        checks.push(check(
-            "encoder",
-            CheckStatus::Warning,
-            format!("{codec:?} has no hardware encoder here, so it uses the CPU"),
-            Some("pick a codec listed under hardware encoders"),
-        ));
-    }
     // The daemon adds encoder capacity from the same profile-aware method
     // as `capacity` and `setup check` (the profile belongs to the daemon).
 
@@ -301,8 +301,10 @@ pub fn doctor_writing<P: Platform>(
     }
     let mut checked: Vec<&str> = Vec::new();
     let mut formats: Vec<Delivers> = Vec::new();
-    let camera_ids = platform.camera_identities().ok();
-    let mic_ids = platform.microphone_identities().ok();
+    // Device discovery may open a registry connection. Only enumerate the
+    // classes used by the checked outputs, once per class even on failure.
+    let camera_ids = std::cell::LazyCell::new(|| platform.camera_identities().ok());
+    let mic_ids = std::cell::LazyCell::new(|| platform.microphone_identities().ok());
     let mut device_claims = crate::device_match::DeviceClaims::default();
     for (id, required) in needed
         .iter()
@@ -328,6 +330,23 @@ pub fn doctor_writing<P: Platform>(
                 checks.push(check(&name, CheckStatus::Ok, "synthetic".into(), None));
                 continue;
             }
+            SourceKind::Camera(cam) if !cam.enabled => {
+                if required {
+                    let fix = format!(
+                        "turn it on (set sources[id={id}].enabled = true) or take it out of \
+                         recording.iso.sources"
+                    );
+                    checks.push(check(
+                        &name,
+                        CheckStatus::Problem,
+                        "turned off; the recording needs it, so it won't start".into(),
+                        Some(&fix),
+                    ));
+                } else {
+                    checks.push(check(&name, CheckStatus::Ok, "turned off".into(), None));
+                }
+                continue;
+            }
             SourceKind::Display(_)
             | SourceKind::Window(_)
             | SourceKind::Application(_)
@@ -339,7 +358,7 @@ pub fn doctor_writing<P: Platform>(
             _ => continue,
         }
         let resolved: anyhow::Result<(Option<SourceKind>, Option<String>)> = match &source.kind {
-            SourceKind::Camera(cam) => match &camera_ids {
+            SourceKind::Camera(cam) => match &*camera_ids {
                 Some(candidates) => crate::device_match::resolve(
                     crate::device_match::DeviceKind::Camera,
                     &source.id,
@@ -369,7 +388,7 @@ pub fn doctor_writing<P: Platform>(
                 }),
                 None => Ok((None, None)),
             },
-            SourceKind::Microphone(mic) => match &mic_ids {
+            SourceKind::Microphone(mic) => match &*mic_ids {
                 Some(candidates) => crate::device_match::resolve(
                     crate::device_match::DeviceKind::Microphone,
                     &source.id,
@@ -467,6 +486,25 @@ pub fn doctor_writing<P: Platform>(
                 }
             }
             Ok((None, _)) => {}
+            Err(err) if err.is::<NotChosen>() => {
+                let what = err
+                    .downcast_ref::<NotChosen>()
+                    .map_or("screen or window", |not_chosen| not_chosen.what);
+                let (status, more) = match required {
+                    true => (
+                        CheckStatus::Problem,
+                        "; the recording needs it, so it won't start",
+                    ),
+                    false => (
+                        CheckStatus::Warning,
+                        "; the program shows nothing in its place",
+                    ),
+                };
+                let fix = format!(
+                    "choose a {what} with `isocast screen pick {id}` (method `screen_pick`)"
+                );
+                checks.push(check(&name, status, format!("{err:#}{more}"), Some(&fix)));
+            }
             Err(err) if display_asleep(platform, &source.kind) => {
                 let (status, more) = match required {
                     true => (
@@ -494,6 +532,29 @@ pub fn doctor_writing<P: Platform>(
                 format!("{err:#}; the program shows nothing in its place"),
                 Some("connect the device, or change the source's device in the setup"),
             )),
+        }
+    }
+
+    // Recording-format checks run after source probing so ISO outputs use the
+    // format each source will actually deliver; unknown sizes check format.
+    if let Some(format_checks) =
+        platform.recording_format_checks(setup, &|id| source_format(setup, &formats, id))
+    {
+        checks.extend(format_checks);
+    } else {
+        let codec = setup.recording.iso.encoder.codec;
+        let hardware = match codec {
+            Codec::Hevc => has("HEVC"),
+            Codec::H264 => has("H.264"),
+            _ => has("ProRes"),
+        };
+        if !hardware {
+            checks.push(check(
+                "encoder",
+                CheckStatus::Warning,
+                format!("{codec:?} has no hardware encoder here, so it uses the CPU"),
+                Some("pick a codec listed under hardware encoders"),
+            ));
         }
     }
 
@@ -789,4 +850,54 @@ fn nearest_existing(folder: &Path) -> PathBuf {
         .find(|path| path.exists())
         .unwrap_or(Path::new("/"))
         .to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_source_format_applies_filters_only_when_requested() {
+        let mut setup = Setup::from_toml(
+            r#"
+version = 1
+name = "filtered"
+[canvas]
+width = 1920
+height = 1080
+fps = 60
+[[sources]]
+id = "bars"
+kind = "test_pattern"
+width = 1920
+height = 1080
+fps = 60
+filters = [{ kind = "scaling", width = 4096, height = 2160 }]
+[[scenes]]
+id = "main"
+items = []
+[recording]
+folder = "/unused"
+[recording.program]
+enabled = false
+encoder = { codec = "h264" }
+[recording.iso]
+enabled = true
+sources = ["bars"]
+encoder = { codec = "h264" }
+"#,
+        )
+        .unwrap();
+        let formats = [("bars", Some((1920, 1080, 60)), None)];
+        assert_eq!(
+            source_format(&setup, &formats, "bars"),
+            Some((1920, 1080, 60))
+        );
+        setup.recording.iso.filtered = true;
+        assert_eq!(
+            source_format(&setup, &formats, "bars"),
+            Some((4096, 2160, 60))
+        );
+        assert_eq!(source_format(&setup, &formats, "missing"), None);
+    }
 }

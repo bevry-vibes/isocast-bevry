@@ -16,6 +16,8 @@ mod hidden;
 mod schema;
 pub(crate) use schema::humanize;
 mod transform;
+mod vst3;
+pub(crate) use vst3::poll;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -39,6 +41,7 @@ pub struct State {
     renames: BTreeMap<(&'static str, String), String>,
     clipboard: Option<(&'static str, Value)>,
     item: Option<transform::Item>,
+    vst3: vst3::Rack,
     menu: String,
     // A field can temporarily hold "-", "1." or incomplete JSON. Only its
     // parsed value belongs in the draft; don't lose the user's spelling.
@@ -65,6 +68,8 @@ fn resettable(kind: &str, field: &schema::Field) -> bool {
                 | ("display" | "application", "display")
                 | ("window", "title")
                 | ("microphone", "device")
+                // Never turn a camera back on via Defaults.
+                | ("camera", "enabled")
                 | ("camera" | "microphone", "device_name" | "device_model")
                 | ("system_audio", "exclude")
                 | ("text", "text" | "file" | "data" | "countdown_seconds")
@@ -183,6 +188,7 @@ pub fn open(s: &mut App, source_id: &str) {
         state.filter = filters::first(&state);
     }
     state.clipboard = s.properties.clipboard.take();
+    state.vst3 = std::mem::take(&mut s.properties.vst3);
     s.properties = state;
     s.open_dialog("properties", source_id);
     if devices::uses_devices(s.properties.kind()) {
@@ -204,11 +210,15 @@ fn shows_preview(s: &App) -> bool {
 /// Skips sources already known to be failed or awaiting a picker so opening
 /// Properties doesn't trigger failing `shared_frames`/`snapshot` retries.
 pub fn target(s: &App) -> Option<(String, u32, u32, u32)> {
-    let unavailable = s
-        .session
-        .running
-        .get(&s.arg)
-        .is_some_and(|r| r.needs_pick || r.state == SourceRun::Failed);
+    let unavailable = match s.session.running.get(&s.arg) {
+        Some(r) => r.needs_pick || matches!(r.state, SourceRun::Failed | SourceRun::Off),
+        None => s
+            .session
+            .setup
+            .as_deref()
+            .and_then(|setup| setup.source(&s.arg))
+            .is_some_and(|src| src.kind.is_disabled()),
+    };
     (shows_preview(s) && !unavailable).then(|| (s.arg.clone(), 960, 540, 30))
 }
 
@@ -458,6 +468,8 @@ enum Then {
     Close,
     /// Edit this filter, a mask, on the picture.
     EditMask(usize),
+    /// Open the selected VST3 plugin's own window.
+    OpenPlugin,
 }
 
 impl Then {
@@ -470,6 +482,10 @@ impl Then {
                 s.close_dialog();
                 crate::canvas::edit_filter(s, &id, at);
             }
+            Self::OpenPlugin => {
+                reload(s);
+                s.properties.vst3.open = true;
+            }
         }
     }
 }
@@ -478,6 +494,7 @@ fn apply(s: &mut App, then: Then) {
     if s.properties.saving {
         return;
     }
+    vst3::sync(s);
     let patch = match patch(s) {
         Ok(patch) => patch,
         Err(message) => {
@@ -650,9 +667,23 @@ fn preview(s: &App) -> El {
     let mut view = col().w_full().fill(kit::stage());
     if shows_preview(s) {
         let target = s.arg.as_str();
+        let disabled = s
+            .session
+            .setup
+            .as_deref()
+            .and_then(|setup| setup.source(target))
+            .is_some_and(|src| src.kind.is_disabled());
         let note = match status {
             Some(r) if r.needs_pick => Some("Choose a screen or window to start capture."),
             Some(r) if r.state == SourceRun::Failed => Some("Source unavailable"),
+            Some(r) if r.state == SourceRun::Off => Some(
+                if r.detail.as_deref() == Some(isocast_protocol::api::SOURCE_OFF_HIDDEN) {
+                    "Off while not shown"
+                } else {
+                    "Camera is off"
+                },
+            ),
+            None if disabled => Some("Camera is off"),
             _ if s.feeds.has_picture(target) => None,
             _ => (s.feeds.error(target))
                 .or_else(|| s.feeds.is_late(target).then_some("Waiting for video…")),
@@ -691,7 +722,7 @@ fn preview(s: &App) -> El {
         r.error
             .as_ref()
             .or(r.warning.as_ref())
-            .or(r.detail.as_ref())
+            .or_else(|| r.detail.as_ref().filter(|_| r.state != SourceRun::Off))
     }) {
         view = view.child(kit::muted(note).wrap().px(14.).max_h(48.).clip_soft(0.));
     }
@@ -856,7 +887,7 @@ fn line(label: &str, control: El) -> El {
                 .min_h(28.)
                 .center_y()
                 .justify_end()
-                .child(kit::muted(label).shrink().wrap()),
+                .child(kit::muted(label).shrink().wrap_anywhere()),
         )
         .child(col().grow(1.).flex_basis(0.).min_w(0.).child(control))
 }

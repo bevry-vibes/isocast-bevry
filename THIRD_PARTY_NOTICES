@@ -410,6 +410,13 @@ WebAssembly plugins run in Wasmtime (https://wasmtime.dev) from the
 Bytecode Alliance, licensed under Apache-2.0 WITH LLVM-exception. Its crates
 (wasmtime, cranelift-*, wasmparser, wit-*, ...) are listed below.
 
+VST 3
+=====
+
+The isocast-vst3 helper uses pre-generated Rust bindings to the VST 3 API
+from the vst3 crate and support code from com-scrape-types (both MIT OR
+Apache-2.0). VST is a trademark of Steinberg Media Technologies GmbH.
+
 Self-update
 ===========
 
@@ -1458,7 +1465,7 @@ Optional macOS voices use the operating system's /usr/bin/say voices and ship
 no model weights with Isocast.
 
 
-Rust crates (795)
+Rust crates (797)
 =================
 
 Crate, version, licence, link.
@@ -1766,6 +1773,9 @@ color_quant 1.1.0
 colorchoice 1.0.5
   MIT OR Apache-2.0
   https://github.com/rust-cli/anstyle.git
+com-scrape-types 0.1.1
+  MIT OR Apache-2.0
+  https://github.com/coupler-rs/vst3-rs
 combine 4.6.8
   MIT
   https://github.com/Marwes/combine
@@ -3524,6 +3534,9 @@ version-compare 0.2.1
 version_check 0.9.5
   MIT/Apache-2.0
   https://github.com/SergioBenitez/version_check
+vst3 0.3.0
+  MIT OR Apache-2.0
+  https://github.com/coupler-rs/vst3-rs
 walkdir 3.1.1
   Unlicense OR MIT
   https://github.com/BurntSushi/walkdir

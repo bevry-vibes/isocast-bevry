@@ -739,6 +739,9 @@ fn take_frame_optional<P: Platform>(
     if !source.kind.has_video() {
         return Ok(None);
     }
+    if source.kind.is_disabled() {
+        bail!("camera is turned off (set sources[id={id}].enabled = true to turn it on)");
+    }
     // A Floating Face source shares the frames of the video source it
     // derives from and is shaped by its synthetic filter afterwards.
     let opened_id = match &source.kind {

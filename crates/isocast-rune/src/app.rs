@@ -136,9 +136,18 @@ impl App {
         };
         state.feeds.set_headless(headless);
         projectors::init(&mut state, projector.map(str::to_owned));
-        if !headless && projector.is_none() {
-            state.layout = desktop::Layout::load();
-            state.palette = palette::State::load();
+        if !headless {
+            if projector.is_none() {
+                state.layout = desktop::Layout::load();
+                state.palette = palette::State::load();
+            } else {
+                // Projectors run in their own process and share the saved
+                // projector preferences; desktop::save skips them so they never
+                // overwrite the main window's layout.
+                let saved = desktop::Layout::load().preview;
+                state.layout.preview.projector_rate = saved.projector_rate;
+                state.layout.preview.resolution = saved.resolution;
+            }
         }
         state
     }
@@ -309,6 +318,7 @@ fn pump(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= cues::poll(s, now, tx);
     changed |= dubbing::poll(s, now, tx);
     changed |= history::poll(s, now, tx);
+    changed |= properties::poll(s, now, tx);
     shows::poll(s, now, tx);
     changed |= remote::poll(s, now, tx);
     changed |= hotkeys::poll(s, now, tx);
@@ -343,6 +353,7 @@ fn pump(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         monitors
     };
     let visible = tx.window_visible() || s.headless;
+    s.feeds.set_resolution(s.layout.preview.resolution);
     s.feeds.sync_visible(&targets, visible, now, tx);
     if changed {
         s.palette.changed(true);
