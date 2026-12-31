@@ -89,5 +89,5 @@ docs/
 .temp/
 .samples-out/
 
-# Sample fixtures live in democratic-analysis isocast/samples, linked locally.
+# Sample fixtures live in democratic-analysis trials/samples, linked locally.
 /samples

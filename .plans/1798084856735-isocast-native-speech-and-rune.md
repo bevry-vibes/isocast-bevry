@@ -50,7 +50,7 @@ Replace the Python sidecar and legacy Slint desktop with one native Isocast stac
 
 - [x] Locate and pull the framework/Fedora push the owner mentioned. Resolved 2026-12-24: Fedora session pushed main 9e3c976..ea99f57 and ea99f57 is already an ancestor of this branch; no Fedora work is missing.
 - [x] Merge current `upstream/main` into the fork after the missing push is resolved: merged upstream 7ba99bb (Keep every frame on a busy Mac with the window open) in merge commit b7003fe; workspace checks and tests pass.
-- [x] Record baseline behavior/tests for current sidecar, Rune app, and existing sample setups in the companion/verification log (sidecar-era baselines annotated historical in samples/expected and democratic-analysis/isocast/model-trials.md).
+- [x] Record baseline behavior/tests for current sidecar, Rune app, and existing sample setups in the companion/verification log (sidecar-era baselines annotated historical in samples/expected and democratic-analysis/trials/model-trials.md).
 - [x] Decide and document exact subtitle output formats: MOV/MP4/M4V get language-tagged tx3g timed-text tracks (one per language); sidecars are `.srt` for one language and `.<lang>.srt` for several, in the recording folder with take/pause mapping; RTMP/FLV fallback is live caption keys and rendered subtitle sources, documented as a limitation.
   - MOV/MP4 embedded timed-text track (for example tx3g/WebVTT/codec choice and language tags).
   - Sidecar naming/location/format (`.srt` default; multi-language suffix rules; take/split/pause timeline mapping).

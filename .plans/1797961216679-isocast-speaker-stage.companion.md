@@ -849,7 +849,7 @@ Implemented the viable Trelis models and trialled dodo, NeuTTS, and Haru; pushed
 
 - **`Trelis/streaming-text-to-speech-1`** — Qwen3-TTS 0.6B, six languages, 17 bundled voices
   - `sidecar/trelis/trelis_tts_service.py` via `qwen-tts` + `Qwen3-TTS-12Hz` tokenizer; supports `isocast-sidecar speak "text" --voice en-us-female --language en --out clip.wav` and optional `--dub-engine trelis`.
-  - Measured: load 6.54 s, synthesis 10.29 s for 2.40 s of 48 kHz audio → [`isocast/samples/trelis-tts-sample.wav`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/samples/expected/trelis-tts-sample.wav). MPS fp32 works; MPS fp16 gave non-finite probabilities; CPU fp32 took 30.0 s for 5.36 s.
+  - Measured: load 6.54 s, synthesis 10.29 s for 2.40 s of 48 kHz audio → [`trials/samples/trelis-tts-sample.wav`](https://github.com/bevry-vibes/democratic-analysis/blob/main/trials/samples/expected/trelis-tts-sample.wav). MPS fp32 works; MPS fp16 gave non-finite probabilities; CPU fp32 took 30.0 s for 5.36 s.
   - No Indonesian, so ArboTTS remains the Indonesian live dubbing default.
 
 - **`Trelis/tiron`** — batch multi-speaker diarization via `isocast-sidecar diarize` remains implemented (MPS fp16: 36.0 s load, 36.5 s for a 15.79 s two-voice clip, 2 speakers, 7 segments).
@@ -861,13 +861,13 @@ Implemented the viable Trelis models and trialled dodo, NeuTTS, and Haru; pushed
 
 ## Other repositories
 
-- **`BreadGenie/dodo`** — cloned and ran its core MicroMatte-v3 model (2.6 MB FP16, 1.3M params) using the upstream CPU reference under Deno, plus its RGB Fast Guided Filter. Measured 1.57–1.73 s/frame on CPU; raw and FGF composites showed soft wall/hair halo worse than MODNet 320×192 threshold 0.60. Not integrated; comparison saved at [`isocast/samples/dodo-matte-comparison.jpg`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/samples/expected/dodo-matte-comparison.jpg).
+- **`BreadGenie/dodo`** — cloned and ran its core MicroMatte-v3 model (2.6 MB FP16, 1.3M params) using the upstream CPU reference under Deno, plus its RGB Fast Guided Filter. Measured 1.57–1.73 s/frame on CPU; raw and FGF composites showed soft wall/hair halo worse than MODNet 320×192 threshold 0.60. Not integrated; comparison saved at [`trials/samples/dodo-matte-comparison.jpg`](https://github.com/bevry-vibes/democratic-analysis/blob/main/trials/samples/expected/dodo-matte-comparison.jpg).
 
 - **`neuphonic/neutts`** — package installs and imports, but all relevant HF repos are gated (`gated=auto`), no token/cache exists here (offline instantiate failed with `LocalEntryNotFoundError`), weights use the non-OSI NeuTTS Open License v1.1 with commercial restrictions, and there is no Indonesian. Excluded under the project rule against gated/non-open models.
 
 - **`higurashi-ai/Haru`** — cloned; Apache-2.0 Haru-4B is a 10.54 GB full-duplex spoken-dialogue model in 9 languages (no Indonesian). Ran `haru_mlx` tiny random-weight tests on the M1: **39 passed, 3 skipped in 25.99 s**. Did not download the 4B checkpoint; not integrated since it is a dialogue agent rather than a stage ASR/TTS/dubbing component and has no Indonesian.
 
-Details are in `sidecar/trelis/README.md`, [`isocast/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/model-trials.md), `DESIGN.md`, and `.plans/1797961216679-isocast-speaker-stage.md`.
+Details are in `sidecar/trelis/README.md`, [`trials/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/trials/model-trials.md), `DESIGN.md`, and `.plans/1797961216679-isocast-speaker-stage.md`.
 
 ## App status
 
@@ -1042,7 +1042,7 @@ From `bevry-vibes/macos-tcc` and `skills/{automate,build}.md`:
 - The new build was installed and relaunched with the **same designated requirement** (`identifier "dev.isocast.bevry"` + the `Bevry Self-Signing` certificate root), so permissions should not reset again.
 
 ### Voxtral trial
-Recorded in [`isocast/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/model-trials.md). Tested on the M1 via `mlx-audio`:
+Recorded in [`trials/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/trials/model-trials.md). Tested on the M1 via `mlx-audio`:
 - **Voxtral Mini 4B Realtime 4-bit** (Apache-2.0): load ~14 s; 8 s English took 26.2 s (4.66 tok/s); 20 s English took 62.4 s (4.36 tok/s); peak 5.1–5.7 GB; 10 s Indonesian produced empty text.
 - **Voxtral Mini 3B bf16** (Apache-2.0): load 58.6 s; 20 s English took 16.9 s (2.38 tok/s); peak 10.55 GB; 10 s Indonesian produced an unrelated Indonesian sentence.
 
@@ -1095,7 +1095,7 @@ When you start the sidecar with `--live` and open `http://127.0.0.1:8787/`, ther
 Changing a dropdown restarts the live caption/dub pipeline with that engine and reloads its models. The same switch is available at `/api/engine?id=...&value=...`. If you already have a sidecar process running, restart it to load the new panel code.
 
 ### What stayed out of the pickers, and why
-- **Voxtral Mini 4B Realtime / Voxtral Mini 3B:** tested and worked for English, but both lack Indonesian support and were 3–4× slower than realtime on this M1 via MLX; Voxtral 3B also peaked at 10.55 GB RAM. Details are in [`isocast/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/model-trials.md).
+- **Voxtral Mini 4B Realtime / Voxtral Mini 3B:** tested and worked for English, but both lack Indonesian support and were 3–4× slower than realtime on this M1 via MLX; Voxtral 3B also peaked at 10.55 GB RAM. Details are in [`trials/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/trials/model-trials.md).
 - **Voxtral TTS:** CC-BY-NC-4.0 licence and no Indonesian — excluded.
 - **Voxtral Small 24B:** too large for a 16 GB machine and no Indonesian.
 - **dodo MicroMatte:** worse halo and CPU-only; **Apple Vision matte:** rejected and removed; **Haru:** no Indonesian and full-duplex dialogue rather than live dubbing; **NeuTTS:** gated weights and non-OSI licence; **Trelis Tiron:** batch diarization only, available via `isocast-sidecar diarize`.
@@ -1132,7 +1132,7 @@ We need a docs entry on all the model/feature options and what their min require
 { "agent": "opencode-opencodego-deepseekv41flash", "session": "ses_d888ec909ffdluxuBSYbHVVRpl", "message": "msg_2a39eb43e001mzB341oIMErzr3", "time": "2026-12-23T15:56:56.779Z" }
 ```
 
-Added [docs/options-and-hardware.md](docs/options-and-hardware.md) (linked from `README.md` and [`isocast/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/model-trials.md)) as the single reference for all options.
+Added [docs/options-and-hardware.md](docs/options-and-hardware.md) (linked from `README.md` and [`trials/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/trials/model-trials.md)) as the single reference for all options.
 
 It covers:
 
@@ -1185,11 +1185,11 @@ Tried `Trelis/streaming-text-to-speech-2` on the M1 Mac mini 16 GB and recorded 
   - Peak RSS: **956–984 MB**
 - **Other configurations:** MPS fp32 load 34–37 s and 4.2–5.2× slower than realtime (1.7–2.1 GB peak); CPU fp32 load 21.8 s and 13.1× slower (6.1 GB peak).
 - **Comparison:** Trelis TTS 1 loads in 6.54 s and takes 10.29 s for 2.40 s (4.3×). TTS 2 synthesizes faster in bf16+dialect but loads ~3× slower; both are non-realtime and lack Indonesian. ArboTTS remains the live default.
-- **Quality check:** Whisper `small.en-q5_1` transcripts matched the input text for every saved run; sample at [`isocast/samples/trelis-tts2-sample.wav`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/samples/expected/trelis-tts2-sample.wav).
+- **Quality check:** Whisper `small.en-q5_1` transcripts matched the input text for every saved run; sample at [`trials/samples/trelis-tts2-sample.wav`](https://github.com/bevry-vibes/democratic-analysis/blob/main/trials/samples/expected/trelis-tts2-sample.wav).
 
 **Decision:** trialed but not integrated into `speak`, dubbing, or the model pickers — the local path is buffered, 2.5–3.6× slower than realtime on M1, has no Indonesian, and adds 3.86 GB + a 20+ s load. Revisit if Trelis publishes a local streaming runtime or adds Indonesian.
 
-Recorded in [`isocast/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/model-trials.md), `docs/options-and-hardware.md`, `sidecar/trelis/README.md`, `sidecar/README.md`, `README.md`, and `.plans`. Committed and pushed as `9e3c976`.
+Recorded in [`trials/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/trials/model-trials.md), `docs/options-and-hardware.md`, `sidecar/trelis/README.md`, `sidecar/README.md`, `README.md`, and `.plans`. Committed and pushed as `9e3c976`.
 
 ---
 
