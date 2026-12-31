@@ -321,7 +321,15 @@ pub fn speak_file_with_engine(
             write_wav_mono(output, 48_000, &audio.samples)?;
             Ok(audio)
         }
-        other => bail!("unknown TTS engine {other:?}; choose arbo, echo_air, or zonos3"),
+        "atlas" | "atlas_tts" => {
+            if (speed - 1.0).abs() > 1e-6 {
+                bail!("atlas-tts does not support speed control");
+            }
+            let audio = crate::atlas_tts::synthesize(text, registry)?;
+            write_wav_mono(output, 48_000, &audio.samples)?;
+            Ok(audio)
+        }
+        other => bail!("unknown TTS engine {other:?}; choose arbo, echo_air, zonos3, or atlas"),
     }
 }
 

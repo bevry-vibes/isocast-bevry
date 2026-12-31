@@ -7,6 +7,7 @@
 //! receives cues and PCM directly.
 
 pub mod asr;
+pub mod atlas_tts;
 pub mod cohere;
 pub mod diarize;
 pub mod echo_air;
@@ -24,6 +25,7 @@ pub mod vad;
 pub mod zonos3;
 
 pub use asr::{Transcript, TranscriptSegment, WhisperAsr, clean_transcript, whisper_available};
+pub use atlas_tts as atlas_tts_tts;
 pub use cohere::CohereAsr;
 pub use diarize::{EcapaEmbedder, MissingEmbedder, OnlineDiarizer, SpeakerEmbedder};
 pub use echo_air as echo_air_tts;

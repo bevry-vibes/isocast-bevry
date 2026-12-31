@@ -868,11 +868,11 @@ Synthesize speech offline with ArboTTS (nina/omar), Echo-Air, or ZONOS3-Mini int
 
 | Argument | Type | Description |
 |---|---|---|
-| `engine` | string | TTS engine: `arbo` (default), `echo_air`, or `zonos3`. |
+| `engine` | string | TTS engine: `arbo` (default), `echo_air`, `atlas`, or `zonos3`. |
 | `output` (required) | string | Output WAV path (48 kHz mono 16-bit PCM). |
 | `speed` | number | Speaking speed multiplier (default 1.0). |
 | `text` (required) | string |  |
-| `voice` | string | Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini. |
+| `voice` | string | Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air, atlas-tts, or ZONOS3-Mini. |
 
 ## speech_transcribe
 

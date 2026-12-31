@@ -347,6 +347,10 @@ app, verified by SHA-256 by isocast-speech's registry):
   webAI Non-Commercial License 1.0, https://huggingface.co/webAI-Official/Echo-Air;
   requires the separately installed ptts CLI (native backend, no PyTorch),
   MIT OR Apache-2.0, https://github.com/gradium-ai/xn-ptts)
+- atlas-tts native helper (atlas-macos-arm64 / atlas-linux-x86_64) and
+  weights.bin, front.bin and size.txt (Apache-2.0;
+  https://huggingface.co/devpatel19/atlas-tts; shipped via the atlas-tts
+  package; set ISOCAST_ATLAS_TTS_BIN or put the helper on PATH)
 - ZONOS3-Mini backbone, decoder and speaker-encoder GGUF files
   (Apache-2.0; https://huggingface.co/Zyphra/ZONOS3-Mini; requires the
   separately built native zonos3-server helper from

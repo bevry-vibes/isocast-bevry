@@ -47,6 +47,9 @@ pub fn summary(field: &str, value: &str) -> Option<String> {
         ("tts_engine", "echo_air") => {
             "Maker: webAI (Echo-Air, a 4-bit build of Gradium Phonon 31m) · Model license: webAI Non-Commercial License 1.0 · Runtime: ptts CLI (native backend, no PyTorch; MIT OR Apache-2.0) · Runs locally and offline on CPU; English only (about 55 MB). Measured about 5.5 s for 4.1 s audio including load on M1."
         }
+        ("tts_engine", "atlas") => {
+            "Maker: devpatel19 atlas-tts (945,296 parameters, 8 MB) · License: Apache-2.0 · Runs locally and offline through the native atlas-macos-arm64 / atlas-linux-x86_64 helper (set ISOCAST_ATLAS_TTS_BIN or put it on PATH) · English only, one fixed 24 kHz voice; measured 1,173x realtime on one M1 core for a 10.8 s clip in the trial."
+        }
         ("tts_engine", "zonos3") => {
             "Maker: Zyphra ZONOS3-Mini · License: Apache-2.0 · Native C++ zonos3-server helper (MIT runtime) with GGUF weights (~1.16 GB), runs locally and offline on Apple silicon Metal · 43 languages including English and Indonesian, zero-shot voice cloning; 16-30 s server startup on M1, conditioned 1.56-2.39x realtime."
         }
@@ -63,7 +66,7 @@ pub fn summary(field: &str, value: &str) -> Option<String> {
             "ArboTTS Omar v3.1.0 · Maker: ARBO-TEAM · License: Apache-2.0 · Local/offline ONNX voice, about 64 MB · Performance unmeasured."
         }
         ("voice", "default") => {
-            "Default voice · For Echo-Air: webAI/Gradium, webAI Non-Commercial License 1.0, local GGUF, English only. For ZONOS3-Mini: Zyphra, Apache-2.0, unconditional/default speaker via local zonos3-server."
+            "Default voice · For Echo-Air: webAI/Gradium, webAI Non-Commercial License 1.0, local GGUF, English only. For atlas-tts: devpatel19, Apache-2.0, one fixed English voice through the native helper. For ZONOS3-Mini: Zyphra, Apache-2.0, unconditional/default speaker via local zonos3-server."
         }
         ("voice", "Samantha") => {
             "macOS Samantha system voice · Maker: Apple · License: bundled macOS voice · Local/offline system TTS; performance unmeasured."

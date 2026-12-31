@@ -263,6 +263,27 @@ pub static EXTRA_FILES: &[(&str, &[ModelAsset])] = &[
             },
         ],
     ),
+    (
+        "atlas-tts",
+        &[
+            ModelAsset {
+                filename: "front.bin",
+                url: Some(
+                    "https://huggingface.co/devpatel19/atlas-tts/resolve/main/atlas_tts/data/front.bin",
+                ),
+                sha256: Some("c542d979e4bfc434d19783f423eecdac8f5bad75bf2e71b63e6e9aebdd8c8004"),
+                size: Some(5_134_366),
+            },
+            ModelAsset {
+                filename: "size.txt",
+                url: Some(
+                    "https://huggingface.co/devpatel19/atlas-tts/resolve/main/atlas_tts/data/size.txt",
+                ),
+                sha256: Some("078e269defcddb6ca412acb855d99d99868dd0e15e61eed31b7e6ebcc2df9190"),
+                size: Some(62),
+            },
+        ],
+    ),
 ];
 
 /// The models the native speech subsystem knows about.
@@ -553,6 +574,19 @@ pub const MODELS: &[ModelSpec] = &[
         url: Some("https://huggingface.co/webAI-Official/Echo-Air/resolve/main/model.q4k.gguf"),
         sha256: Some("ef1b486d7072d3dbd4634b6f846cd818e6fa129a819e928da23e7287b0920fba"),
         size: Some(55_075_168),
+    },
+    ModelSpec {
+        id: "atlas-tts",
+        name: "atlas-tts English TTS (native helper)",
+        kind: ModelKind::Tts,
+        license: "Apache-2.0",
+        subdir: "atlas-tts",
+        filename: "weights.bin",
+        url: Some(
+            "https://huggingface.co/devpatel19/atlas-tts/resolve/main/atlas_tts/data/weights.bin",
+        ),
+        sha256: Some("407e36c0568e2cb517cd6605ab99eeca32c0d65f558205f7a2c3fbf9b69cfc04"),
+        size: Some(3781184),
     },
 ];
 

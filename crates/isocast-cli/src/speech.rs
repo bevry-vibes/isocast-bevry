@@ -37,12 +37,12 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS, Echo-Air, or ZONOS3-Mini.
+    /// Synthesize speech into a 48 kHz mono 16-bit WAV with ArboTTS, Echo-Air, atlas-tts, or ZONOS3-Mini.
     Speak {
         text: String,
         #[arg(long, short)]
         output: Option<PathBuf>,
-        /// TTS engine: arbo, echo_air, or zonos3.
+        /// TTS engine: arbo, echo_air, atlas, or zonos3.
         #[arg(long = "tts-engine", default_value = "arbo")]
         tts_engine: String,
         #[arg(long, default_value = "nina")]
@@ -152,7 +152,7 @@ fn speak(
     let normalized = engine.trim().to_ascii_lowercase().replace('-', "_");
     let spoken_voice = if matches!(
         normalized.as_str(),
-        "echo_air" | "echoair" | "zonos3" | "zonos3_mini"
+        "echo_air" | "echoair" | "zonos3" | "zonos3_mini" | "atlas" | "atlas_tts"
     ) {
         "default".to_string()
     } else {

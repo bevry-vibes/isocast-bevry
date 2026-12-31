@@ -613,7 +613,7 @@ fn voice_choices(engine: &str) -> (Options, Vec<Option<String>>) {
     let values: &[&str] = match engine {
         "arbo" => &["nina", "omar"],
         "say" => &["Samantha", "Damayanti"],
-        "echo_air" | "zonos3" => &["default"],
+        "echo_air" | "atlas" | "zonos3" => &["default"],
         _ => &[],
     };
     let mut options = Vec::new();
@@ -813,9 +813,9 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
     } else if s.properties.tab == Tab::Properties
         && kind == "speech"
         && path.ends_with(".voice")
-        && obj["tts_engine"]
-            .as_str()
-            .is_some_and(|engine| matches!(engine, "arbo" | "say" | "echo_air" | "zonos3"))
+        && obj["tts_engine"].as_str().is_some_and(|engine| {
+            matches!(engine, "arbo" | "say" | "echo_air" | "atlas" | "zonos3")
+        })
     {
         let engine = obj["tts_engine"].as_str().unwrap_or("arbo");
         let (mut options, mut notes) = voice_choices(engine);
@@ -991,6 +991,7 @@ fn field(s: &App, mut body: El, obj: &Value, f: &Field, path: &str) -> El {
                         ("vad", "silero") => "Silero VAD v5 (noise-robust)".to_owned(),
                         ("asr_engine", "desert_ant") => "Desert Ant Voz".to_owned(),
                         ("tts_engine", "echo_air") => "Echo-Air (English)".to_owned(),
+                        ("tts_engine", "atlas") => "atlas-tts (English CPU)".to_owned(),
                         ("tts_engine", "zonos3") => "ZONOS3-Mini (en/id)".to_owned(),
                         ("mode", "remove") if kind == "background_processing" => {
                             "Background Removal".to_owned()

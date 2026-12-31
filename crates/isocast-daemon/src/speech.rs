@@ -64,7 +64,7 @@ pub(crate) fn speak(params: SpeechSpeakParams) -> Result<SpeechSpoken> {
     let engine = params.engine.trim().to_ascii_lowercase().replace('-', "_");
     let voice = if matches!(
         engine.as_str(),
-        "echo_air" | "echoair" | "zonos3" | "zonos3_mini"
+        "echo_air" | "echoair" | "zonos3" | "zonos3_mini" | "atlas" | "atlas_tts"
     ) {
         "default".to_string()
     } else {

@@ -1870,7 +1870,7 @@ Dubbing output settings of an Audio Subtitles & Dubbing source.
 | `live` | boolean | Play synthesized dubs live in the program mix. Off by default: live playback is queued at publication time and late, while the default records aligned dub clips for offline VOD export. Default `false`. |
 | `speaker` | integer (optional) | When diarizing, only synthesize this speaker slot (1-based); absent synthesizes every speaker on this dub track. Max 255. |
 | `target_language` | [SubtitlesLanguage](#subtitleslanguage) | Language the dub speaks: `id` (default) or `en`. Default `"id"`. |
-| `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), `echo_air` (optional English Echo-Air through the installed ptts helper), `zonos3` (optional multilingual ZONOS3-Mini through the native zonos3-server helper), or `siri` (optional macOS voice). Default `"arbo"`. |
+| `tts_engine` | [DubbingTts](#dubbingtts) | Speech synthesis engine: `arbo` (default; local open-weight ArboTTS), `say` (optional macOS voice), `echo_air` (optional English Echo-Air through the installed ptts helper), `atlas` (optional English atlas-tts through the installed native atlas helper), `zonos3` (optional multilingual ZONOS3-Mini through the native zonos3-server helper), or `siri` (optional macOS voice). Default `"arbo"`. |
 | `voice` | string | Voice name for the selected synthesis engine, such as `nina` or `omar` for ArboTTS. Default `"nina"`. |
 
 ## DubbingTts
@@ -1882,6 +1882,7 @@ One of:
 - `"arbo"`: Local open-weight ArboTTS (default).
 - `"say"`: Optional macOS `say` voice adapter.
 - `"echo_air"`: Optional Echo-Air English GGUF model through the installed ptts helper.
+- `"atlas"`: Optional atlas-tts English native voice through the installed atlas-tts helper.
 - `"zonos3"`: Optional ZONOS3-Mini multilingual GGUF model through the native zonos3-server helper.
 - `"siri"`: Optional macOS Siri voice adapter.
 

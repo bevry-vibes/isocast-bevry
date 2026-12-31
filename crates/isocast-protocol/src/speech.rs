@@ -271,10 +271,10 @@ pub struct SpeechSpeakParams {
     pub text: String,
     /// Output WAV path (48 kHz mono 16-bit PCM).
     pub output: std::path::PathBuf,
-    /// TTS engine: `arbo` (default), `echo_air`, or `zonos3`.
+    /// TTS engine: `arbo` (default), `echo_air`, `atlas`, or `zonos3`.
     #[serde(default = "speech_tts_engine")]
     pub engine: String,
-    /// Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini.
+    /// Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air, atlas-tts, or ZONOS3-Mini.
     #[serde(default = "speech_voice")]
     pub voice: String,
     /// Speaking speed multiplier (default 1.0).

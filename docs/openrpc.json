@@ -7016,7 +7016,7 @@
               }
             ],
             "default": "arbo",
-            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), `echo_air` (optional\nEnglish Echo-Air through the installed ptts helper), `zonos3` (optional\nmultilingual ZONOS3-Mini through the native zonos3-server helper), or\n`siri` (optional macOS voice)."
+            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), `echo_air` (optional\nEnglish Echo-Air through the installed ptts helper), `atlas` (optional\nEnglish atlas-tts through the installed native atlas helper), `zonos3`\n(optional multilingual ZONOS3-Mini through the native zonos3-server\nhelper), or `siri` (optional macOS voice)."
           },
           "voice": {
             "default": "nina",
@@ -7060,7 +7060,7 @@
               }
             ],
             "default": "arbo",
-            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), `echo_air` (optional\nEnglish Echo-Air through the installed ptts helper), `zonos3` (optional\nmultilingual ZONOS3-Mini through the native zonos3-server helper), or\n`siri` (optional macOS voice)."
+            "description": "Speech synthesis engine: `arbo` (default; local open-weight\nArboTTS), `say` (optional macOS voice), `echo_air` (optional\nEnglish Echo-Air through the installed ptts helper), `atlas` (optional\nEnglish atlas-tts through the installed native atlas helper), `zonos3`\n(optional multilingual ZONOS3-Mini through the native zonos3-server\nhelper), or `siri` (optional macOS voice)."
           },
           "voice": {
             "default": "nina",
@@ -7092,6 +7092,11 @@
           {
             "const": "echo_air",
             "description": "Optional Echo-Air English GGUF model through the installed ptts helper.",
+            "type": "string"
+          },
+          {
+            "const": "atlas",
+            "description": "Optional atlas-tts English native voice through the installed atlas-tts helper.",
             "type": "string"
           },
           {
@@ -26329,7 +26334,7 @@
         "properties": {
           "engine": {
             "default": "arbo",
-            "description": "TTS engine: `arbo` (default), `echo_air`, or `zonos3`.",
+            "description": "TTS engine: `arbo` (default), `echo_air`, `atlas`, or `zonos3`.",
             "type": "string"
           },
           "output": {
@@ -26347,7 +26352,7 @@
           },
           "voice": {
             "default": "nina",
-            "description": "Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini.",
+            "description": "Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air, atlas-tts, or ZONOS3-Mini.",
             "type": "string"
           }
         },
@@ -38833,11 +38838,11 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "TTS engine: `arbo` (default), `echo_air`, or `zonos3`.",
+          "description": "TTS engine: `arbo` (default), `echo_air`, `atlas`, or `zonos3`.",
           "name": "engine",
           "schema": {
             "default": "arbo",
-            "description": "TTS engine: `arbo` (default), `echo_air`, or `zonos3`.",
+            "description": "TTS engine: `arbo` (default), `echo_air`, `atlas`, or `zonos3`.",
             "type": "string"
           }
         },
@@ -38868,11 +38873,11 @@
           }
         },
         {
-          "description": "Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini.",
+          "description": "Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air, atlas-tts, or ZONOS3-Mini.",
           "name": "voice",
           "schema": {
             "default": "nina",
-            "description": "Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air or ZONOS3-Mini.",
+            "description": "Voice name: `nina` (default) or `omar` for ArboTTS; `default` for Echo-Air, atlas-tts, or ZONOS3-Mini.",
             "type": "string"
           }
         }

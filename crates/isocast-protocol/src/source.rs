@@ -1167,9 +1167,10 @@ pub struct DubbingOptions {
     pub target_language: crate::SubtitlesLanguage,
     /// Speech synthesis engine: `arbo` (default; local open-weight
     /// ArboTTS), `say` (optional macOS voice), `echo_air` (optional
-    /// English Echo-Air through the installed ptts helper), `zonos3` (optional
-    /// multilingual ZONOS3-Mini through the native zonos3-server helper), or
-    /// `siri` (optional macOS voice).
+    /// English Echo-Air through the installed ptts helper), `atlas` (optional
+    /// English atlas-tts through the installed native atlas helper), `zonos3`
+    /// (optional multilingual ZONOS3-Mini through the native zonos3-server
+    /// helper), or `siri` (optional macOS voice).
     #[serde(default)]
     pub tts_engine: crate::DubbingTts,
     /// Voice name for the selected synthesis engine, such as `nina` or
@@ -1315,12 +1316,21 @@ impl Kind for SpeechSource {
         }
         if let Some(dubbing) = &self.dubbing {
             let dubbing_path = format!("{path}.dubbing");
-            if dubbing.tts_engine == crate::DubbingTts::EchoAir
-                && dubbing.target_language != crate::SubtitlesLanguage::English
+            if matches!(
+                dubbing.tts_engine,
+                crate::DubbingTts::EchoAir | crate::DubbingTts::Atlas
+            ) && dubbing.target_language != crate::SubtitlesLanguage::English
             {
+                let engine = if dubbing.tts_engine == crate::DubbingTts::Atlas {
+                    "atlas-tts"
+                } else {
+                    "Echo-Air"
+                };
                 issues.add(
                     format!("{dubbing_path}.tts_engine"),
-                    "Echo-Air speaks English only; select English or ArboTTS for Indonesian",
+                    format!(
+                        "{engine} speaks English only; select English or ArboTTS for Indonesian"
+                    ),
                 );
             }
             if dubbing.voice.trim().is_empty() {

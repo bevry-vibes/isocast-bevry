@@ -784,9 +784,10 @@ pub struct Dubbing {
     pub target_language: SubtitlesLanguage,
     /// Speech synthesis engine: `arbo` (default; local open-weight
     /// ArboTTS), `say` (optional macOS voice), `echo_air` (optional
-    /// English Echo-Air through the installed ptts helper), `zonos3` (optional
-    /// multilingual ZONOS3-Mini through the native zonos3-server helper), or
-    /// `siri` (optional macOS voice).
+    /// English Echo-Air through the installed ptts helper), `atlas` (optional
+    /// English atlas-tts through the installed native atlas helper), `zonos3`
+    /// (optional multilingual ZONOS3-Mini through the native zonos3-server
+    /// helper), or `siri` (optional macOS voice).
     #[serde(default)]
     pub tts_engine: DubbingTts,
     /// Voice name for the selected synthesis engine, such as `nina` or
@@ -836,6 +837,8 @@ pub enum DubbingTts {
     Say,
     /// Optional Echo-Air English GGUF model through the installed ptts helper.
     EchoAir,
+    /// Optional atlas-tts English native voice through the installed atlas-tts helper.
+    Atlas,
     /// Optional ZONOS3-Mini multilingual GGUF model through the native zonos3-server helper.
     Zonos3,
     /// Optional macOS Siri voice adapter.

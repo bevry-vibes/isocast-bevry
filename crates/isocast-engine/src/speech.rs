@@ -1139,6 +1139,9 @@ impl Shared {
                 DubbingTts::EchoAir => {
                     let _ = isocast_speech::echo_air_tts::ensure_model(&self.registry);
                 }
+                DubbingTts::Atlas => {
+                    let _ = isocast_speech::atlas_tts::ensure_model(&self.registry);
+                }
                 DubbingTts::Zonos3 => {
                     let _ = self.zonos3();
                 }
@@ -1444,6 +1447,20 @@ impl SpeechRuntime {
                         ));
                     }
                 }
+                if pipeline.settings.tts_engine == DubbingTts::Atlas {
+                    if !isocast_speech::atlas_tts::available() {
+                        self.shared.warn(format!(
+                            "speech: {} ({}): atlas-tts needs the atlas-tts helper installed or ISOCAST_ATLAS_TTS_BIN set",
+                            config.source, pipeline.pipeline
+                        ));
+                    }
+                    if pipeline.settings.target_language != SubtitlesLanguage::English {
+                        self.shared.warn(format!(
+                            "speech: {} ({}): atlas-tts speaks English only; choose English or ArboTTS",
+                            config.source, pipeline.pipeline
+                        ));
+                    }
+                }
             }
         }
         let mut statuses = Vec::new();
@@ -1712,6 +1729,12 @@ impl SpeechRuntime {
                     .unwrap_or(false);
                 let echo_ready =
                     echo && echo_model_ready && isocast_speech::echo_air_tts::available();
+                let atlas = pipeline.settings.tts_engine == DubbingTts::Atlas;
+                let atlas_model_ready = ModelRegistry::spec("atlas-tts")
+                    .map(|spec| self.shared.registry.status(spec).installed)
+                    .unwrap_or(false);
+                let atlas_ready =
+                    atlas && atlas_model_ready && isocast_speech::atlas_tts::available();
                 let zonos = pipeline.settings.tts_engine == DubbingTts::Zonos3;
                 let zonos_ready = zonos
                     && isocast_speech::zonos3::model_ready(&self.shared.registry)
@@ -1743,9 +1766,11 @@ impl SpeechRuntime {
                     "listening; waiting for OPUS-MT models".to_string()
                 } else if echo && !echo_ready {
                     "listening; waiting for Echo-Air model or ptts CLI".to_string()
+                } else if atlas && !atlas_ready {
+                    "listening; waiting for atlas-tts model or helper".to_string()
                 } else if zonos && !zonos_ready {
                     "listening; waiting for ZONOS3-Mini model or zonos3-server".to_string()
-                } else if !echo && !zonos && !arbo_ready {
+                } else if !echo && !zonos && !atlas && !arbo_ready {
                     "listening; waiting for ArboTTS model".to_string()
                 } else if desert {
                     if diarizes {
@@ -1796,6 +1821,12 @@ impl SpeechRuntime {
                     } else {
                         "listening; dubbing with Echo-Air".to_string()
                     }
+                } else if atlas {
+                    if diarizes {
+                        "listening; diarizing and dubbing with atlas-tts".to_string()
+                    } else {
+                        "listening; dubbing with atlas-tts".to_string()
+                    }
                 } else if zonos {
                     if diarizes {
                         "listening; diarizing and dubbing with ZONOS3-Mini".to_string()
@@ -1809,9 +1840,11 @@ impl SpeechRuntime {
                 };
                 if echo && !echo_ready {
                     detail.push_str(" (Echo-Air model or ptts CLI missing)");
+                } else if atlas && !atlas_ready {
+                    detail.push_str(" (atlas-tts model or helper missing)");
                 } else if zonos && !zonos_ready {
                     detail.push_str(" (ZONOS3-Mini model or zonos3-server missing)");
-                } else if !echo && !zonos && !arbo_ready {
+                } else if !echo && !atlas && !zonos && !arbo_ready {
                     detail.push_str(" (ArboTTS weights not cached)");
                 }
                 let mut models = if desert {
@@ -1882,6 +1915,14 @@ impl SpeechRuntime {
                     }
                     if isocast_speech::echo_air_tts::available() {
                         models.push("ptts".to_string());
+                    }
+                }
+                if atlas {
+                    if atlas_model_ready {
+                        models.push("atlas-tts".to_string());
+                    }
+                    if isocast_speech::atlas_tts::available() {
+                        models.push("atlas-tts-helper".to_string());
                     }
                 }
                 if zonos {
@@ -2877,6 +2918,39 @@ fn process_speech_job(
                             Ok(_) => {}
                             Err(err) => shared.warn(format!(
                                 "speech: {} ({}): Echo-Air unavailable: {err:#}",
+                                config.source, pipeline.pipeline
+                            )),
+                        }
+                    }
+                    DubbingTts::Atlas => {
+                        if target != SubtitlesLanguage::English {
+                            shared.warn(format!(
+                                "speech: {} ({}): atlas-tts speaks English only; choose English or ArboTTS",
+                                config.source, pipeline.pipeline
+                            ));
+                            continue;
+                        }
+                        match isocast_speech::atlas_tts::synthesize(&dub_text, &shared.registry) {
+                            Ok(audio) if !audio.samples.is_empty() => {
+                                let synth_ms = audio.elapsed_ms.round() as u64;
+                                complete_dub(
+                                    shared,
+                                    config,
+                                    pipeline,
+                                    "atlas",
+                                    target,
+                                    "default",
+                                    synth_ms,
+                                    audio.samples,
+                                    &dub_text,
+                                    job,
+                                    Some(asr_ms),
+                                    translate_ms,
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(err) => shared.warn(format!(
+                                "speech: {} ({}): atlas-tts unavailable: {err:#}",
                                 config.source, pipeline.pipeline
                             )),
                         }
