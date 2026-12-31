@@ -197,7 +197,12 @@ verify_app() {
     for bundle in "$app" "$engine"; do
         signed_entitlements="$(codesign -d --entitlements - --xml "$bundle" 2>/dev/null)" ||
             die "could not inspect entitlements on $bundle"
-        if grep -Fq '<key>com.apple.security.cs.disable-library-validation</key>' <<<"$signed_entitlements"; then
+        # The app keeps library validation on. The fork's engine loads its native
+        # speech and matte libraries (libwhisper/libggml, ONNX Runtime) with
+        # dlopen from Homebrew or the model cache; those are ad-hoc signed, so
+        # the engine's release entitlements carry this exception.
+        if [ "$bundle" = "$app" ] &&
+            grep -Fq '<key>com.apple.security.cs.disable-library-validation</key>' <<<"$signed_entitlements"; then
             die "$bundle must keep library validation enabled"
         fi
         for key in com.apple.security.device.camera com.apple.security.device.audio-input; do
