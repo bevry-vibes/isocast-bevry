@@ -58,12 +58,12 @@ For local macOS builds, `scripts/bevry-app.sh` produces a separate **Isocast (Be
 
 ### Open-weight defaults, optional adapters
 
-Default models are open-weight and run locally: Whisper, OPUS-MT, ArboTTS, ECAPA, YuNet, MODNet, and PP-HumanSeg. Additional selectable models implemented on 2026-12-31 include **TinyASR** (English and Indonesian, native Rust), **Peel Listen 1** and **Kirinki-110M** (English, ONNX Runtime), **Cohere Transcribe 2.0 Nano** (14 languages, ONNX Runtime), **Parakeet Ultra** and **Parakeet Redux** (25 European languages, ONNX Runtime), **Silero VAD** (`vad = "silero"` live option), **Echo-Air** (English, GGUF through the installed `ptts` helper), and **ZONOS3-Mini** (English/Indonesian, GGUF through the native `zonos3-server` helper); see [`docs/model-trials.md`](docs/model-trials.md) and [`docs/options-and-hardware.md`](docs/options-and-hardware.md). Optional adapters also include:
+Default models are open-weight and run locally: Whisper, OPUS-MT, ArboTTS, ECAPA, YuNet, MODNet, and PP-HumanSeg. Additional selectable models implemented on 2026-12-31 include **TinyASR** (English and Indonesian, native Rust), **Peel Listen 1** and **Kirinki-110M** (English, ONNX Runtime), **Cohere Transcribe 2.0 Nano** (14 languages, ONNX Runtime), **Parakeet Ultra** and **Parakeet Redux** (25 European languages, ONNX Runtime), **Silero VAD** (`vad = "silero"` live option), **Echo-Air** (English, GGUF through the installed `ptts` helper), and **ZONOS3-Mini** (English/Indonesian, GGUF through the native `zonos3-server` helper); see [`isocast/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/model-trials.md) and [`docs/options-and-hardware.md`](docs/options-and-hardware.md). Optional adapters also include:
 
 - **Desert Ant Labs Face and Voz** through an installed `desertant` CLI (not bundled; defaults stay in-process);
 - **macOS speech synthesis** through `say` for English and Indonesian comparison voices.
 
-All bundled model licences and third-party notices are recorded in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES), with model notes in [`docs/fork-differences.md`](docs/fork-differences.md) and [`docs/model-trials.md`](docs/model-trials.md).
+All bundled model licences and third-party notices are recorded in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES), with model notes in [`docs/fork-differences.md`](docs/fork-differences.md) and [`isocast/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/model-trials.md).
 
 ## Try it locally
 
@@ -81,7 +81,7 @@ The fork's personal test fixtures live in a separate companion samples repositor
 
 - [`docs/fork-differences.md`](docs/fork-differences.md) — technical change map, upstreaming notes, licence grant, repository layout, and known gaps.
 - [`docs/options-and-hardware.md`](docs/options-and-hardware.md) — measured M1 results, supported models, language coverage, and open items.
-- [`docs/model-trials.md`](docs/model-trials.md) — models tested, measured results, and why they were or were not integrated.
+- [`isocast/model-trials.md`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/model-trials.md) — models tested, measured results, and why they were or were not integrated.
 - [`examples/speaker-stage/README.md`](examples/speaker-stage/README.md) — fork scene examples and running instructions.
 - [`DESIGN.md`](DESIGN.md) — evergreen fork architecture and decision register.
 - [`docs/`](docs/) — inherited Isocast documentation for the engine, CLI, MCP, scenes, recording, streaming, and platform support.

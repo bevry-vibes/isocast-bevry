@@ -78,7 +78,7 @@ These remain the least upstream-ready parts of the fork:
 2. Face stack, as small PRs: Face Crop (YuNet tracker + modes/zoom/whole-head + data keys) → Face Video combined source (lookup/fallback/circle/spectrum) → docs/samples/tests.
 3. Native video/audio effects: Background Processing (MODNet/PP-HumanSeg, frame-aligned matte, blur) → Audio Spectrum source → active-speaker focus (after diarization).
 4. Speech plumbing after a design pass: model registry/offline speech API → subtitles pipeline/cues/SRT/tx3g → dubbing bus/UI/dock, with the sync/track decisions above resolved first.
-5. Keep fork-only: Bevry app packaging/signing/TCC, the private companion sample fixtures, model-trial evidence, plans/companions, research docs, and fork-local CI/tooling adjustments.
+5. Keep fork-only: Bevry app packaging/signing/TCC, the private companion sample fixtures, plans/companions, and fork-local CI/tooling adjustments. Model-trial evidence, research, and the trial workspace live in [democratic-analysis](https://github.com/bevry-vibes/democratic-analysis).
 
 ## Cleanup log (2026-12-29)
 
