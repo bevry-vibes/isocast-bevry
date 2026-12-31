@@ -75,7 +75,7 @@ scripts/bevry-app.sh
 
 Then open `~/Applications/Isocast (Bevry).app`. Speech models are cached outside the repository on first use; see [`examples/speaker-stage/README.md`](examples/speaker-stage/README.md) for scene files, API details, and the manual isolated-engine workflow.
 
-The fork's personal test fixtures live in a separate companion samples repository rather than this public repository; see [`docs/fork-differences.md`](docs/fork-differences.md) for the local layout.
+The fork's test fixtures live in public [democratic-analysis `isocast/samples/`](https://github.com/bevry-vibes/democratic-analysis/tree/main/isocast/samples); link them locally as `samples` (see [`docs/fork-differences.md`](docs/fork-differences.md) for the local layout).
 
 ## Explore the fork
 

@@ -849,7 +849,7 @@ Implemented the viable Trelis models and trialled dodo, NeuTTS, and Haru; pushed
 
 - **`Trelis/streaming-text-to-speech-1`** — Qwen3-TTS 0.6B, six languages, 17 bundled voices
   - `sidecar/trelis/trelis_tts_service.py` via `qwen-tts` + `Qwen3-TTS-12Hz` tokenizer; supports `isocast-sidecar speak "text" --voice en-us-female --language en --out clip.wav` and optional `--dub-engine trelis`.
-  - Measured: load 6.54 s, synthesis 10.29 s for 2.40 s of 48 kHz audio → [`isocast/samples/trelis-tts-sample.wav`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/samples/trelis-tts-sample.wav). MPS fp32 works; MPS fp16 gave non-finite probabilities; CPU fp32 took 30.0 s for 5.36 s.
+  - Measured: load 6.54 s, synthesis 10.29 s for 2.40 s of 48 kHz audio → [`isocast/samples/trelis-tts-sample.wav`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/samples/expected/trelis-tts-sample.wav). MPS fp32 works; MPS fp16 gave non-finite probabilities; CPU fp32 took 30.0 s for 5.36 s.
   - No Indonesian, so ArboTTS remains the Indonesian live dubbing default.
 
 - **`Trelis/tiron`** — batch multi-speaker diarization via `isocast-sidecar diarize` remains implemented (MPS fp16: 36.0 s load, 36.5 s for a 15.79 s two-voice clip, 2 speakers, 7 segments).
@@ -861,7 +861,7 @@ Implemented the viable Trelis models and trialled dodo, NeuTTS, and Haru; pushed
 
 ## Other repositories
 
-- **`BreadGenie/dodo`** — cloned and ran its core MicroMatte-v3 model (2.6 MB FP16, 1.3M params) using the upstream CPU reference under Deno, plus its RGB Fast Guided Filter. Measured 1.57–1.73 s/frame on CPU; raw and FGF composites showed soft wall/hair halo worse than MODNet 320×192 threshold 0.60. Not integrated; comparison saved at [`isocast/samples/dodo-matte-comparison.jpg`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/samples/dodo-matte-comparison.jpg).
+- **`BreadGenie/dodo`** — cloned and ran its core MicroMatte-v3 model (2.6 MB FP16, 1.3M params) using the upstream CPU reference under Deno, plus its RGB Fast Guided Filter. Measured 1.57–1.73 s/frame on CPU; raw and FGF composites showed soft wall/hair halo worse than MODNet 320×192 threshold 0.60. Not integrated; comparison saved at [`isocast/samples/dodo-matte-comparison.jpg`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/samples/expected/dodo-matte-comparison.jpg).
 
 - **`neuphonic/neutts`** — package installs and imports, but all relevant HF repos are gated (`gated=auto`), no token/cache exists here (offline instantiate failed with `LocalEntryNotFoundError`), weights use the non-OSI NeuTTS Open License v1.1 with commercial restrictions, and there is no Indonesian. Excluded under the project rule against gated/non-open models.
 
@@ -1185,7 +1185,7 @@ Tried `Trelis/streaming-text-to-speech-2` on the M1 Mac mini 16 GB and recorded 
   - Peak RSS: **956–984 MB**
 - **Other configurations:** MPS fp32 load 34–37 s and 4.2–5.2× slower than realtime (1.7–2.1 GB peak); CPU fp32 load 21.8 s and 13.1× slower (6.1 GB peak).
 - **Comparison:** Trelis TTS 1 loads in 6.54 s and takes 10.29 s for 2.40 s (4.3×). TTS 2 synthesizes faster in bf16+dialect but loads ~3× slower; both are non-realtime and lack Indonesian. ArboTTS remains the live default.
-- **Quality check:** Whisper `small.en-q5_1` transcripts matched the input text for every saved run; sample at [`isocast/samples/trelis-tts2-sample.wav`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/samples/trelis-tts2-sample.wav).
+- **Quality check:** Whisper `small.en-q5_1` transcripts matched the input text for every saved run; sample at [`isocast/samples/trelis-tts2-sample.wav`](https://github.com/bevry-vibes/democratic-analysis/blob/main/isocast/samples/expected/trelis-tts2-sample.wav).
 
 **Decision:** trialed but not integrated into `speak`, dubbing, or the model pickers — the local path is buffered, 2.5–3.6× slower than realtime on M1, has no Indonesian, and adds 3.86 GB + a 20+ s load. Revisit if Trelis publishes a local streaming runtime or adds Indonesian.
 

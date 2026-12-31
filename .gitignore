@@ -89,5 +89,5 @@ docs/
 .temp/
 .samples-out/
 
-# Sample fixtures live in the companion isocast-bevry-samples repo, linked locally.
+# Sample fixtures live in democratic-analysis isocast/samples, linked locally.
 /samples

@@ -17,9 +17,9 @@ The fork is prototype-only for its own use: there are no backwards-compatibility
 ## Repository layout and sample fixtures
 
 - `bevry-vibes/isocast-bevry` is a proper GitHub fork of `anomalyco/isocast`. GitHub Actions stays disabled on the fork.
-- The main repository contains no sample media. Fixture media and its git history live in the private companion repository `bevry-vibes/isocast-bevry-samples`; the main repository history excludes `samples/`.
-- Check out the companion repository alongside this one and create the ignored local symlink `samples -> ../isocast-bevry-samples`. Local builds and tests that reference `samples/...` resolve through that symlink; fresh public clones work without the fixtures for building the app and engine.
-- Full-resolution originals are stored outside both repositories and reached through ignored symlinks under the companion repository's `originals/` directory. Committed sample images have EXIF/XMP/IPTC/GPS/ICC metadata stripped.
+- The main repository contains no sample media. Fixture media and its full Git history live in public [democratic-analysis](https://github.com/bevry-vibes/democratic-analysis) under [`isocast/samples/`](https://github.com/bevry-vibes/democratic-analysis/tree/main/isocast/samples); the main repository history excludes `samples/`.
+- Create the ignored local symlink `samples -> ../democratic-analysis/isocast/samples` from a sibling `democratic-analysis` checkout. Local builds and tests that reference `samples/...` resolve through that symlink; fresh public clones work without the fixtures for building the app and engine.
+- Full-resolution originals are stored outside the repositories and reached through ignored symlinks under democratic-analysis's `isocast/samples/originals/` directory. Committed sample images have EXIF/XMP/IPTC/GPS/ICC metadata stripped.
 - Local cache and scratch paths use environment variables instead of a named volume: `ISOCAST_CACHE_DIR` (default `~/Library/Caches/isocast-bevry` on macOS for fork build output), `ISOCAST_SCRATCH` (defaults to the system temp directory in test scripts), `ISOCAST_CI_DIR`, `ISOCAST_MERGE_DIR`, and `ISOCAST_VCAM_WORK` / `ISOCAST_VCAM_BUILD`.
 - `.plans/` is kept in the main repository. Companions are maintained with `ai-export` and their metadata records the source harness, session, message, agent, and timestamp.
 
@@ -28,7 +28,7 @@ The fork is prototype-only for its own use: there are no backwards-compatibility
 - Inherited upstream Isocast code stays under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).
 - Fork-authored code, documentation, samples, and tooling are under RPL-1.5 (`LICENSE.md`), unless a file or asset states otherwise.
 - Cargo workspace metadata declares `(MIT OR Apache-2.0) AND RPL-1.5` for mixed crates; the fork-only `isocast-speech` crate declares `RPL-1.5`. `THIRD_PARTY_NOTICES` and its generator name both licences.
-- Bundled models and other third-party assets keep their own licences (`crates/isocast-engine/models/*/LICENSE`, model notes, and `THIRD_PARTY_NOTICES`). The Vatican-sourced text in the companion samples repository keeps its source citation; it is not claimed under RPL-1.5.
+- Bundled models and other third-party assets keep their own licences (`crates/isocast-engine/models/*/LICENSE`, model notes, and `THIRD_PARTY_NOTICES`). The Vatican-sourced text in democratic-analysis's `isocast/samples/` keeps its source citation; it is not claimed under RPL-1.5.
 - If [anomalyco/isocast](https://github.com/anomalyco/isocast) chooses to upstream any changes from this fork, the fork-authored code included in those upstreamed changes may be released under upstream's existing licences, MIT OR Apache-2.0. RPL-1.5 applies to this fork's own distribution; it does not apply to code upstreamed into `anomalyco/isocast` under this grant.
 
 ## New features to upstream
@@ -45,7 +45,7 @@ The fork is prototype-only for its own use: there are no backwards-compatibility
 | Audio Spectrum source | Upstream has no spectrum visualizer. Fork adds `SourceKind::AudioSpectrum` (`audio_spectrum`): CPU-rendered layers (bars, mirrored, horizontal, wave, circular) driven by mixer FFT bands for a chosen source or `program`. | Good standalone feature candidate; needs engine spectrum analysis bus exposure. |
 | Active-speaker focus | Upstream has no diarization/focus filters. Fork adds diarization publishing `speaker.<source>.active` / `speaker.active`, and `color_correction` filters with `focus_speaker`/`focus_source` that dim inactive slots until the cue hold expires. | Depends on speech/diarization; follow-up feature after speech protocol. |
 | Optional model adapters | Upstream has none. Fork adds Desert Ant Face/Voz through the installed `desertant` CLI and an optional macOS `say` TTS adapter; defaults remain open-weight and offline. The `foundation` translator and `siri` voice enum values are placeholders that warn and fall back. | Decide separately; keep open-weight in-process defaults upstream. |
-| Fork packaging and local tooling | Upstream has no Bevry packaging or fork fixtures. Fork adds `scripts/bevry-app.sh`, fork bundle IDs/support folder/signing and TCC docs, `disable-library-validation` entitlement for the signed engine loading ad-hoc native speech libraries, `dist`-profile pins for `isocast-speech`/`tract-*`, fork third-party notices, motion/visual comparison scripts, speaker-stage examples, model-trial and options docs, and plan companions; sample media lives in the private `isocast-bevry-samples` companion repository. CI workflows also carry fork-only checkout-credential and timeout adjustments and `scripts/native-app-target.sh` keeps the fork app-target override. | Fork-local; only the dist-profile pins and notices belong with the speech crate upstream. |
+| Fork packaging and local tooling | Upstream has no Bevry packaging or fork fixtures. Fork adds `scripts/bevry-app.sh`, fork bundle IDs/support folder/signing and TCC docs, `disable-library-validation` entitlement for the signed engine loading ad-hoc native speech libraries, `dist`-profile pins for `isocast-speech`/`tract-*`, fork third-party notices, motion/visual comparison scripts, speaker-stage examples, model-trial and options docs, and plan companions; sample media lives in public [democratic-analysis `isocast/samples/`](https://github.com/bevry-vibes/democratic-analysis/tree/main/isocast/samples). CI workflows also carry fork-only checkout-credential and timeout adjustments and `scripts/native-app-target.sh` keeps the fork app-target override. | Fork-local; only the dist-profile pins and notices belong with the speech crate upstream. |
 
 ## Fixes to upstream
 
@@ -78,7 +78,7 @@ These remain the least upstream-ready parts of the fork:
 2. Face stack, as small PRs: Face Crop (YuNet tracker + modes/zoom/whole-head + data keys) → Face Video combined source (lookup/fallback/circle/spectrum) → docs/samples/tests.
 3. Native video/audio effects: Background Processing (MODNet/PP-HumanSeg, frame-aligned matte, blur) → Audio Spectrum source → active-speaker focus (after diarization).
 4. Speech plumbing after a design pass: model registry/offline speech API → subtitles pipeline/cues/SRT/tx3g → dubbing bus/UI/dock, with the sync/track decisions above resolved first.
-5. Keep fork-only: Bevry app packaging/signing/TCC, the private companion sample fixtures, plans/companions, and fork-local CI/tooling adjustments. Model-trial evidence, research, and the trial workspace live in [democratic-analysis](https://github.com/bevry-vibes/democratic-analysis).
+5. Keep fork-only: Bevry app packaging/signing/TCC, plans/companions, and fork-local CI/tooling adjustments. Model-trial evidence, research, the trial workspace, and sample fixtures live in [democratic-analysis](https://github.com/bevry-vibes/democratic-analysis).
 
 ## Cleanup log (2026-12-29)
 
